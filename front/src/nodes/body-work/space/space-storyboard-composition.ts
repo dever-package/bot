@@ -4,7 +4,6 @@ import {
   storyboardProductionIncludesSubtitles,
   storyboardProductionIncludesVoice,
   storyboardProductionUsesNativeAudio,
-  storyboardSoundLeadMs,
   storyboardUsesSoundtrackOnlyAudio,
   storyboardNarrationSpeech,
   type StoryboardDocument,
@@ -364,11 +363,9 @@ function storyboardVideoClip(input: {
     : [];
   const visualVideo = originalVideo;
   const nativeAudio = storyboardProductionUsesNativeAudio(input.storyboard);
-  const soundLeadMs = storyboardSoundLeadMs(input.storyboard, input.index);
   const storyboardTransition = {
     type: "none" as const,
     durationMs: 0,
-    ...(soundLeadMs > 0 ? { soundLeadMs } : {}),
   };
 
   const clip: VideoComposeClip = {

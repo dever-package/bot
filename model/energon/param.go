@@ -82,6 +82,7 @@ const (
 
 	ReferenceModeFrames     = "frames"
 	ReferenceModeReferences = "references"
+	ReferenceModeTransition = "transition"
 )
 
 type builtinParamSortSpec struct {

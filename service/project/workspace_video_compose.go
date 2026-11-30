@@ -3,10 +3,10 @@ package project
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 
 	assetservice "github.com/dever-package/bot/service/asset"
-	energonservice "github.com/dever-package/bot/service/energon"
 	energoninput "github.com/dever-package/bot/service/energon/input"
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
 )
@@ -54,42 +54,10 @@ func refreshCanvasVideoCompositionReferences(
 	itemNodeIDs := canvasStoryboardItemNodeIDs(canvas, sourceNodeID)
 	baseline := mapValue(raw["storyboardBaseline"])
 	baselineClips := canvasVideoCompositionItemsByID(baseline["clips"])
-	source := canvasNodeByID(sourceNodeID, canvas)
-	storyboard := mapValue(firstPresent(
-		valueAtPath(source, "asset", "version", "content"),
-		firstPresent(source["result_output"], source["resultOutput"]),
-		valueAtPath(source, "result", "output"),
-		valueAtPath(source, "result_ref", "output"),
-	))
-	shots := canvasVideoCompositionItemsByID(storyboard["shots"])
-	nativeAudio := textValue(valueAtPath(storyboard, "production_plan", "voice_mode")) == storyboardProductionNative
-	hasMusic := false
-	for _, track := range sliceValue(firstPresent(raw["audio_tracks"], raw["audioTracks"])) {
-		if textValue(mapValue(track)["kind"]) == "music" {
-			hasMusic = true
-			break
-		}
-	}
-	plannedNext := map[string]string{}
-	plannedClips := sliceValue(baseline["clips"])
-	for index := 1; index < len(plannedClips); index++ {
-		plannedNext[textValue(mapValue(plannedClips[index-1])["id"])] = textValue(mapValue(plannedClips[index])["id"])
-	}
-	keepsHandoff := func(clip, next map[string]any) bool {
-		clipID, nextID := textValue(clip["id"]), textValue(next["id"])
-		return nextID == plannedNext[clipID] &&
-			canvasVideoCompositionKeepsAudioWindow(clip, baselineClips[clipID]) &&
-			canvasVideoCompositionKeepsAudioWindow(next, baselineClips[nextID])
-	}
-	leadFor := func(id string) uint64 {
-		base := baselineClips[id]
-		transition := mapValue(firstPresent(base["transition_to_next"], base["transitionToNext"]))
-		return uint64Value(firstPresent(transition["sound_lead_ms"], transition["soundLeadMs"]))
-	}
 	composition := cloneInput(raw)
 	rawClips := sliceValue(raw["clips"])
 	clips := make([]any, 0, len(rawClips))
-	for index, value := range rawClips {
+	for _, value := range rawClips {
 		clip := cloneInput(mapValue(value))
 		clipID := textValue(clip["id"])
 		baselineClip, generated := baselineClips[clipID]
@@ -97,43 +65,14 @@ func refreshCanvasVideoCompositionReferences(
 			clips = append(clips, clip)
 			continue
 		}
-		transition := map[string]any{"type": botprotocol.VideoTransitionNone, "duration_ms": 0}
-		if index+1 < len(rawClips) {
-			next := mapValue(rawClips[index+1])
-			nextID := textValue(next["id"])
-			if keepsHandoff(clip, next) {
-				lead := leadFor(clipID)
-				carryRoomTone := nativeAudio && !hasMusic && energonservice.StoryboardContinuesNativeSound(storyboard, shots[clipID], shots[nextID]) &&
-					(lead == 0 || energonservice.StoryboardCanCarryNativeRoomTone(storyboard, shots[clipID], shots[nextID]))
-				if carryRoomTone {
-					transition["carry_room_tone"] = true
-				}
-				if carryRoomTone && lead == 0 && boolValue(valueAtPath(shots[nextID], "handoff", "reaction_cut")) && !boolValue(shots[nextID]["continue_previous"]) && len(sliceValue(shots[clipID]["speech"])) > 0 && len(sliceValue(firstPresent(raw["audio_tracks"], raw["audioTracks"]))) == 0 {
-					reaction := true
-					for _, line := range sliceValue(shots[nextID]["speech"]) {
-						if canvasFloat64Value(mapValue(line)["start_time"]) < 0.3 {
-							reaction = false
-						}
-					}
-					if reaction {
-						transition["reaction_cut"] = true
-					}
-				}
-				if carryRoomTone && lead == 0 && len(sliceValue(shots[clipID]["speech"])) == 0 && len(sliceValue(shots[nextID]["speech"])) == 0 && len(sliceValue(firstPresent(raw["audio_tracks"], raw["audioTracks"]))) == 0 {
-					transition["match_ambient_level"] = true
-				}
-				if lead > 0 && (!nativeAudio || carryRoomTone) {
-					transition["sound_lead_ms"] = lead
-				} else if carryRoomTone && index+2 < len(rawClips) {
-					after := mapValue(rawClips[index+2])
-					if lead := leadFor(nextID); lead > 0 && keepsHandoff(next, after) && energonservice.StoryboardCanCarryNativeRoomTone(storyboard, shots[nextID], shots[textValue(after["id"])]) {
-						transition["room_tone_from_next_ms"] = lead
-					}
-				}
-			}
+		// Generated composition follows the authored timeline. Keep manual edits,
+		// but never add room-tone loops, reverse audio, or automatic reaction cuts.
+		transition := firstPresent(clip["transition_to_next"], clip["transitionToNext"])
+		baselineTransition := firstPresent(baselineClip["transition_to_next"], baselineClip["transitionToNext"])
+		if reflect.DeepEqual(transition, baselineTransition) {
+			clip["transition_to_next"] = map[string]any{"type": botprotocol.VideoTransitionNone, "duration_ms": 0}
+			delete(clip, "transitionToNext")
 		}
-		clip["transition_to_next"] = transition
-		delete(clip, "transitionToNext")
 		shotReference, hasShot := canvasStoryboardItemAssetReference(
 			itemNodeIDs,
 			"shot",
@@ -239,18 +178,6 @@ func canvasVideoCompositionItemsByID(value any) map[string]map[string]any {
 		result[textValue(item["id"])] = item
 	}
 	return result
-}
-
-func canvasVideoCompositionKeepsAudioWindow(clip, baseline map[string]any) bool {
-	return baseline != nil &&
-		canvasFloat64Value(firstPresent(clip["source_start"], clip["sourceStart"])) == 0 &&
-		canvasFloat64Value(clip["duration"]) == canvasFloat64Value(baseline["duration"]) &&
-		canvasFloat64Value(firstPresent(clip["original_volume"], clip["originalVolume"])) == canvasFloat64Value(firstPresent(baseline["original_volume"], baseline["originalVolume"])) &&
-		canvasVideoCompositionReferencesEqual(firstPresent(clip["visual_video"], clip["visualVideo"]), firstPresent(baseline["visual_video"], baseline["visualVideo"])) &&
-		canvasVideoCompositionReferencesEqual(
-			firstPresent(clip["original_audio_source"], clip["originalAudioSource"]),
-			firstPresent(baseline["original_audio_source"], baseline["originalAudioSource"]),
-		)
 }
 
 // 标签和缩略图不改变素材选择；清空、替换或改选媒体才是人工引用编辑。
@@ -519,6 +446,7 @@ func resolveCanvasVideoClip(
 		"title":              firstText(raw["title"], label),
 		"visual_video":       visualVideo,
 		"duration":           duration,
+		"source_start":       canvasFloat64Value(firstPresent(raw["source_start"], raw["sourceStart"])),
 		"original_volume":    boundedCanvasVolume(firstPresent(raw["original_volume"], raw["originalVolume"]), 1),
 		"speech_tracks":      []any{},
 		"subtitle_tracks":    []any{},

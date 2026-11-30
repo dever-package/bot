@@ -1,4 +1,4 @@
-export const STORYBOARD_FRAME_PLAN_VERSION = 13;
+export const STORYBOARD_FRAME_PLAN_VERSION = 14;
 
 export const STORYBOARD_SHOT_IMAGE_MODES = [
   "first_frame",
@@ -209,7 +209,7 @@ export function storyboardFrameMediaIndex(
 
 type StoryboardBoundFrame = { shotId: string; shotIndex: number; role: StoryboardFrameRole };
 
-/** 视频的首尾输入；共享首帧只归前镜尾帧所有。null 表示承接上一章节。 */
+/** 规划图归属；续拍视频运行时从前镜视频取末帧，不直接绑定此规划尾图。null 表示承接上一章节。 */
 export function storyboardVideoFrameBindings(
   shots: readonly { id: string; continue_previous: boolean }[],
   index: number,

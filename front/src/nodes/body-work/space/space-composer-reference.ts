@@ -48,14 +48,11 @@ export function buildCanvasReferenceItems(
     const cached = canvasReferenceItemsByEntry.get(entry);
     if (cached) return cached;
     const item: ComposerAssetItem = {
-      id:
-        entry.role === "material"
-          ? entry.nodeId || entry.key
-          : String(entry.assetId || entry.key),
+      id: entry.nodeId || String(entry.assetId || entry.key),
       title: entry.title,
       kind: composerKindFromPreview(entry.preview, entry.nodeType),
       role: entry.role,
-      source: entry.role === "material" ? "current" : "asset",
+      source: entry.nodeId ? "current" : "asset",
       refType: "asset",
       refId: entry.assetId,
       versionID: entry.versionId,

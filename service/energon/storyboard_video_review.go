@@ -20,7 +20,7 @@ func (failure *StoryboardVideoReviewFailure) Error() string {
 	return fmt.Sprintf("镜头连续性未通过（约 %.2f 秒）：%s", failure.Seconds, failure.Evidence)
 }
 
-const storyboardVideoReviewRole = "你核验的是已生成的短剧镜头，不是分镜稿或参考图。按顺序逐格查看所有实际画面，再提交观察结果。对照起止状态、场内位置、动作顺序及没有安排变化的道具：端点正确也不能放过中途重复开关、重演已完成动作、没有过渡的换位或少演关键动作。检查分镜中剧情所需的可见反应，例如视线先落到刚推来的物件再看向对方；不要用表演偏好打分。只指出可见且影响叙事的错误；不能把正常运镜、出画或遮挡误判成动作，不审核声音。pass 表示观察到要求的关键表现且无此类错误，fail 必须指出实际可见的错误所在页、格和具体变化。若没有收到画面，或重要动作不可辨而无法判断，返回 unobservable。不要复述计划来假装看到画面。"
+const storyboardVideoReviewRole = "你核验的是已生成的短剧镜头，不是分镜稿或参考图。按时点查看所有实际画面。对照起止状态、场内位置、动作顺序和可见结果，检查重复起势、漏演或无过渡换位。动作明显拖过计划阶段时，指出具体动作和对应画格，容许一次采样间隔的偏差；剧情指定的停顿和慢动作照常通过。把人物步态与摄影机速度分开判断，不把正常出画或遮挡判作错误。只核验画面。pass 表示观察到关键表演且未见问题，fail 给出所在页、格及可见变化，证据不足返回 unobservable。"
 
 func (s GatewayService) ReviewStoryboardVideo(ctx context.Context, requestID, plan, videoURL string, requireSpeech bool, billing botprotocol.BillingContext) error {
 	power, err := ResolveDefaultGeneralTextPower(ctx)

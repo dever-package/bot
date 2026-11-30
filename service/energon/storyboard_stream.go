@@ -47,8 +47,25 @@ func storyboardPartialPreview(arguments string) (map[string]any, int, int) {
 				if decoder.Decode(&shot) != nil {
 					return preview, observedCount, targetCount
 				}
-				if _, planned := shot["cut_at_second"]; planned && timeline.projectShot(shot) != nil {
-					return preview, observedCount, targetCount
+				if _, planned := shot["cut_at_second"]; planned {
+					if timeline.projectShot(shot) != nil {
+						return preview, observedCount, targetCount
+					}
+				} else if projectStoryboardFramePositions(shot) != nil {
+					continue
+				}
+				if cues, planned := shot["action_cues"]; planned {
+					seconds, ok := numberValue(shot["duration"])
+					if !ok || requiredString(shot, "shot_image_mode") == "" {
+						continue
+					}
+					performance, holdsResult, err := storyboardShotPerformance(cues, seconds)
+					if err != nil {
+						continue
+					}
+					shot["video_prompt"] = performance
+					shot["shot_image_mode"] = storyboardPerformanceFrameMode(shot, index > 0 && shot["continue_previous"] == true, holdsResult)
+					delete(shot, "action_cues")
 				}
 				if !storyboardPreviewShotComplete(shot) {
 					continue

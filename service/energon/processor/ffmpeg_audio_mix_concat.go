@@ -45,7 +45,6 @@ func buildFFmpegCopyVideoMixAudioArgs(
 		"-t", formatFFmpegSeconds(totalDuration),
 		"-c:v", "copy",
 		"-c:a", "aac",
-		"-avoid_negative_ts", "make_zero",
 		"-movflags", "+faststart",
 		"-y", outputPath,
 	)

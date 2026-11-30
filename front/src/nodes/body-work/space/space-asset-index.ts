@@ -136,19 +136,36 @@ export function buildCanvasAssetIndex(
       } satisfies CanvasAssetEntry;
     })
     .filter((entry) => Boolean(entry.assetId && entry.versionId));
-  const works = input.assets
+  const materialAssetIDs = new Set(materials.map((entry) => entry.assetId));
+  const compositionAssetIDs = new Set(
+    input.nodes.flatMap((node) => {
+      const composition = node.composerDraft?.videoComposition;
+      if (!composition) return [];
+      return [
+        ...composition.clips.flatMap((clip) => [
+          clip.visualVideo?.assetId,
+          clip.originalAudioSource?.assetId,
+          ...clip.speechTracks.map((track) => track.audio?.assetId),
+        ]),
+        ...composition.audioTracks.map((track) => track.audio?.assetId),
+      ];
+    }),
+  );
+  // 合成可直接引用上传或跨画布素材，不要求素材另有一个独立节点。
+  const assetEntries = input.assets
     .filter(
       (asset) =>
-        Number(asset.canvas_id || 0) === input.canvasId &&
-        Number(asset.asset_cate_id || 0) === input.assetCateId &&
-        String(asset.role || "material") === "work" &&
+        ((Number(asset.canvas_id || 0) === input.canvasId &&
+          Number(asset.asset_cate_id || 0) === input.assetCateId &&
+          String(asset.role || "material") === "work") ||
+          (compositionAssetIDs.has(asset.id) && !materialAssetIDs.has(asset.id))) &&
         String(asset.status || "") !== "archived",
     )
     .map((asset): CanvasAssetEntry => {
       const previous = previousByKey.get(`asset:${asset.id}`);
       return {
         key: `asset:${asset.id}`,
-        role: "work",
+        role: asset.role === "work" ? "work" : "material",
         title: asset.name || `作品 ${asset.id}`,
         nodeType: assetKindNodeType(asset.kind),
         status: asset.version?.id || asset.version_id ? "ready" : "empty",
@@ -162,7 +179,7 @@ export function buildCanvasAssetIndex(
         versionId: asset.version?.id || asset.version_id,
       };
     });
-  const entries = [...works, ...materials]
+  const entries = [...assetEntries, ...materials]
     .filter((entry) => Boolean(entry.assetId && entry.versionId))
     .map((entry) => {
       const previous = previousByKey.get(entry.key);

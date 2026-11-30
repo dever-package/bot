@@ -148,17 +148,15 @@ func (s WorkspaceService) refreshWorkspaceRun(ctx context.Context, run *teammode
 			snapshot = childRuns.snapshots[childRun.ID]
 		}
 		childProgress := workspaceChildRunProgressFromSnapshot(childRun, snapshot)
-		if !childProgress.Finished {
-			if recovering && !childProgress.Found && workspaceNodeExecutionRecoveryExpired(pendingNode.Execution, time.Now()) {
-				s.failInterruptedWorkspaceNode(ctx, req, run, fullNode, parentNodeRuns[pendingNode.NodeKey], pendingNode.ChildRequestID)
-				state.Changed = true
-			}
-			continue
-		}
 		parentNodeRunID := parentNodeRuns[pendingNode.NodeKey]
-		if childProgress.Status == teammodel.RunStatusSuccess && pendingNode.ChildRequestID == canvasScreenplayRequestID(req.RequestID, fullNode.ID) {
-			// The screenplay is an intermediate child, not the completed board.
-			// Re-enter using its durable receipt and continue to the shot stage.
+		producesShortFilm := req.ExecutionScope == canvasExecutionScopeShortFilm && fullNode.FunctionKey == canvasFunctionProduceShortFilm
+		resumeShortFilm := recovering && producesShortFilm && pendingNode.Execution != nil && !childProgress.Found &&
+			textValue(resultByNode[req.DisplayStartNodeID]["status"]) == teammodel.RunStatusSuccess
+		resumeScreenplay := childProgress.Status == teammodel.RunStatusSuccess &&
+			pendingNode.ChildRequestID == canvasScreenplayRequestID(req.RequestID, fullNode.ID)
+		if resumeShortFilm || resumeScreenplay {
+			// Resume from the saved storyboard or the completed clip receipt.
+			// The same request IDs locate production already submitted.
 			results := make([]canvasNodeResult, 0, len(nodeResults))
 			for _, result := range nodeResults {
 				payload := cloneInput(result)
@@ -167,7 +165,7 @@ func (s WorkspaceService) refreshWorkspaceRun(ctx context.Context, run *teammode
 			}
 			payload, err := s.runCanvasNode(ctx, run.ProjectID, req, run, fullNode, parentNodeRunID, results)
 			var handoff *bottask.ExecutionHandoff
-			if errors.As(err, &handoff) {
+			if errors.As(err, &handoff) || ctx.Err() != nil {
 				continue
 			}
 			status := canvasRunStatus(payload)
@@ -180,7 +178,17 @@ func (s WorkspaceService) refreshWorkspaceRun(ctx context.Context, run *teammode
 				reportWorkspacePersistenceError(run.ID, err)
 				continue
 			}
+			if canvasRunStatusFinished(status) {
+				s.writeWorkspaceNodeEvent(ctx, run, fullNode, parentNodeRunID, "node_finished", status, payload)
+			}
 			state.Changed = true
+			continue
+		}
+		if !childProgress.Finished {
+			if recovering && !childProgress.Found && workspaceNodeExecutionRecoveryExpired(pendingNode.Execution, time.Now()) {
+				s.failInterruptedWorkspaceNode(ctx, req, run, fullNode, parentNodeRuns[pendingNode.NodeKey], pendingNode.ChildRequestID)
+				state.Changed = true
+			}
 			continue
 		}
 		payload, payloadErr := workspaceChildNodePayload(ctx, run, fullNode, parentNodeRunID, childProgress.Snapshot, childProgress.Status)
@@ -190,7 +198,12 @@ func (s WorkspaceService) refreshWorkspaceRun(ctx context.Context, run *teammode
 			payload["status"] = childStatus
 			payload["error"] = payloadErr.Error()
 		}
-		if childStatus == teammodel.RunStatusSuccess {
+		if childStatus == teammodel.RunStatusSuccess && producesShortFilm {
+			// The composition belongs to the child production run and is already saved.
+			final := valueAtPath(payload, "output", "output")
+			payload["output"] = final
+			firstCanvasNodeResult(payload)["output"] = final
+		} else if childStatus == teammodel.RunStatusSuccess {
 			if saved, err := s.saveWorkspaceCanvasMaterial(ctx, run.ProjectID, req, run, fullNode, parentNodeRunID, payload); err == nil {
 				payload = saved
 			} else {

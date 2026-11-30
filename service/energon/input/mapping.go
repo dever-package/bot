@@ -146,6 +146,10 @@ func buildMapped(
 		}
 
 		inputKey, value, exists := resolveServiceParamInputValue(normalized, serviceParam, param, preserveNumbers)
+		if condition.Value == botmodel.ReferenceModeTransition && params[condition.ParamID].Key == "referenceMode" &&
+			(param.Key == "firstFrame" || param.Key == "lastFrame") && len(StringList(value)) != 1 {
+			return mapped, fmt.Errorf("自然转场需要一张起始图和一张目标图，请检查“%s”", ServiceParamDisplayName(serviceParam, param))
+		}
 		if !exists {
 			if requiredServiceParamIDs[serviceParam.ID] && ParamRequiresInput(param) {
 				if allowsRuntimePromptlessContinuation(req, param) {

@@ -66,6 +66,7 @@ var (
 		{"id": 35, "param_id": paramVoiceID, "name": "清爽男声", "value": "zh_male_qingshuangnanda_uranus_bigtts", "sort": 13},
 		{"id": 1001, "param_id": ParamReferenceModeID, "name": "首尾帧", "value": ReferenceModeFrames, "sort": 1},
 		{"id": 1002, "param_id": ParamReferenceModeID, "name": "参考素材", "value": ReferenceModeReferences, "sort": 2},
+		{"id": 1003, "param_id": ParamReferenceModeID, "name": "自然转场（尾图引导）", "value": ReferenceModeTransition, "sort": 3},
 	}
 
 	paramOptionParamRelation = orm.Relation{

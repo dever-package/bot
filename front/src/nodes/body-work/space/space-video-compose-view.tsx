@@ -404,7 +404,7 @@ export function VideoComposeView({
               onDuration={(duration) => {
                 if (clip.duration <= 0 && duration > 0) {
                   updateClip(clip.id, {
-                    duration: Math.max(1, Math.floor(duration)),
+                    duration,
                   });
                 }
               }}

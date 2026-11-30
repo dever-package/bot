@@ -986,3 +986,85 @@ test("import nodes expose their referenced asset to canvas pickers", () => {
   });
   assert.deepEqual(plain(entries.map((entry) => [entry.nodeId, entry.nodeType, entry.assetId, entry.versionId])), [["import", "video", 731, 1658]]);
 });
+
+test("composition references restore uploaded video and audio previews without canvas nodes", () => {
+  const f = fixture();
+  const reference = (assetId) => ({ assetId, versionId: assetId + 100, label: "素材" });
+  const mediaAsset = (id, kind = "video") => ({
+    id, kind, role: "material", status: "current", canvas_id: 99, asset_cate_id: 99,
+    version: { id: id + 100, content: { [kind]: `/upload/${id}.${kind === "audio" ? "mp3" : "mp4"}` } },
+  });
+  const compositionNode = { id: "compose", type: "power", composerDraft: { videoComposition: {
+    version: 3,
+    clips: [{
+      visualVideo: reference(71), originalAudioSource: reference(72),
+      speechTracks: [{ audio: reference(73) }],
+    }],
+    audioTracks: [{ audio: reference(74) }],
+  } } };
+  f.nodes.push(compositionNode);
+  f.projectAssets.push(mediaAsset(71), mediaAsset(72), mediaAsset(73, "audio"), mediaAsset(74, "audio"), mediaAsset(75));
+  const source = { ...input(f), assetPreview: (asset) => preview("", {
+    videoUrl: asset.version.content.video || "", audioUrl: asset.version.content.audio || "",
+  }) };
+  const entries = assets.buildCanvasAssetIndex(source);
+  const items = references.buildCanvasReferenceItems(entries);
+  for (const id of [71, 72, 73, 74]) {
+    const item = items.find((item) => item.refId === id);
+    assert.ok(item, `missing composition reference ${id}`);
+    assert.equal(item.source, "asset");
+    assert.equal(item.versionID, id + 100);
+    assert.equal(item.preview.videoUrl || item.preview.audioUrl, source.assets.find((asset) => asset.id === id).version.content[id < 73 ? "video" : "audio"]);
+  }
+  assert.equal(items.some((item) => item.refId === 75), false, "unrelated assets from other canvases stay out");
+  assert.equal(assets.buildCanvasAssetIndex(source, entries), entries, "unchanged media retain cached previews");
+  const next = assets.buildCanvasAssetIndex({ ...source, nodes: f.nodes.filter((node) => node !== compositionNode) }, entries);
+  assert.equal(next.some((entry) => entry.assetId === 71), false, "removed references do not leak into the canvas library");
+});
+
+test("video composition keeps fractional clip durations through save and reload", () => {
+  const compose = dependency(resolve(space, "space-video-compose.ts"));
+  const durations = [5, 4.5, 3, 4.5, 4.75, 4.25, 4];
+  const value = { version: 3, clips: durations.map((duration, index) => ({
+    id: `clip-${index}`, duration, visualVideo: { assetId: 71 + index, versionId: 171 + index },
+  })), audioTracks: [], settings: { fps: 24, resolution: "auto" } };
+  const restored = compose.normalizeVideoComposition(plain(compose.normalizeVideoComposition(value)));
+  assert.deepEqual(plain(restored.clips.map((clip) => clip.duration)), durations);
+  assert.equal(compose.videoCompositionDuration(restored), 30);
+  value.clips[0].duration = 0.5;
+  assert.equal(compose.normalizeVideoComposition(value).clips[0].duration, 0.5);
+});
+
+test("completed storyboards remake a draft while unfinished work keeps the production action", () => {
+  const jsx = (type, props) => ({ type, props });
+  const { StoryboardWorkspaceRunAction } = sourceModule(resolve(space, "space-storyboard-node.tsx"), {
+    Play: "Play", Square: "Square", Loader2: "Loader2",
+    require: () => ({ jsx, jsxs: jsx }),
+  }, ["StoryboardWorkspaceRunAction"]);
+  let productions = 0, remakes = 0, stops = 0;
+  const data = {
+    running: false, workNodeCount: 3, completedCount: 3,
+    runBlockedReason: "制作区已完成", onRun: () => productions++, onStop: () => stops++,
+  };
+  const event = { preventDefault() {}, stopPropagation() {} };
+  const onRemake = async () => { remakes++; };
+  const complete = StoryboardWorkspaceRunAction({ data, onRemake });
+  assert.equal(complete.props.disabled, false);
+  assert.equal(complete.props["aria-label"], "重新制作");
+  complete.props.onClick(event);
+  assert.equal(remakes, 1);
+  assert.equal(productions, 0, "remaking must not submit video generation");
+  assert.equal(StoryboardWorkspaceRunAction({ data, onRemake, remaking: true }).props.disabled, true);
+  assert.equal(StoryboardWorkspaceRunAction({ data }).props.disabled, true, "read-only work has no revision action");
+  const pending = StoryboardWorkspaceRunAction({ data: { ...data, completedCount: 1, runBlockedReason: "" }, onRemake });
+  assert.equal(pending.props.disabled, false);
+  pending.props.onClick(event);
+  assert.equal(productions, 1);
+  assert.equal(remakes, 1);
+  const blocked = StoryboardWorkspaceRunAction({ data: { ...data, completedCount: 1, runBlockedReason: "未配置可用能力" }, onRemake });
+  assert.equal(blocked.props.disabled, true);
+  const running = StoryboardWorkspaceRunAction({ data: { ...data, running: true }, onRemake });
+  assert.equal(running.props["aria-label"], "停止制作区执行");
+  running.props.onClick(event);
+  assert.equal(stops, 1);
+});

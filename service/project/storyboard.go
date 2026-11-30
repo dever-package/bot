@@ -103,17 +103,8 @@ func (s Service) ConfirmStoryboard(ctx context.Context, projectID uint64, req Co
 				"asset": s.asset.AssetDetailMap(ctx, *asset, version),
 			}, nil
 		}
-		productionPlan, err := normalizeStoryboardProductionPlan(req.ProductionPlan)
-		if err != nil {
+		if err := confirmStoryboardDocument(document, req.ProductionPlan); err != nil {
 			return nil, err
-		}
-		document["production_plan"] = productionPlan
-		if err := validateStoryboard(document); err != nil {
-			return nil, err
-		}
-		document["workflow"] = map[string]any{
-			"status":       storyboardWorkflowConfirm,
-			"confirmed_at": time.Now().UTC().Format(time.RFC3339),
 		}
 		updatedAsset, updatedVersion, err := s.asset.UpdateVersionContentWithBaseline(ctx, projectID, assetservice.SaveContentRequest{
 			AssetID: asset.ID, ExpectedVersionID: version.ID,
@@ -127,6 +118,22 @@ func (s Service) ConfirmStoryboard(ctx context.Context, projectID uint64, req Co
 			"asset": s.asset.AssetDetailMap(ctx, *updatedAsset, updatedVersion),
 		}, nil
 	})
+}
+
+func confirmStoryboardDocument(document map[string]any, plan any) error {
+	productionPlan, err := normalizeStoryboardProductionPlan(plan)
+	if err != nil {
+		return err
+	}
+	document["production_plan"] = productionPlan
+	if err := validateStoryboard(document); err != nil {
+		return err
+	}
+	document["workflow"] = map[string]any{
+		"status":       storyboardWorkflowConfirm,
+		"confirmed_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	return nil
 }
 
 func (s Service) CreateStoryboardRevision(ctx context.Context, projectID uint64, req CreateStoryboardRevisionRequest) (map[string]any, error) {

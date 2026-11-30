@@ -92,8 +92,8 @@ func TestScreenplayShotsUseSourceMaterials(t *testing.T) {
 	if botprotocol.NormalizeMap(contract.Schema["properties"])["materials"] != nil {
 		t.Fatal("model is still asked to regenerate shared definitions")
 	}
-	shot := map[string]any{"id": "s1", "scene_index": 1, "cut_at_second": 5, "camera_moves": []any{}, "camera_connection": "cut", "description": "旅人转头", "material_ids": []any{"actor"}}
-	beat := map[string]any{"seconds": 5, "opening_action": "旅人听到响动，目光离开窗外", "progress_at": 2, "progress_action": "旅人转头看向室内", "end_state": "面向房间", "reset_state": "", "speech": []any{}}
+	shot := map[string]any{"id": "s1", "scene_index": 1, "start_framing": map[string]any{"scale": "中景", "visible_layout": "窗边", "coverage": "action", "subject_to_target": "旅人在窗前一步"}, "end_framing": map[string]any{"scale": "中景", "visible_layout": "室内", "coverage": "action", "subject_to_target": "旅人仍在窗前一步"}, "cut_at_second": 5, "camera_moves": []any{}, "camera_connection": "cut", "description": "旅人转头", "material_ids": []any{"actor"}}
+	beat := map[string]any{"cues": []any{map[string]any{"done_at": 2, "action": "旅人听到响动，目光离开窗外"}, map[string]any{"done_at": 5, "action": "旅人转头看向室内"}}, "end_state": "面向房间", "reset_state": "", "speech": []any{}}
 	raw := map[string]any{
 		"target_shot_count": 1, "shots": []any{shot}, "visual_mode": "photoreal", "aspect_ratio": "16:9", "style_prompt": "自然光",
 		"scene_timeline": map[string]any{"allow_camera_cuts": false, "opening_state": "面向窗外", "beats": []any{beat}},

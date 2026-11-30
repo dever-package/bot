@@ -429,8 +429,7 @@ function normalizeAudioFit(
 }
 
 function normalizeTargetDuration(value: unknown) {
-  const duration = numberValue(value);
-  return duration > 0 ? Math.max(1, Math.floor(duration)) : 0;
+  return Math.max(0, numberValue(value));
 }
 
 function normalizeVideoComposeReference(

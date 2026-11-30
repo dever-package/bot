@@ -759,15 +759,18 @@ function withStoryboardItemContext(
   const referenceNodes = resolveNodes(item.referenceItems);
   const referenceNodeIds = referenceNodes.map((node) => node.id);
   if (crossesChapter && boundary) {
+    const continuation = item.type === "shot" && boundary.connection === "continue";
     const tailID = storyboardShotFrameItemID(boundary.shot_id, "end");
     const tail = nodes.find((node) =>
-      isMatchingDerivedNode(node, boundary.node_id, "shot_image", tailID),
+      isMatchingDerivedNode(node, boundary.node_id, continuation ? "shot" : "shot_image", continuation ? boundary.shot_id : tailID),
     );
     const nodeID = tail?.id || "script-item-" +
-      stableToken([boundary.node_id, "shot_image", tailID].join("\u0000"));
+      stableToken([boundary.node_id, continuation ? "shot" : "shot_image", continuation ? boundary.shot_id : tailID].join("\u0000"));
     dependencyNodeIds.unshift(nodeID);
-    referenceNodeIds.unshift(nodeID);
-    if (tail) referenceNodes.unshift(tail);
+    if (!continuation) {
+      referenceNodeIds.unshift(nodeID);
+      if (tail) referenceNodes.unshift(tail);
+    }
   }
   const externalReferences = item.externalReferences || [];
   const withSources = {

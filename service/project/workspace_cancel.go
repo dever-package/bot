@@ -220,12 +220,14 @@ func (s WorkspaceService) finishWorkspaceActiveNodes(
 			childRunID := workspaceNodeExecutionChildRunIDFromRow(run.ID, execution)
 			childRequestID := strings.TrimSpace(execution.ChildRequestID)
 			if childRunID != run.ID && (childRunID > 0 || childRequestID != "") {
-				_, _ = s.project.team.StopProjectRun(
-					ctx,
-					run.ProjectID,
-					childRunID,
-					childRequestID,
-				)
+				if execution.FunctionKey == canvasFunctionProduceShortFilm {
+					if child := findWorkspaceRunForStatus(ctx, run.ProjectID, childRunID, childRequestID); child != nil {
+						_, err := s.StopCanvasRun(ctx, child)
+						reportWorkspacePersistenceError(run.ID, err)
+					}
+				} else {
+					_, _ = s.project.team.StopProjectRun(ctx, run.ProjectID, childRunID, childRequestID)
+				}
 			}
 		}
 		reportWorkspacePersistenceError(run.ID, finishCanceledWorkspaceNode(ctx, run.ID, execution.NodeRunID, execution.ID, status, errorText, now))

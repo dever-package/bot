@@ -30,23 +30,40 @@ func TestStorySettingOutputIdentityAndStyle(t *testing.T) {
 	for _, scenario := range []string{"valid", "changed-id", "changed-name", "changed-type"} {
 		t.Run(scenario, func(t *testing.T) {
 			actor := map[string]any{"id": "traveler", "type": "character", "name": "旅人", "prompt": "模型另写的外观"}
+			var wantError string
 			switch scenario {
 			case "changed-id":
 				actor["id"] = "new-actor"
+				wantError = "旅人”未沿用共用设定的身份"
 			case "changed-name":
 				actor["name"] = "另一人"
+				wantError = "共用设定身份与名称或类型不一致：traveler"
 			case "changed-type":
 				actor["type"] = "prop"
+				wantError = "共用设定身份与名称或类型不一致：traveler"
 			}
 			raw := map[string]any{
-				"title": "进门", "target_shot_count": 1, "visual_mode": "photoreal", "style_prompt": "真人", "aspect_ratio": "16:9",
+				"type": botmodel.OutputTypeStoryboard, "version": botmodel.StoryboardVersion, "title": "进门", "summary": "旅人进屋坐下", "target_duration": 5, "target_shot_count": 1,
+				"visual_mode": "photoreal", "style_prompt": "真人", "aspect_ratio": "16:9", "narrator_voice": "",
+				"storyline": map[string]any{"setup": "旅人站在椅旁", "development": "拉开椅子", "payoff": "坐下"}, "production_plan": map[string]any{"voice_mode": "off", "subtitle_mode": "off"},
 				"materials": []any{actor, map[string]any{"id": "cup", "type": "prop", "name": "杯子", "prompt": "白色瓷杯"}},
-				"shots":     []any{map[string]any{"id": "shot-1", "duration": 5, "description": "旅人坐下", "beat": "坐下", "material_ids": []any{actor["id"], "cup"}, "continuity_state": map[string]any{"entry": "旅人站在椅旁", "exit": "旅人坐在椅上"}}},
+				"scene_timeline": map[string]any{"allow_camera_cuts": false, "continuous_camera_route": "", "opening_state": "旅人站在椅旁", "beats": []any{map[string]any{
+					"end_state": "旅人坐在椅上", "motion_at_end": "", "reset_state": "", "speech": []any{},
+					"cues": []any{map[string]any{"done_at": 2, "action": "旅人拉开椅子"}, map[string]any{"done_at": 5, "action": "旅人屈膝坐下"}},
+				}}},
+				"shots": []any{map[string]any{
+					"id": "shot-1", "order": 1, "cut_at_second": 5, "camera_moves": []any{}, "camera_connection": "cut", "description": "旅人坐下", "beat": "坐下", "material_ids": []any{actor["id"], "cup"},
+					"transition": "", "transition_type": "none", "transition_duration_ms": 0, "spatial_layout": "椅子在窗边", "shot_image_mode": "first_frame", "shared_end_shot_id": "",
+					"reference_keys": []any{}, "lyric_line_indexes": []any{}, "captions": []any{},
+					"handoff":       map[string]any{"outgoing": "", "incoming": "", "sound_cue": "", "sound_lead_ms": 0, "camera_through": "", "camera_path": "", "reaction_cut": false},
+					"start_framing": map[string]any{"scale": "中景", "visible_layout": "人和椅子入画", "coverage": "action", "subject_to_target": "旅人站在椅旁"},
+					"end_framing":   map[string]any{"scale": "中景", "visible_layout": "人和椅子入画", "coverage": "action", "subject_to_target": "旅人坐在椅上"},
+				}},
 			}
 			_, err := normalizeStoryboardSettingMaterials(raw["materials"].([]any), shared)
-			if scenario != "valid" {
-				if err == nil {
-					t.Fatal("model changed a shared identity without error")
+			if wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), wantError) {
+					t.Fatalf("expected shared identity error containing %q, got %v", wantError, err)
 				}
 				return
 			}
@@ -123,26 +140,47 @@ func TestStorySettingIndependentStoryboardBoundary(t *testing.T) {
 }
 
 func TestStorySettingCapabilityContract(t *testing.T) {
-    contract, err := settingOutputContract(powerOutputContractContext{})
-    if err != nil { t.Fatal(err) }
-    properties := contract.Schema["properties"].(map[string]any)
-    if properties["materials"] == nil || properties["shots"] != nil { t.Fatal("setting must define materials without shots") }
-    doc := func() map[string]any { return map[string]any{
-        "type": "setting", "version": 1, "title": "素材", "visual_mode": "photoreal", "style_prompt": "写实", "aspect_ratio": "16:9",
-        "materials": []any{map[string]any{"id": "actor", "name": "旅人", "type": "character", "prompt": "深色外套", "voice": "", "reference_keys": []any{}}},
-    } }
-    output, err := contract.Normalize(doc(), nil)
-    if err != nil || output["type"] != botmodel.OutputTypeSetting { t.Fatalf("setting normalization failed: %v", err) }
-    for _, field := range []string{"aspect_ratio", "visual_mode", "title", "style_prompt"} {
-        invalid := doc(); invalid[field] = ""
-        if _, err := contract.Normalize(invalid, nil); err == nil { t.Fatalf("missing %s silently accepted", field) }
-    }
-    for _, field := range []string{"id", "name", "prompt", "type"} {
-        invalid := doc(); invalid["materials"].([]any)[0].(map[string]any)[field] = ""
-        if _, err := contract.Normalize(invalid, nil); err == nil { t.Fatalf("missing material %s silently fabricated", field) }
-    }
-    invalid := doc(); invalid["aspect_ratio"] = "17:5"
-    if _, err := contract.Normalize(invalid, nil); err == nil { t.Fatal("invalid ratio silently defaulted") }
-    invalid = doc(); items := invalid["materials"].([]any); invalid["materials"] = append(items, items[0])
-    if _, err := contract.Normalize(invalid, nil); err == nil { t.Fatal("duplicate material silently renamed") }
+	contract, err := settingOutputContract(powerOutputContractContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties := contract.Schema["properties"].(map[string]any)
+	if properties["materials"] == nil || properties["shots"] != nil {
+		t.Fatal("setting must define materials without shots")
+	}
+	doc := func() map[string]any {
+		return map[string]any{
+			"type": "setting", "version": 1, "title": "素材", "visual_mode": "photoreal", "style_prompt": "写实", "aspect_ratio": "16:9",
+			"materials": []any{map[string]any{"id": "actor", "name": "旅人", "type": "character", "prompt": "深色外套", "voice": "", "reference_keys": []any{}}},
+		}
+	}
+	output, err := contract.Normalize(doc(), nil)
+	if err != nil || output["type"] != botmodel.OutputTypeSetting {
+		t.Fatalf("setting normalization failed: %v", err)
+	}
+	for _, field := range []string{"aspect_ratio", "visual_mode", "title", "style_prompt"} {
+		invalid := doc()
+		invalid[field] = ""
+		if _, err := contract.Normalize(invalid, nil); err == nil {
+			t.Fatalf("missing %s silently accepted", field)
+		}
+	}
+	for _, field := range []string{"id", "name", "prompt", "type"} {
+		invalid := doc()
+		invalid["materials"].([]any)[0].(map[string]any)[field] = ""
+		if _, err := contract.Normalize(invalid, nil); err == nil {
+			t.Fatalf("missing material %s silently fabricated", field)
+		}
+	}
+	invalid := doc()
+	invalid["aspect_ratio"] = "17:5"
+	if _, err := contract.Normalize(invalid, nil); err == nil {
+		t.Fatal("invalid ratio silently defaulted")
+	}
+	invalid = doc()
+	items := invalid["materials"].([]any)
+	invalid["materials"] = append(items, items[0])
+	if _, err := contract.Normalize(invalid, nil); err == nil {
+		t.Fatal("duplicate material silently renamed")
+	}
 }

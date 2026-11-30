@@ -22,6 +22,10 @@ func (s WorkspaceService) prepareCanvasExecutionScope(ctx context.Context, proje
 	if scope == "" {
 		return req, nil
 	}
+	if scope == canvasExecutionScopeShortFilm {
+		req.ExecutionScope = scope
+		return prepareCanvasShortFilmRun(req)
+	}
 	if scope != canvasExecutionScopeStoryboardFrame {
 		return req, fmt.Errorf("不支持的画布执行范围")
 	}
@@ -325,6 +329,13 @@ func (s WorkspaceService) canvasStoryboardPreflightMediaReferences(
 
 	sourceAssetIDs := map[uint64]bool{}
 	sourceNodeIDs := map[string]bool{}
+	parentID, err := canvasStoryboardContinuationSource(node, nodesByID)
+	if err != nil {
+		return nil, err
+	}
+	if parentID != "" {
+		appendReference("continuation", "image", 0, canvasMediaUsageFirstFrame, true)
+	}
 	for _, sourceID := range canvasStringList(firstPresent(
 		node.StoryboardItem["reference_node_ids"],
 		node.StoryboardItem["referenceNodeIds"],

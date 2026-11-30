@@ -39,6 +39,7 @@ import type {
   SpaceCanvasState,
   StoryboardReferencePurposeScope,
   StoryboardReferencePurposeSpec,
+  CanvasProductionRunScope,
   StoryboardWorkType,
   StoryboardWorkTypeSpec,
   TeamRole,
@@ -259,7 +260,7 @@ export async function runSpaceCanvas(input: {
   requestId?: string;
   singleNode?: boolean;
   targetNodeIds?: string[];
-  executionScope?: "storyboard_frame";
+  executionScope?: CanvasProductionRunScope;
   canvas: SpaceCanvasState;
   runInput?: Record<string, unknown>;
 }) {

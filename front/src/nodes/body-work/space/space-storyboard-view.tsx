@@ -737,7 +737,7 @@ export function StoryboardView({
                   ) : (
                     <Copy size={13} />
                   )}
-                  {workflowAction === "revising" ? "创建中" : "创建修订稿"}
+                  {workflowAction === "revising" ? "创建中" : "重新制作"}
                 </button>
               ) : !confirmed && canEdit && onConfirm ? (
                 <button

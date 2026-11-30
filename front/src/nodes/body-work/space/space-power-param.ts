@@ -2,6 +2,7 @@ import { isPromptPowerParam } from "./space-media-param";
 import { isManualPowerSourceRule } from "../../shared/power-source-rule";
 import type {
   CanvasComposerDraft,
+  CanvasStoryboardItemConfig,
   PowerForm,
   PowerParam,
   PowerParamOption,
@@ -24,11 +25,23 @@ export function powerFormHasUnavailableSource(
 export function restoreCanvasComposerParamValues(
   form: PowerForm,
   draft: CanvasComposerDraft,
+  item?: CanvasStoryboardItemConfig,
 ) {
   if (powerFormHasUnavailableSource(form, draft.selectedTargetId || 0)) {
     return draft.paramValues || {};
   }
-  return mergeCanvasComposerParamValues(form.params || [], draft);
+  const params = form.params || [];
+  return storyboardSourceParamValues(params, mergeCanvasComposerParamValues(params, draft), item, draft.paramValues?.referenceMode);
+}
+
+export function storyboardSourceParamValues(
+  params: PowerParam[], values: Record<string, unknown>, item: CanvasStoryboardItemConfig | undefined, savedMode: unknown,
+) {
+  if (item?.itemType !== "shot" || item.shotImageMode !== "first_last") return values;
+  const options = params.find((param) => param.key === "referenceMode")?.options || [];
+  if (resolvePowerParamOption(options, savedMode) || resolvePowerParamOption(options, "frames")) return values;
+  const transition = resolvePowerParamOption(options, "transition");
+  return transition ? { ...values, referenceMode: powerParamOptionValue(transition) } : values;
 }
 
 export function defaultPowerParamValue(param: PowerParam) {

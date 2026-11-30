@@ -3,6 +3,7 @@ package processor
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"image/jpeg"
 	"math"
 	"os"
@@ -433,5 +434,95 @@ func TestStoryboardContinuityRoomToneCanReuseIncomingAmbientTailAcrossBothSides(
 		if interval.start < 5.24 && interval.end > 4.65 {
 			t.Fatalf("the audio seam retained a silent gap on either side: %+v", intervals)
 		}
+	}
+}
+
+func TestStoryboardContinuityCompositionPreservesFramesAndAudioAtFiveSeconds(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatal("ffmpeg required for continuity regression")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Fatal("ffprobe required for continuity regression")
+	}
+	ctx := context.Background()
+	work := t.TempDir()
+	run := func(args ...string) []byte {
+		t.Helper()
+		raw, err := exec.CommandContext(ctx, ffmpeg, append([]string{"-hide_banner", "-loglevel", "error"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ffmpeg: %v: %s", err, raw)
+		}
+		return raw
+	}
+	paths := []string{filepath.Join(work, "a.mp4"), filepath.Join(work, "b.mp4")}
+	for _, path := range paths {
+		run("-f", "lavfi", "-i", "testsrc2=s=96x160:r=24:d=5", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=5", "-c:v", "libx264", "-threads", "1", "-c:a", "aac", "-y", path)
+	}
+	composition := ffmpegComposition{StoryboardVoiceTiming: true, Settings: ffmpegCompositionSettings{Resolution: "auto", FPS: 24}}
+	for _, path := range paths {
+		composition.Clips = append(composition.Clips, ffmpegCompositionClip{VisualVideo: path, OriginalAudio: path, OriginalVolume: 1, Duration: 5})
+	}
+	output := filepath.Join(work, "final.mp4")
+	args, mode, err := buildFFmpegLocalCompositionArgs(ctx, work, output, ffprobe, composition)
+	if err != nil || mode != ffmpegCompositionModeCopyVideoMixAudio {
+		t.Fatalf("expected original video and one audio encode: %s / %v", mode, err)
+	}
+	if strings.Contains(strings.Join(args, " "), "tpad=") {
+		t.Fatal("storyboard composition added frozen frames")
+	}
+	run(args...)
+	timingJSON, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", output).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var timing struct {
+		Frames []struct {
+			Time float64 `json:"best_effort_timestamp_time,string"`
+		} `json:"frames"`
+	}
+	if err := json.Unmarshal(timingJSON, &timing); err != nil {
+		t.Fatal(err)
+	}
+	if len(timing.Frames) != 240 {
+		t.Fatalf("expected 240 timed frames, got %d", len(timing.Frames))
+	}
+	for index, frame := range timing.Frames {
+		if math.Abs(frame.Time-float64(index)/24) > .00001 {
+			t.Fatalf("frame %d shifted from the authored timeline: %.6f", index, frame.Time)
+		}
+	}
+	hashes := func(path string) []string {
+		raw := run("-i", path, "-map", "0:v:0", "-f", "framemd5", "pipe:1")
+		result := []string{}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			fields := strings.Split(line, ",")
+			result = append(result, strings.TrimSpace(fields[len(fields)-1]))
+		}
+		return result
+	}
+	wanted := append(hashes(paths[0]), hashes(paths[1])...)
+	actual := hashes(output)
+	if len(actual) != 240 || strings.Join(actual, ",") != strings.Join(wanted, ",") {
+		t.Fatalf("composition changed, dropped or duplicated video frames: %d / %d", len(actual), len(wanted))
+	}
+	pcm := run("-i", output, "-ss", "4.9", "-t", "0.2", "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:1")
+	for start := 0; start+480*4 <= len(pcm); start += 480 * 4 {
+		sum := 0.0
+		for offset := start; offset < start+480*4; offset += 4 {
+			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[offset:])))
+			sum += v * v
+		}
+		if math.Sqrt(sum/480) < .04 {
+			t.Fatalf("introduced audio gap near the 5s seam at sample %d", start/4)
+		}
+	}
+	composition.Clips[0].Duration = 5.4
+	if _, _, err := buildFFmpegLocalCompositionArgs(ctx, work, output, ffprobe, composition); err == nil || !strings.Contains(err.Error(), "定格") {
+		t.Fatalf("a short clip was silently padded: %v", err)
 	}
 }

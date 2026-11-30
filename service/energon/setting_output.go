@@ -15,7 +15,7 @@ func storyboardMaterialSchema() map[string]any {
 			"type":           map[string]any{"type": "string", "enum": []any{"character", "scene", "prop"}},
 			"name":           map[string]any{"type": "string", "minLength": 1},
 			"prompt":         map[string]any{"type": "string", "minLength": 1, "description": storyboardMaterialPromptDescription},
-			"voice":          map[string]any{"type": "string"},
+			"voice":          map[string]any{"type": "string", "description": "用户指定的声音优先。原生对白用一句短语记录已确定的角色声音身份：年龄感、已知男声或女声及语言，供每句对白复用，不要求音色 ID；未知项不猜。独立配音只用明确配置，非角色留空。"},
 			"reference_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "uniqueItems": true},
 		},
 		"required":             []any{"id", "type", "name", "prompt", "voice", "reference_keys"},

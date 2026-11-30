@@ -271,6 +271,10 @@ func (Project) PostPreviewStoryboardVideoPrompt(c *server.Context) error {
 		c.Context(),
 		botapi.Uint64FromBody(body, "project_id"),
 		projectservice.StoryboardVideoPromptPreviewRequest{
+			PowerID:        botapi.Uint64FromBody(body, "power_id"),
+			PowerKey:       botapi.TextFromBody(body, "power_key"),
+			SourceTargetID: botapi.Uint64FromBody(body, "source_target_id"),
+			Params:         botapi.MapFromBody(body, "params"),
 			AssetID:        botapi.Uint64FromBody(body, "asset_id"),
 			VersionID:      botapi.Uint64FromBody(body, "version_id"),
 			ShotID:         botapi.TextFromBody(body, "shot_id"),

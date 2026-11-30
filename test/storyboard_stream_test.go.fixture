@@ -14,8 +14,10 @@ func storyboardReferenceStreamShot(id string) map[string]any {
 	return map[string]any{
 		"id": id, "order": 1, "duration": 4, "beat": "角色撑开伞", "description": "雪中角色与汽车，画面不出现文字；引用 \\\"order\\\": 和 target_shot_count 不是字段🙂",
 		"transition": "", "transition_type": "none", "transition_duration_ms": 0,
-		"camera_instruction": "全景固定俯拍", "start_framing": "全景，角色在车旁", "end_framing": "全景，角色在车旁",
-		"spatial_layout": "伞宽略大于肩宽", "video_prompt": "动作自然",
+		"camera_instruction": "全景固定俯拍",
+		"start_framing": map[string]any{"scale": "全景", "visible_layout": "伞收在画面左侧", "coverage": "action", "subject_to_target": "角色贴近车门"},
+		"end_framing":   map[string]any{"scale": "全景", "visible_layout": "伞面遮住画面左侧", "coverage": "action", "subject_to_target": "角色离车门一步"},
+		"spatial_layout": "伞宽略大于肩宽", "action_cues": []any{map[string]any{"done_at": 1.5, "action": "撑开手中的伞"}},
 		"material_ids": []any{"actor", "car", "umbrella"}, "reference_keys": []any{},
 		"shot_image_mode": "first_frame", "shared_end_shot_id": "", "match_previous": false, "continue_previous": false, "continuity_anchor": "",
 		"continuity_state":   map[string]any{"entry": "角色右手握住收拢的伞柄", "exit": "角色右手握住展开的伞柄"},
@@ -46,6 +48,8 @@ func TestStoryboardReferencePromptStreamCompletedShotsAndLateMetadata(t *testing
 	first := storyboardReferenceStreamShot("first")
 	second := storyboardReferenceStreamShot("second")
 	second["order"] = 2
+	second["continue_previous"] = true
+	second["action_cues"] = []any{map[string]any{"done_at": 0.1, "action": "扣住伞柄"}, map[string]any{"done_at": 2, "action": "在车旁等候"}}
 	firstJSON, _ := json.Marshal(first)
 	secondJSON, _ := json.Marshal(second)
 	progress := newPowerOutputStreamProgress(botmodel.Power{Kind: "text", OutputType: botmodel.OutputTypeStoryboard})
@@ -65,6 +69,13 @@ func TestStoryboardReferencePromptStreamCompletedShotsAndLateMetadata(t *testing
 	ready, changed := progress.Flush()
 	if !changed || len(storyboardReferencePreview(t, ready)["shots"].([]any)) != 2 {
 		t.Fatal("Flush must emit the completed last shot even when begun count stayed equal")
+	}
+	readyShots := storyboardReferencePreview(t, ready)["shots"].([]any)
+	for index, want := range []string{"0–1.5 秒：撑开手中的伞", "0–0.1 秒：扣住伞柄\n0.1–2 秒：在车旁等候"} {
+		shot := readyShots[index].(map[string]any)
+		if shot["video_prompt"] != want || shot["action_cues"] != nil {
+			t.Fatalf("preview shot %d did not project its own clock: %v", index+1, shot)
+		}
 	}
 	storyboardReferenceConsumeFragment(progress, `,"target_shot_count":2,"aspect_ratio":"9:16","materials":[{"id":"actor","type":"character","name":"角色","prompt":"白色外套"}],"summary":"角色下车撑开伞"}`)
 	terminal, changed := progress.Consume(botprotocol.Output{"event": "end"})
@@ -104,6 +115,10 @@ func TestStoryboardReferencePromptStreamFracturedUnicodeAndNestedJSON(t *testing
 		t.Fatalf("nested/escaped keys changed counts: %#v", last)
 	}
 	decoded, _ := json.Marshal(shots[0])
+	delete(shot, "action_cues")
+	shot["video_prompt"] = "0–1.5 秒：撑开手中的伞"
+	shot["start_framing"] = "全景，伞收在画面左侧，角色贴近车门"
+	shot["end_framing"] = "全景，伞面遮住画面左侧，角色离车门一步"
 	original, _ := json.Marshal(shot)
 	if string(decoded) != string(original) {
 		t.Fatal("fragmented UTF-8, escaped strings or nested records changed the actual shot")
@@ -155,8 +170,25 @@ func TestStoryboardReferencePromptStreamRequiresCurrentShotSchema(t *testing.T) 
 	if len(preview["shots"].([]any)) != 1 {
 		t.Fatal("the complete current-schema shot must appear in the preview")
 	}
+	for _, role := range []string{"start_framing", "end_framing"} {
+		for _, key := range []string{"scale", "visible_layout", "subject_to_target", "coverage"} {
+			shot := storyboardReferenceStreamShot("incomplete")
+			delete(mapField(shot, role), key)
+			encoded, err := json.Marshal(map[string]any{"shots": []any{shot}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, _, _ := storyboardPartialPreview(string(encoded))
+			if len(preview["shots"].([]any)) != 0 {
+				t.Fatalf("preview exposed incomplete %s.%s", role, key)
+			}
+		}
+	}
 	for _, field := range storyboardShotRequiredFields() {
 		key := field.(string)
+		if key == "video_prompt" {
+			key = "action_cues"
+		}
 		t.Run(key, func(t *testing.T) {
 			incomplete := make(map[string]any, len(complete))
 			for name, value := range complete {
@@ -171,6 +203,34 @@ func TestStoryboardReferencePromptStreamRequiresCurrentShotSchema(t *testing.T) 
 			preview, _, _ := storyboardPartialPreview(string(encoded))
 			if len(preview["shots"].([]any)) != 0 {
 				t.Fatalf("a shot missing %s must not be exposed as complete", key)
+			}
+		})
+	}
+}
+
+func TestStoryboardReferencePromptStreamRejectsInvalidCueEnds(t *testing.T) {
+	first := storyboardReferenceStreamShot("first")
+	for _, example := range []struct {
+		name string
+		last map[string]any
+	}{
+		{"equal", map[string]any{"done_at": 1.5, "action": "在车旁等候"}},
+		{"decreasing", map[string]any{"done_at": 1, "action": "在车旁等候"}},
+		{"past shot end", map[string]any{"done_at": 4.1, "action": "在车旁等候"}},
+		{"missing time", map[string]any{"action": "在车旁等候"}},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			second := storyboardReferenceStreamShot("second")
+			second["order"] = 2
+			second["action_cues"] = append(second["action_cues"].([]any), example.last)
+			wire, err := json.Marshal(map[string]any{"shots": []any{first, second}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, observed, _ := storyboardPartialPreview(string(wire))
+			shots := preview["shots"].([]any)
+			if observed != 2 || len(shots) != 1 || shots[0].(map[string]any)["id"] != "first" {
+				t.Fatalf("invalid cue must not publish a completed shot or discard the valid first shot: %v", preview)
 			}
 		})
 	}

@@ -1002,7 +1002,7 @@ function StandardNodeDetailDialog({
                 {activeContent.mode === "storyboard"
                   ? storyboardWorkflowAction === "revising"
                     ? "创建中"
-                    : "基于此版本创建修订稿"
+                    : "基于此版本重新制作"
                   : restoring
                     ? "切换中"
                     : "切换到此版本"}

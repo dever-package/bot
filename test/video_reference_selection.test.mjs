@@ -54,6 +54,17 @@ const params = [
   { id: 4, key: "images", name: "图片", type: "files", max_files: 9, accepted_kinds: ["image"], active_when_key: "referenceMode", active_when_value: "references" },
 ];
 const values = { referenceMode: "frames", speed: "标准", resolution: "512", duration: "4" };
+test("a two-frame storyboard selects guided transition without changing ordinary references", () => {
+  const { storyboardSourceParamValues } = load(space + "space-power-param.ts");
+  const guided = [{ key: "referenceMode", options: [{ value: "references" }, { value: "transition" }] }];
+  const pair = { itemType: "shot", shotImageMode: "first_last" };
+  const ordinary = { referenceMode: "references" };
+  assert.equal(storyboardSourceParamValues(guided, ordinary, pair).referenceMode, "transition");
+  assert.equal(storyboardSourceParamValues(guided, ordinary, pair, "references"), ordinary);
+  assert.equal(storyboardSourceParamValues(guided, ordinary, { ...pair, shotImageMode: "first_frame" }), ordinary);
+  assert.equal(storyboardSourceParamValues(guided, ordinary, undefined), ordinary);
+  assert.equal(storyboardSourceParamValues(params, values, pair), values);
+});
 const node = { type: "power", kind: "video", outputType: "general", power: { kind: "video" } };
 const plan = (content, requestedMode = "per_image", nextValues = values) => media.resolveCanvasMultiImagePlan({ node, content, items, connections: [], params, values: nextValues, requestedMode });
 const transition = (content, previousMode, nextMode, selections, previousValues = values, nextValues = values) =>

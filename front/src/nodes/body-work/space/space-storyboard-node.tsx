@@ -240,7 +240,11 @@ export function StoryboardNodeContent({
             </button>
           )}
           {workspace && status !== "running" ? (
-            <StoryboardWorkspaceRunAction data={workspace} />
+            <StoryboardWorkspaceRunAction
+              data={workspace}
+              onRemake={confirmed && scriptEditContext ? createRevision : undefined}
+              remaking={editingScript}
+            />
           ) : null}
           {onOpenDetail && !editingScript ? (
             <StoryboardDetailButton
@@ -320,16 +324,6 @@ export function StoryboardNodeContent({
               disabled={editingScript}
               onBusyChange={setEditingScript}
             />
-            {confirmed && !workspace?.running && scriptEditContext ? (
-              <button
-                type="button"
-                className="ws-storyboard-shot-action ws-storyboard-revision-button nodrag nopan"
-                disabled={editingScript}
-                onClick={() => void createRevision()}
-              >
-                {editingScript ? "创建中" : "创建修订稿"}
-              </button>
-            ) : null}
             {revisionError ? <p className="ws-storyboard-shot-list-error" role="alert">{revisionError}</p> : null}
           </div>
         }
@@ -342,8 +336,12 @@ export function StoryboardNodeContent({
 
 function StoryboardWorkspaceRunAction({
   data,
+  onRemake,
+  remaking = false,
 }: {
   data: StoryboardWorkspaceData;
+  onRemake?: () => Promise<void>;
+  remaking?: boolean;
 }) {
   if (data.running) {
     return (
@@ -371,22 +369,24 @@ function StoryboardWorkspaceRunAction({
   }
   const completed =
     data.workNodeCount > 0 && data.completedCount >= data.workNodeCount;
+  const blockedReason = completed ? "" : data.runBlockedReason;
   return (
     <button
       type="button"
       className="ws-storyboard-workspace-run nodrag nopan"
-      aria-label={data.runBlockedReason || "执行制作区"}
-      disabled={Boolean(data.runBlockedReason)}
-      title={data.runBlockedReason || undefined}
+      aria-label={completed ? "重新制作" : blockedReason || "执行制作区"}
+      disabled={remaking || (completed ? !onRemake : Boolean(blockedReason))}
+      title={completed ? "基于当前分镜创建新草稿" : blockedReason || undefined}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        data.onRun();
+        if (completed) void onRemake?.();
+        else data.onRun();
       }}
     >
-      <Play size={13} fill="currentColor" />
-      <span>{completed ? "重新制作" : "开始制作"}</span>
+      {remaking ? <Loader2 size={13} className="ws-spin" /> : <Play size={13} fill="currentColor" />}
+      <span>{remaking ? "创建中" : completed ? "重新制作" : "开始制作"}</span>
     </button>
   );
 }

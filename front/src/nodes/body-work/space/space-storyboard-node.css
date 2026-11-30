@@ -145,10 +145,6 @@
   background: rgba(96, 116, 106, 0.28);
 }
 
-.ws-storyboard-revision-button {
-  margin-top: 12px;
-}
-
 .ws-storyboard-node-state {
   display: flex;
   width: 100%;

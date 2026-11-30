@@ -111,15 +111,35 @@ func (media ffmpegVideoReviewMedia) reviewSheet(ctx context.Context, name string
 	if err := writeFFmpegVideoReviewSheet(ctx, media.ffmpegPath, media.videoPath, output, times); err != nil {
 		return VideoReviewSheet{}, err
 	}
-	url, err := importFFmpegVideoFrame(ctx, output, name, "视频核验")
+	url, err := importFFmpegVideoFrame(ctx, output, name, "image/jpeg", "视频核验")
 	if err != nil {
 		return VideoReviewSheet{}, err
 	}
 	return VideoReviewSheet{URL: url, SampleTimes: times}, nil
 }
 
-func importFFmpegVideoFrame(ctx context.Context, output, name, purpose string) (string, error) {
-	file, err := frontupload.ImportFile(ctx, frontupload.ImportFileInput{RuleID: ffmpegImageRuleID, Kind: botprotocol.MediaTypeImage, Name: name, Mime: "image/jpeg", LocalPath: output, BizKey: "energon", BizName: purpose})
+// ExtractVideoLastFrame returns the final decoded frame, without changing the
+// source video, its timing, dimensions, or audio. Only this image is a model input.
+func ExtractVideoLastFrame(ctx context.Context, videoURL, requestID string) (string, error) {
+	media, err := openFFmpegVideoReviewMedia(ctx, videoURL)
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(media.workspace)
+	name := strings.TrimSuffix(ffmpegOutputName(requestID), ".mp4") + "-continuation.png"
+	output := filepath.Join(media.workspace, name)
+	// Reverse only the final second, keeping the actual last decoded frame.
+	command := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner", "-loglevel", "error",
+		"-sseof", "-"+formatFFmpegSeconds(min(1, media.duration)), "-i", media.videoPath,
+		"-map", "0:v:0", "-vf", "reverse", "-frames:v", "1", "-y", output)
+	if raw, err := command.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("提取续拍末帧失败：%w: %s", err, strings.TrimSpace(string(raw)))
+	}
+	return importFFmpegVideoFrame(ctx, output, name, "image/png", "视频续拍末帧")
+}
+
+func importFFmpegVideoFrame(ctx context.Context, output, name, mime, purpose string) (string, error) {
+	file, err := frontupload.ImportFile(ctx, frontupload.ImportFileInput{RuleID: ffmpegImageRuleID, Kind: botprotocol.MediaTypeImage, Name: name, Mime: mime, LocalPath: output, BizKey: "energon", BizName: purpose})
 	if err != nil {
 		return "", err
 	}

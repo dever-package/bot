@@ -8,6 +8,52 @@ import (
 	botmodel "github.com/dever-package/bot/model/energon"
 )
 
+func stillFrame(layout, position string) map[string]any {
+	return map[string]any{"scale": "中景", "visible_layout": layout, "coverage": "action", "subject_to_target": position}
+}
+
+func TestStoryboardSceneTimelineIsIndependentOfVideoSource(t *testing.T) {
+	for _, timeline := range []bool{true, false} {
+		var baseline string
+		for _, mode := range []string{botmodel.ReferenceModeTransition, botmodel.ReferenceModeFrames, ""} {
+			contract, err := storyboardGenerationContractForRequest(map[string]any{botmodel.StoryboardVideoReferenceModeKey: mode}, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contract.SceneTimeline = timeline
+			prompt, err := storyboardOutputPrompt(contract)
+			if err != nil || strings.Contains(prompt, "{{") {
+				t.Fatalf("invalid planning prompt: %v", err)
+			}
+			if baseline != "" && baseline != prompt {
+				t.Fatal("provider reference mode changed scene planning")
+			}
+			baseline = prompt
+		}
+	}
+}
+
+func TestStoryboardSceneTimelineCarriesExplicitTrackingAcrossSegments(t *testing.T) {
+	const route = "同侧等速跟随两人，窗框从人物身后经过"
+	plan := map[string]any{"allow_camera_cuts": false, "continuous_camera_route": route, "opening_state": "两人一前一后", "beats": []any{
+		map[string]any{"cues": []any{map[string]any{"done_at": 2, "action": "两人向前走"}, map[string]any{"done_at": 5, "action": "后者加快步子"}}},
+		map[string]any{"cues": []any{map[string]any{"done_at": 7, "action": "后者靠近"}, map[string]any{"done_at": 10, "action": "两人并肩"}}},
+	}}
+	timeline, err := readStoryboardSceneTimeline(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cut := range []int{5, 10} {
+		shot := map[string]any{"cut_at_second": cut, "camera_moves": []any{}, "start_framing": stillFrame("窗边", "两人距门三步"), "end_framing": stillFrame("门边", "两人与门框齐平")}
+		if err := timeline.projectShot(shot); err != nil {
+			t.Fatal(err)
+		}
+		if shot["camera_instruction"] != route || (cut == 5) != (mapField(shot, "handoff")["camera_through"] == route) {
+			t.Fatalf("camera stopped or invented a handoff: %v", shot)
+		}
+	}
+}
+
 func TestStoryboardSceneTimelineKeepsVisibleRespondent(t *testing.T) {
 	lines := []any{
 		map[string]any{"kind": "dialogue", "text": "我饱了。", "character_id": "father", "speaker_mode": "visible", "start_time": 1},
@@ -20,6 +66,24 @@ func TestStoryboardSceneTimelineKeepsVisibleRespondent(t *testing.T) {
 	for _, want := range []string{"father（出镜对白", "daughter（出镜对白", "parent（画外对白"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("missing %q in %s", want, prompt)
+		}
+	}
+}
+
+func TestStoryboardSceneTimelineDistinguishesResultAndMotionCuts(t *testing.T) {
+	for _, motion := range []string{"", "托着篮子抬起"} {
+		timeline := storyboardSceneTimeline{allowCameraCuts: true, beats: []storyboardSceneBeat{
+			{start: 0, end: 2, entry: "篮在手中", exit: "篮在台前", motionAtEnd: motion, cues: []storyboardPerformanceCue{{start: 0, end: 2, action: "递篮"}}},
+			{start: 2, end: 4, entry: "篮在台前", exit: "男店员接住篮子", cues: []storyboardPerformanceCue{{start: 2, end: 4, action: "接篮"}}},
+		}}
+		for _, cut := range []int{2, 4} {
+			shot := map[string]any{"cut_at_second": cut, "camera_connection": "cut", "camera_moves": []any{}, "start_framing": stillFrame("柜台", "篮在台沿外"), "end_framing": stillFrame("篮子", "篮在台沿上方")}
+			if err := timeline.projectShot(shot); err != nil {
+				t.Fatal(err)
+			}
+			if cut == 4 && (shot["match_previous"] != true || mapField(shot, "handoff")["match_action"] != (motion != "") || mapField(shot, "continuity_state")["entry"] != "篮在台前") {
+				t.Fatalf("incorrect handoff for %q: %v", motion, shot)
+			}
 		}
 	}
 }
@@ -37,6 +101,12 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	shotSchema := mapField(mapField(schema, "shots"), "items")
 	if schema["scene_timeline"] == nil || mapField(shotSchema, "properties")["video_prompt"] != nil || mapField(shotSchema, "properties")["motion_path"] != nil {
 		t.Fatal("the action must be authored once in the scene timeline, not on each shot")
+	}
+	beats := mapField(mapField(mapField(schema, "scene_timeline"), "properties"), "beats")
+	beatFields := mapField(mapField(beats, "items"), "properties")
+	assertStoryboardCueTimingSchema(t, mapField(beatFields, "cues"), "done_at")
+	if beatFields["seconds"] != nil {
+		t.Fatal("the same timeline must define action, beat and shot timing without another beat duration")
 	}
 	if !strings.Contains(contract.Prompt, "默认用固定机位拍清人物动作与回应") || strings.Contains(contract.Prompt, "优先在一段内用跟拍") {
 		t.Fatal("timeline planner must not prescribe camera travel for a readable performance")
@@ -58,34 +128,34 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	const handsClasped = "客人拢住双手，店主低头看向她的手，碗仍在店主面前"
 	const midGlance = "客人下颌刚抬离碗沿方向，目光仍在往上移动"
 	const glanceMotion = "客人下颌和视线正在缓缓上抬，双手仍拢住不动"
-	beat := func(seconds int, action, state, reset string, speech ...any) map[string]any {
-		return map[string]any{"seconds": seconds, "opening_action": action, "progress_at": 0, "progress_action": "", "end_state": state, "motion_at_end": "", "reset_state": reset, "speech": speech}
+	beat := func(done float64, action, state, reset string, speech ...any) map[string]any {
+		return map[string]any{"cues": []any{map[string]any{"done_at": done, "action": action}}, "end_state": state, "motion_at_end": "", "reset_state": reset, "speech": speech}
 	}
 	cameraShot := func(id, connection string, order, cut int) map[string]any {
 		return map[string]any{
 			"id": id, "order": order, "cut_at_second": cut, "camera_connection": connection,
 			"beat": "观察柜台前的反应", "description": "柜台与人物", "camera_moves": []any{},
-			"start_framing": id + "入点", "end_framing": id + "落点", "spatial_layout": "柜台居中",
+			"start_framing": stillFrame(id+"入点", "客人在碗前"), "end_framing": stillFrame(id+"落点", "客人在碗前"), "spatial_layout": "柜台居中",
 			"shot_image_mode": "first_frame", "transition": "", "transition_type": "none", "transition_duration_ms": 0,
 			"shared_end_shot_id": "", "handoff": map[string]any{}, "material_ids": []any{"guest"},
 			"reference_keys": []any{}, "lyric_line_indexes": []any{}, "captions": []any{},
 		}
 	}
-	streetBeat := beat(5, "客人将伞收拢", "", "次日客人在店外，手里拿着打开的雨伞")
-	streetBeat["progress_at"], streetBeat["progress_action"] = 2, "客人提着收好的伞走过路灯"
-	glance := beat(5, "碗保持不动，客人看热气后缓缓开始抬眼", midGlance, "")
+	streetBeat := beat(17, "客人将伞收拢", "", "次日客人在店外，手里拿着打开的雨伞")
+	streetBeat["cues"] = append(streetBeat["cues"].([]any), map[string]any{"done_at": 20, "action": "客人提着收好的伞走过路灯"})
+	glance := beat(7.5, "碗保持不动，客人看热气后缓缓开始抬眼", midGlance, "")
 	glance["motion_at_end"] = glanceMotion
-	glance["progress_at"], glance["progress_action"] = 2.5, "客人的视线越过碗沿，转向店主"
+	glance["cues"] = append(glance["cues"].([]any), map[string]any{"done_at": 10, "action": "客人的视线越过碗沿，转向店主"})
 	input := map[string]any{
 		"title": "柜台上的热汤", "target_shot_count": 4,
 		"materials":       []any{map[string]any{"id": "guest", "name": "客人", "type": "character", "prompt": "浅色外套"}},
 		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
 		"scene_timeline": map[string]any{"allow_camera_cuts": true, "opening_state": opening, "beats": []any{
-			beat(2, firstAction, handsClasped, ""), beat(3, push, bowlMoved, ""),
+			beat(2, firstAction, handsClasped, ""), beat(5, push, bowlMoved, ""),
 			glance,
-			beat(3, "客人收住呼吸，目光仍落在碗上", "", ""),
-			beat(2, reaction, "", "", map[string]any{
-				"id": "line", "kind": "dialogue", "text": "谢谢", "character_id": "guest", "speaker_mode": "visible", "start_time": 0.5, "subtitle_enabled": false,
+			beat(13, "客人收住呼吸，目光仍落在碗上", "", ""),
+			beat(15, reaction, "", "", map[string]any{
+				"id": "line", "kind": "dialogue", "text": "谢谢", "character_id": "guest", "speaker_mode": "visible", "start_time": 13.5, "subtitle_enabled": false,
 			}),
 			streetBeat,
 		}},
@@ -113,6 +183,15 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 		t.Fatal("a beat boundary must use the timeline pose on both sides")
 	}
 	cut, street := shots[2].(map[string]any), shots[3].(map[string]any)
+	if first["camera_locked"] != false || follow["camera_locked"] != true || cut["camera_locked"] != true {
+		t.Fatal("camera plan did not survive normalization")
+	}
+	for _, candidate := range []map[string]any{first, follow, cut} {
+		image, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: requiredString(candidate, "id"), FrameRole: "end"})
+		if err != nil || strings.Contains(image.Prompt, "背景随实际位移产生视差") != (candidate["camera_locked"] == false) || strings.Contains(image.Prompt, "保留底图的画幅边界") != (candidate["camera_locked"] == true) {
+			t.Fatalf("wrong end-frame camera plan: %v / %s", err, image.Prompt)
+		}
+	}
 	if first["duration"] != 5 || cut["duration"] != 5 || document["target_duration"] != 20 {
 		t.Fatalf("the scene clock did not set the shot durations: %v", document["target_duration"])
 	}
@@ -122,7 +201,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	}
 	firstVideo, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "first", NativeAudio: true})
 	motionIndex := strings.Index(firstVideo.Prompt, "镜内动作与声音：0–2 秒："+firstAction)
-	paceIndex := strings.Index(firstVideo.Prompt, "按节拍以自然速度表演，短动作做完即接下一步")
+	paceIndex := strings.Index(firstVideo.Prompt, "按节拍以自然速度表演；只接已安排的动作或反应")
 	cameraIndex := strings.Index(firstVideo.Prompt, "运镜：2–5 秒："+cinema)
 	if !strings.Contains(requiredString(follow, "camera_instruction"), "固定机位") || strings.Contains(requiredString(first, "video_prompt"), cinema) {
 		t.Fatal("a camera move must not replace performance or leak into the following fixed shot")
@@ -140,21 +219,21 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	if err != nil || motionIndex < 0 || paceIndex <= motionIndex || cameraIndex <= paceIndex {
 		t.Fatalf("the video must receive the timed performance before the camera and framing: %v, %s", err, firstVideo.Prompt)
 	}
-	if follow["continue_previous"] != true || follow["start_framing"] != first["end_framing"] || cut["continue_previous"] != false || cut["match_previous"] != true || cut["start_framing"] != "reaction入点" {
+	if follow["continue_previous"] != true || follow["start_framing"] != first["end_framing"] || cut["continue_previous"] != false || cut["match_previous"] != true || cut["start_framing"] != "中景，reaction入点，客人在碗前" {
 		t.Fatal("continued motion must share the planned frame, but a camera cut must keep its own framing")
 	}
 	for index, shot := range []map[string]any{first, follow, cut, street} {
-		mode, err := StoryboardVideoFrameMode(document, requiredString(shot, "id"))
+		frames, err := PlanStoryboardVideoFrames(document, requiredString(shot, "id"))
 		expected := botmodel.StoryboardShotImageFirstFrame
-		if index == 0 {
+		if index == 1 {
 			expected = botmodel.StoryboardShotImageFirstLast
-		}
-		if err != nil || mode != expected || shot["shot_image_mode"] != botmodel.StoryboardShotImageFirstFrame {
-			t.Fatalf("shot %d: want production mode %s without changing the authored mode, got %s / %v", index+1, expected, mode, err)
+		} // followed by a true match-action camera cut
+		if err != nil || frames.Mode != expected || frames.Continuous != (index < 2) || shot["shot_image_mode"] != botmodel.StoryboardShotImageFirstFrame {
+			t.Fatalf("shot %d: want production mode %s without changing the authored mode, got %+v / %v", index+1, expected, frames, err)
 		}
 	}
-	if !strings.Contains(firstVideo.Prompt, "lastFrame 是本镜结束画面") {
-		t.Fatalf("the video must explicitly target the shared end frame: %s", firstVideo.Prompt)
+	if strings.Contains(firstVideo.Prompt, "lastFrame") || !strings.Contains(firstVideo.Prompt, "输入图片作为首帧") {
+		t.Fatalf("the video must not force a planned tail for ordinary continuation: %s", firstVideo.Prompt)
 	}
 	for _, shot := range []map[string]any{follow, cut} {
 		if strings.Contains(requiredString(shot, "video_prompt"), push) {
@@ -176,35 +255,41 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 		t.Fatalf("start frame did not receive the in-progress glance: %v, %s", err, image.Prompt)
 	}
 	beforeCut, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "follow", NativeAudio: true})
-	if err != nil || beforeCut.Duration != 5 || !strings.Contains(beforeCut.Prompt, "下一机位接走的最后一刻：切点进行中的动作："+glanceMotion) {
+	if err != nil || beforeCut.Duration != 5 || !strings.Contains(beforeCut.Prompt, "lastFrame 是段末目标") ||
+		!strings.Contains(beforeCut.Prompt, "下一机位接走的动作："+glanceMotion) {
 		t.Fatalf("outgoing five-second shot lost the shared cut action: %v, %s", err, beforeCut.Prompt)
 	}
 	video, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "reaction", NativeAudio: true})
-	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, "第 0 秒在新机位接住的动作：切点进行中的动作："+glanceMotion) || !strings.Contains(video.Prompt, "3–5 秒："+reaction) || !strings.Contains(video.Prompt, "谢谢") || strings.Contains(video.Prompt, push) {
+	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, "续接运动："+glanceMotion) || !strings.Contains(video.Prompt, "3–5 秒："+reaction) || !strings.Contains(video.Prompt, "谢谢") || strings.Contains(video.Prompt, push) {
 		t.Fatalf("video lost its local action and native speech, or replayed the previous action: %v, %s", err, video.Prompt)
 	}
 }
 
 func TestStoryboardSceneTimelineSingleTakeIgnoresSegmentCuts(t *testing.T) {
 	plan := map[string]any{"allow_camera_cuts": false, "opening_state": "两人相望", "beats": []any{}}
-	for _, reset := range []string{"", "", "次日"} {
-		plan["beats"] = append(plan["beats"].([]any), map[string]any{"seconds": 2, "opening_action": "继续走", "progress_at": 0, "reset_state": reset})
+	for index, reset := range []string{"", "", "次日"} {
+		plan["beats"] = append(plan["beats"].([]any), map[string]any{"cues": []any{map[string]any{"done_at": 2 * (index + 1), "action": "继续走"}}, "reset_state": reset})
 	}
 	timeline, err := readStoryboardSceneTimeline(plan)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	for index, want := range []bool{false, true, false} {
-		shot := map[string]any{"cut_at_second": 2*(index+1), "camera_connection": "cut", "camera_moves": []any{}, "handoff": map[string]any{"reaction_cut": true}}
-		if err := timeline.projectShot(shot); err != nil || shot["continue_previous"] != want || shot["match_previous"] != false || mapField(shot,"handoff")["reaction_cut"] != false { t.Fatalf("segment %d: %+v, %v", index, shot, err) }
+		shot := map[string]any{"start_framing": stillFrame("门内", "人在门槛内侧"), "end_framing": stillFrame("门外", "人在门槛外侧"), "cut_at_second": 2 * (index + 1), "camera_connection": "cut", "camera_moves": []any{}, "handoff": map[string]any{"reaction_cut": true}}
+		if err := timeline.projectShot(shot); err != nil || shot["continue_previous"] != want || shot["match_previous"] != false || mapField(shot, "handoff")["reaction_cut"] != false {
+			t.Fatalf("segment %d: %+v, %v", index, shot, err)
+		}
 	}
 }
 
 func TestStoryboardSceneTimelineRejectsFullShotSynopsis(t *testing.T) {
-	beat := map[string]any{"seconds": 5, "opening_action": "她递书，他翻开后抬头", "progress_at": 0, "progress_action": ""}
+	cue := map[string]any{"done_at": 5, "action": "她递书，他翻开后抬头"}
+	beat := map[string]any{"cues": []any{cue}}
 	plan := map[string]any{"allow_camera_cuts": true, "opening_state": "两人隔桌面对面", "beats": []any{beat}}
 	if _, err := readStoryboardSceneTimeline(plan); err == nil {
 		t.Fatal("a full five-second beat must stage the receiving action in time")
 	}
-	beat["seconds"] = 2
+	cue["done_at"] = 2
 	if _, err := readStoryboardSceneTimeline(plan); err != nil {
 		t.Fatal(err)
 	}
@@ -212,11 +297,11 @@ func TestStoryboardSceneTimelineRejectsFullShotSynopsis(t *testing.T) {
 
 func TestStoryboardSceneTimelineKeepsMovementAtInternalBeat(t *testing.T) {
 	timeline := storyboardSceneTimeline{beats: []storyboardSceneBeat{
-		{start: 0, end: 2, cues: []storyboardPerformanceCue{{action: "旅人抬脚"}}, motionAtEnd: "右脚正越过门槛"},
-		{start: 2, end: 5, cues: []storyboardPerformanceCue{{action: "右脚落在门外，旅人继续走"}}},
+		{start: 0, end: 2, cues: []storyboardPerformanceCue{{start: 0, end: 2, action: "旅人抬脚"}}, motionAtEnd: "右脚正越过门槛"},
+		{start: 2, end: 5, cues: []storyboardPerformanceCue{{start: 2, end: 5, action: "右脚落在门外，旅人继续走"}}},
 	}}
 	move := map[string]any{"start_time": 2.5, "end_time": 6, "route": "跟随旅人出门"}
-	shot := map[string]any{"cut_at_second": 5, "camera_moves": []any{move}}
+	shot := map[string]any{"start_framing": stillFrame("门内", "旅人在门槛内侧"), "end_framing": stillFrame("门外", "旅人在门槛外侧"), "cut_at_second": 5, "camera_moves": []any{move}}
 	if err := timeline.projectShot(shot); err == nil {
 		t.Fatal("camera movement used a beat outside the shot")
 	}
@@ -230,10 +315,11 @@ func TestStoryboardSceneTimelineKeepsMovementAtInternalBeat(t *testing.T) {
 }
 
 func TestStoryboardSceneTimelineLeavesSingleShotEditsUnchanged(t *testing.T) {
-	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{
+	request := map[string]any{
 		"storyboard_work_type":  botmodel.StoryboardWorkTypeShort,
 		"_storyboard_shot_edit": "adjust-existing",
-	}})
+	}
+	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,15 +328,61 @@ func TestStoryboardSceneTimelineLeavesSingleShotEditsUnchanged(t *testing.T) {
 	if schema["scene_timeline"] != nil || mapField(shotSchema, "properties")["duration"] == nil {
 		t.Fatal("editing one shot must not require planning a replacement scene")
 	}
+	assertStoryboardCueTimingSchema(t, mapField(mapField(shotSchema, "properties"), "action_cues"), "done_at")
+	shot := map[string]any{
+		"id": "edit", "duration": 5, "start_framing": stillFrame("门把在左", "手搭在门把上"), "end_framing": stillFrame("门把在左", "手垂在身侧"),
+		"continuity_state": map[string]any{"facts": []any{}, "time_jump": ""},
+		"action_cues":      []any{map[string]any{"done_at": 0.1, "action": "松手"}, map[string]any{"done_at": 1.6, "action": "在门边静候"}},
+	}
+	document, err := contract.Normalize(map[string]any{"shots": []any{shot}}, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := document["shots"].([]any)[0].(map[string]any)
+	if got["duration"] != 5 || got["video_prompt"] != "0–0.1 秒：松手\n0.1–1.6 秒：在门边静候" {
+		t.Fatalf("edit stretched a short action or dropped the authored wait: %v", got)
+	}
+}
+
+func TestStoryboardSceneTimelinePlansRouteFrames(t *testing.T) {
+	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeShort}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"先按日常步速和实际路程排好全场动作", "接点落在途中就画正在经过的同一地标和迈步姿态", "不画成已经站定", "未走完的通路和落点方位"} {
+		if !strings.Contains(contract.Prompt, rule) {
+			t.Fatalf("the planner lost route or in-motion staging guidance: %s", rule)
+		}
+	}
+	shots := mapField(mapField(contract.Schema, "properties"), "shots")
+	fields := mapField(mapField(shots, "items"), "properties")
+	for _, role := range []string{"start_framing", "end_framing"} {
+		layout := mapField(mapField(mapField(fields, role), "properties"), "visible_layout")
+		guide := requiredString(layout, "description")
+		if !strings.Contains(guide, "相对固定地标") || !strings.Contains(guide, "静候不编位移") {
+			t.Fatalf("%s lacks landmark or stationary staging guidance: %s", role, guide)
+		}
+	}
 }
 
 func TestStoryboardSceneTimelineCutsThroughPerformance(t *testing.T) {
-	timeline := storyboardSceneTimeline{beats: []storyboardSceneBeat{{start: 0, end: 15, entry: "书朝自己", exit: "合上书", cues: []storyboardPerformanceCue{
-		{start: 0, action: "画画"}, {start: 4.3, action: "转动画本"}, {start: 5.8, action: "看画"}, {start: 9.4, action: "视线下移"}, {start: 10.6, action: "看猫"},
-	}, speech: []any{map[string]any{"start_time": 5, "text": "是它"}}}}}
+	const sharedAction = "她转动画本，他仍沿桌边走近"
+	frames := []string{"他在长桌另一端，她手中的画本朝内", "他正经过长桌中段，画本斜向两人中间", "他到她身旁，她的视线越过桌沿", "两人停在桌边，画本已合拢"}
+	positions := []string{"两人隔着整张长桌", "两人相距半张桌长", "他站在她左侧", "两人仍并肩站立"}
+	timeline, err := readStoryboardSceneTimeline(map[string]any{
+		"opening_state": "书朝自己", "allow_camera_cuts": false, "beats": []any{map[string]any{
+			"end_state": "合上书", "cues": []any{
+				map[string]any{"done_at": 4.3, "action": "画画"}, map[string]any{"done_at": 5, "action": sharedAction}, map[string]any{"done_at": 5.8, "action": "画本接着转向他，他走过桌沿靠近她"}, map[string]any{"done_at": 9.4, "action": "看画"},
+				map[string]any{"done_at": 10, "action": "视线越过桌沿"}, map[string]any{"done_at": 10.6, "action": "视线接着移向脚边"}, map[string]any{"done_at": 15, "action": "看猫"},
+			}, "speech": []any{map[string]any{"start_time": 5, "text": "是它"}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var lastExit string
 	for index, pose := range []string{"画本斜向两人中间", "下巴仍往下移", "合上书"} {
-		shot := map[string]any{"cut_at_second": (index + 1) * 5, "camera_moves": []any{}, "camera_connection": "continue", "handoff": map[string]any{"outgoing": pose}}
+		shot := map[string]any{"start_framing": stillFrame(frames[index], positions[index]), "end_framing": stillFrame(frames[index+1], positions[index+1]), "cut_at_second": (index + 1) * 5, "camera_moves": []any{}, "camera_connection": "continue", "handoff": map[string]any{"outgoing": pose}}
 		if err := timeline.projectShot(shot); err != nil {
 			t.Fatal(err)
 		}
@@ -258,14 +390,51 @@ func TestStoryboardSceneTimelineCutsThroughPerformance(t *testing.T) {
 		if shot["duration"] != 5 || state["exit"] != pose || (index > 0 && state["entry"] != lastExit) {
 			t.Fatalf("invalid time slice or mismatched shared frame: %v", shot)
 		}
-		lastExit = pose
-		parts := []string{"第 0.00 至 0.70 秒，共 1.50 秒", "第 0.70 至 1.50 秒，共 1.50 秒", "第 0.60 至 1.20 秒，共 1.20 秒"}
-		if !strings.Contains(requiredString(shot, "video_prompt"), parts[index]) {
-			t.Fatal(shot["video_prompt"])
+		if shot["camera_locked"] != true || shot["start_framing"] != "中景，"+frames[index]+"，"+positions[index] || shot["end_framing"] != "中景，"+frames[index+1]+"，"+positions[index+1] {
+			t.Fatalf("fixed camera lost the action's planned landmark positions: %v", shot)
 		}
+		lastExit = pose
+		if strings.Contains(requiredString(shot, "video_prompt"), sharedAction) != (index == 0) {
+			t.Fatal("simultaneous actions must continue only across the seam they span")
+		}
+		if strings.Contains(requiredString(shot, "video_prompt"), "同一段表演") {
+			t.Fatal("a segment must contain only its own action stage")
+		}
+
 		lines := shot["speech"].([]any)
 		if index == 1 && (len(lines) != 1 || lines[0].(map[string]any)["start_time"] != 0.0) || index != 1 && len(lines) != 0 {
 			t.Fatal(lines)
 		}
+	}
+}
+
+func TestStoryboardSceneTimelineDoesNotRepeatWholeActionAcrossBoundary(t *testing.T) {
+	const operation = "她拿起杯子喝水再放回桌上"
+	timeline, err := readStoryboardSceneTimeline(map[string]any{
+		"opening_state": "她的右手刚碰到杯柄", "allow_camera_cuts": false,
+		"beats": []any{map[string]any{"end_state": "杯底落在桌上", "cues": []any{
+			map[string]any{"done_at": 6, "action": operation},
+			map[string]any{"done_at": 10, "action": "她转头回答同伴"},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := map[string]any{"cut_at_second": 5, "camera_connection": "cut", "camera_moves": []any{}, "handoff": map[string]any{"outgoing": "杯底尚未落到桌上", "outgoing_motion": "右手把杯子朝桌面放低"}}
+	second := map[string]any{"cut_at_second": 10, "camera_connection": "continue", "camera_moves": []any{}, "handoff": map[string]any{}}
+	first["start_framing"], first["end_framing"] = stillFrame("手接触杯柄", "杯底放在桌上"), stillFrame("右手放低杯子", "杯底尚在桌上方")
+	second["start_framing"], second["end_framing"] = stillFrame("右手放低杯子", "杯底尚在桌上方"), stillFrame("她转头看同伴", "杯底已经落桌")
+	if err := timeline.projectShot(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := timeline.projectShot(second); err != nil {
+		t.Fatal(err)
+	}
+	firstAction, secondAction := requiredString(first, "video_prompt"), requiredString(second, "video_prompt")
+	if strings.Count(firstAction+secondAction, operation) != 1 || !strings.Contains(secondAction, "右手把杯子朝桌面放低") || !strings.Contains(secondAction, "她转头回答同伴") {
+		t.Fatalf("continuation replayed the operation or lost its remaining action: %s / %s", firstAction, secondAction)
+	}
+	if mapField(first, "continuity_state")["exit"] != mapField(second, "continuity_state")["entry"] || first["duration"] != 5 || second["duration"] != 5 {
+		t.Fatal("continuation changed the shared instant or five second duration")
 	}
 }

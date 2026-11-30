@@ -13,8 +13,152 @@ import (
 	workspacemodel "github.com/dever-package/bot/model/workspace"
 	energonservice "github.com/dever-package/bot/service/energon"
 	energoninput "github.com/dever-package/bot/service/energon/input"
+	teamservice "github.com/dever-package/bot/service/team"
 	"github.com/dever-package/bot/test/runtimefixture"
+	frontstream "github.com/dever-package/front/service/stream"
 )
+
+func TestStoryboardReferencePromptShortFilmProduction(t *testing.T) {
+	source := map[string]any{"id": "board", "type": "power", "output_type": "storyboard", "power": map[string]any{"id": 7}}
+	request, err := prepareCanvasShortFilmRun(CanvasRunRequest{
+		StartNodeID: "board", ExecutionScope: canvasExecutionScopeShortFilm,
+		Canvas: map[string]any{"nodes": []any{source}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, edges, err := parseCanvasRunGraph(request.Canvas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := buildCanvasRunExecutionPlan(request.StartNodeID, canvasRunNodeMap(nodes), edges, false)
+	if err := validateCanvasExecutionPlan(initial); err != nil {
+		t.Fatal(err)
+	}
+	if len(initial.Nodes) != 2 || initial.Nodes[0].ID != source["id"] ||
+		initial.Nodes[1].FunctionKey != canvasFunctionProduceShortFilm {
+		t.Fatalf("short film must plan before production: %#v", initial.Order)
+	}
+	document := map[string]any{
+		"aspect_ratio":    "9:16",
+		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
+		"materials":       []any{map[string]any{"type": "character", "id": "owner", "name": "摊主"}},
+		"shots": []any{
+			map[string]any{"id": "s1", "duration": 5, "shot_image_mode": "first_frame", "material_ids": []any{"owner"}},
+			map[string]any{"id": "s2", "duration": 5, "shot_image_mode": "first_frame", "material_ids": []any{"owner"}, "continue_previous": true},
+			map[string]any{"id": "s3", "duration": 5, "shot_image_mode": "first_frame", "material_ids": []any{"owner"},
+				"match_previous": true, "handoff": map[string]any{"match_action": true}},
+		},
+	}
+	canvas, err := canvasShortFilmProduction(source, document, []teamservice.PowerOption{
+		{ID: 1, Kind: "image", OutputType: "general"},
+		{ID: 2, Kind: "video", OutputType: "general"},
+		{ID: 3, Kind: "video", OutputType: "video_compose"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, _, err = parseCanvasRunGraph(canvas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeIDs := canvasStoryboardItemNodeIDs(canvas, "board")
+	find := func(kind, item string) canvasRunNode {
+		return canvasRunNodeMap(nodes)[nodeIDs[kind+"\x00"+item]]
+	}
+	first, second, third := find("shot", "s1"), find("shot", "s2"), find("shot", "s3")
+	shared := find("shot_image", "end:s1")
+	previousEnd := find("shot_image", "end:s2")
+	reframed := find("shot_image", "start:s3")
+	if shared.ID != "" || !reflect.DeepEqual(canvasStoryboardSourceIDs(first), []string{find("shot_image", "start:s1").ID}) ||
+		!reflect.DeepEqual(canvasStoryboardSourceIDs(second), []string{first.ID, previousEnd.ID}) {
+		t.Fatal("continuation must depend on the video, with an explicit ending only for the action cut")
+	}
+	if find("shot_image", "start:s2").ID != "" {
+		t.Fatal("continuation must not generate a new opening")
+	}
+	_, outgoing := canvasStoryboardReferenceSelection(second.StoryboardItem, previousEnd.StoryboardItem)
+	if len(outgoing) != 1 || outgoing[0].Usage != canvasMediaUsageLastFrame {
+		t.Fatal("the action cut picture must reach the outgoing video as its tail frame")
+	}
+	if previousEnd.ID == "" || reframed.ID == "" ||
+		canvasStoryboardSourceIDs(reframed)[0] != previousEnd.ID ||
+		!reflect.DeepEqual(canvasStoryboardSourceIDs(third), []string{reframed.ID}) {
+		t.Fatal("same-action camera cut must use a reframed opening")
+	}
+	composition := find("video_compose", "composition")
+	required := nodes[1:]
+	selected := selectCanvasStoryboardFrameNodes(required, nil)
+	executable, err := canvasStoryboardFrameRuntimeCanvas(canvas, "board", required, selected, composition.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, edges, err := parseCanvasRunGraph(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	production := buildCanvasRunExecutionPlan(canvasStoryboardFrameStartNodeID("board"), canvasRunNodeMap(graph), edges, false)
+	if len(production.Nodes) != len(required) || production.Nodes[len(production.Nodes)-1].ID != composition.ID {
+		t.Fatalf("production must wait for all shots before composition: %#v", production.Order)
+	}
+}
+
+func verifyShortFilmResumesCompletedProduction(t *testing.T) {
+	req, err := prepareCanvasShortFilmRun(CanvasRunRequest{
+		ProjectID: 7, CanvasID: 1, StartNodeID: "board", RequestID: "film", ExecutionScope: canvasExecutionScopeShortFilm,
+		Canvas: map[string]any{"nodes": []any{map[string]any{"id": "board", "type": "power", "output_type": "storyboard", "power": map[string]any{"id": 7}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, edges, err := parseCanvasRunGraph(req.Canvas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := buildCanvasRunExecutionPlan(req.StartNodeID, canvasRunNodeMap(nodes), edges, false)
+	ctx := context.Background()
+	run, err := createWorkspaceRun(ctx, req.ProjectID, 2, 3, req.RequestID, req, canvasRunPlan(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = withWorkspaceExecutionLease(ctx, run)
+	flowID, nodeRuns, err := createWorkspaceCanvasRuns(ctx, req.ProjectID, run.TeamID, run.ID, run.RequestID, req, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executionID := createWorkspaceExecution(ctx, workspaceExecutionCreate{
+		ProjectID: req.ProjectID, CanvasID: req.CanvasID, RunID: run.ID, FlowRunID: flowID,
+		RequestID: req.RequestID, StartNodeID: "board", Status: teammodel.RunStatusRunning,
+		Input: workspaceExecutionInput(req), Plan: canvasRunPlan(plan), Total: 2,
+	})
+	for index, node := range plan.Nodes {
+		status := teammodel.RunStatusSuccess
+		if index == 1 {
+			status = teammodel.RunStatusRunning
+		}
+		err := recordWorkspaceNodeExecution(ctx, workspaceNodeExecution{
+			ExecutionID: executionID, ProjectID: req.ProjectID, RunID: run.ID, CanvasID: req.CanvasID,
+			NodeRunID: nodeRuns[node.ID], NodeKey: node.ID, NodeType: node.Type, FunctionKey: node.FunctionKey,
+			Status: status, ChildRequestID: canvasChildRequestID(req.RequestID, node.ID),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const clip = "https://example.invalid/film.mp4"
+	teammodel.NewRunModel().Insert(ctx, map[string]any{
+		"project_id": req.ProjectID, "team_id": run.TeamID, "status": teammodel.RunStatusSuccess,
+		"request_id": canvasChildRequestID(req.RequestID, plan.Nodes[1].ID),
+		"input":      jsonText(map[string]any{"_mode": workspaceCanvasRunMode}, "{}"),
+		"output":     jsonText(map[string]any{"output": map[string]any{"videos": []any{clip}}}, "{}"),
+	})
+	refresh := (WorkspaceService{streams: frontstream.New("short-film-fixture")}).refreshWorkspaceRun(ctx, run, true)
+	current := teammodel.NewRunModel().Find(ctx, map[string]any{"id": run.ID})
+	videos := sliceValue(valueAtPath(jsonValue(current.Output, nil), "output", "videos"))
+	if !refresh.Changed || current.Status != teammodel.RunStatusSuccess || len(videos) != 1 || videos[0] != clip {
+		t.Fatalf("recovered production must return the existing film: %s %s", current.Status, current.Output)
+	}
+}
 
 func TestStoryboardReferencePromptUsesCurrentShotPlan(t *testing.T) {
 	document := map[string]any{
@@ -23,7 +167,7 @@ func TestStoryboardReferencePromptUsesCurrentShotPlan(t *testing.T) {
 				"id": "s1", "order": 1, "duration": 5, "shot_image_mode": "first_last",
 				"video_prompt": "手向右推开移门，推动还未结束", "start_framing": "手刚触到把手",
 				"end_framing": "移门刚过一半", "camera_instruction": "摄影机向右平移",
-				"handoff": map[string]any{"outgoing": "移门刚过一半", "outgoing_motion": "手继续向右推门"},
+				"handoff": map[string]any{"outgoing": "移门刚过一半", "outgoing_motion": "手继续向右推门", "camera_through": "跨接点时门框滑到画左"},
 			},
 			map[string]any{
 				"id": "s2", "order": 2, "duration": 5, "shot_image_mode": "first_frame", "continue_previous": true,
@@ -74,8 +218,13 @@ func TestStoryboardReferencePromptUsesCurrentShotPlan(t *testing.T) {
 			if !reflect.DeepEqual(prepared.PromptContent, content) {
 				t.Fatal("projection changed saved reference bindings")
 			}
-			if scenario.itemType == "shot" && (prepared.ParamValues["duration"] != 5 || !strings.Contains(prepared.ComposerPrompt, "手继续向右推门") || !strings.Contains(prepared.ComposerPrompt, "摄影机向右平移")) {
-				t.Fatalf("projection lost the shared motion and camera direction: %s", prepared.ComposerPrompt)
+			if scenario.itemType == "shot" {
+				if prepared.ParamValues["duration"] != 5 || !strings.Contains(prepared.ComposerPrompt, "手继续向右推门") || !strings.Contains(prepared.ComposerPrompt, "跨接点时门框滑到画左") {
+					t.Fatalf("projection lost the shared motion or camera handoff: %s", prepared.ComposerPrompt)
+				}
+				if strings.Contains(prepared.ComposerPrompt, "摄影机向右平移") != (scenario.override == "") {
+					t.Fatalf("only the automatic shot should repeat the planned local camera direction: %s", prepared.ComposerPrompt)
+				}
 			}
 		})
 	}
@@ -176,20 +325,21 @@ func TestStoryboardReferencePromptSharedFramesUseSameNewVersion(t *testing.T) {
 			"frame_media_items": []any{map[string]any{"frame_role": role, "media_index": 1}},
 		}}
 	}
-	a, b, c := image("a", "s1", "start"), image("b", "s1", "end"), image("c", "s2", "end")
+	a, b, c, d := image("a", "s1", "start"), image("b", "s1", "end"), image("c", "s2", "end"), image("d", "s2", "start")
 	a["result_ref"] = map[string]any{"asset_id": 10, "version_id": 16}
 	b["result_ref"] = map[string]any{"asset_id": 11, "version_id": 17}
 	c["result_ref"] = map[string]any{"asset_id": 12, "version_id": 18}
-	canvas := map[string]any{"nodes": []any{a, b, c}}
+	d["result_ref"] = map[string]any{"asset_id": 13, "version_id": 20}
+	canvas := map[string]any{"nodes": []any{a, b, c, d}}
 	results := []canvasNodeResult{{NodeKey: "b", Payload: map[string]any{"node_results": []any{
 		map[string]any{"asset": map[string]any{"id": 11}, "version": map[string]any{"id": 19}},
 	}}}}
 	nodes := map[string]canvasRunNode{}
-	for _, frame := range []map[string]any{a, b, c} {
+	for _, frame := range []map[string]any{a, b, c, d} {
 		id := textValue(frame["id"])
 		nodes[id] = canvasRunNode{ID: id, Kind: "image", StoryboardItem: mapValue(frame["storyboard_item"])}
 	}
-	urls := map[uint64]string{16: "https://example.test/a.png", 17: "https://example.test/old-b.png", 18: "https://example.test/c.png", 19: "https://example.test/new-b.png"}
+	urls := map[uint64]string{16: "https://example.test/a.png", 17: "https://example.test/old-b.png", 18: "https://example.test/c.png", 20: "https://example.test/d.png", 19: "https://example.test/new-b.png"}
 	params := []energoninput.PowerParam{
 		{Key: "firstFrame", Type: "file", AcceptedKinds: []string{"image"}},
 		{Key: "lastFrame", Type: "file", AcceptedKinds: []string{"image"}},
@@ -200,9 +350,9 @@ func TestStoryboardReferencePromptSharedFramesUseSameNewVersion(t *testing.T) {
 		versions     []uint64
 	}{
 		{"s1", "", []any{"a", "b"}, []uint64{16, 19}},
-		{"s2", "s1", []any{"b", "c"}, []uint64{19, 18}},
+		{"s2", "", []any{"d", "c"}, []uint64{20, 18}},
 	} {
-		item := map[string]any{"item_type": "shot", "source_node_id": "board", "shot_id": tc.shot, "shared_start_shot_id": tc.shared,
+		item := map[string]any{"item_type": "shot", "source_node_id": "board", "shot_id": tc.shot, "shared_start_shot_id": tc.shared, "match_previous": tc.shot == "s2",
 			"shot_image_mode": "first_last", "reference_node_ids": tc.refs}
 		node := canvasRunNode{StoryboardItem: item}
 		preflight, err := (WorkspaceService{}).canvasStoryboardPreflightMediaReferences(context.Background(), 0, node, nodes, newCanvasStoryboardPreflightReferenceCache())
@@ -264,6 +414,11 @@ func TestStoryboardReferencePromptRedonePlanningImagesReplaceSavedMentions(t *te
 	if len(merged) != 1 || merged[0].ReferenceID != 20 || merged[0].VersionID != 21 || merged[0].MediaIndex != 0 || len(merged[0].MediaItems) != 2 {
 		t.Fatalf("new planned endpoints mixed with stale gallery: %#v", merged)
 	}
+	external := canvasPromptReference{ReferenceType: "asset", ReferenceID: 30, VersionID: 31}
+	merged = mergeCanvasPromptReferences(generated, append([]canvasPromptReference{external}, explicit...))
+	if len(merged) != 2 || merged[0].VersionID != 21 || merged[1].VersionID != 31 {
+		t.Fatalf("the current base image must precede external references: %#v", merged)
+	}
 }
 
 func TestStoryboardReferencePromptVideoPlanRequiresBothNativeSlots(t *testing.T) {
@@ -271,7 +426,7 @@ func TestStoryboardReferencePromptVideoPlanRequiresBothNativeSlots(t *testing.T)
 	last := energoninput.PowerParam{Key: "lastFrame", Type: "file", AcceptedKinds: []string{"image"}}
 	images := energoninput.PowerParam{Key: "images", Type: "files", MaxFiles: 2, AcceptedKinds: []string{"image"}}
 	var plan canvasStoryboardVideoPlan
-	for _, params := range [][]energoninput.PowerParam{nil, {first}, {last}, {images}} {
+	for _, params := range [][]energoninput.PowerParam{nil, {first}, {last}, {{Key: "images", Type: "files", MaxFiles: 1, AcceptedKinds: []string{"image"}}}} {
 		if err := plan.consider(1, params, "first_last", false); err == nil {
 			t.Fatal("incomplete frame contract was accepted", params)
 		}
@@ -285,15 +440,18 @@ func TestStoryboardReferencePromptVideoPlanRequiresBothNativeSlots(t *testing.T)
 		t.Fatalf("native first/last plan admitted an incompatible source: %#v", plan)
 	}
 	selected := canvasStoryboardVideoPlan{selectedSource: true}
-	inherited := canvasStoryboardVideoPlan{selectedSource: true, requestedFrames: true}
-	if err := inherited.consider(6, []energoninput.PowerParam{images}, "first_last", true); err != nil || inherited.openingUsage != "images" {
-		t.Fatalf("a frame mode not exposed by the selected source cannot override its image input: %v", err)
+	inherited := canvasStoryboardVideoPlan{selectedSource: true, requestedMode: "frames"}
+	if err := inherited.consider(6, []energoninput.PowerParam{images}, "first_last", true); err == nil {
+		t.Fatal("continuous frames must not silently become reference guidance", err)
 	}
 	if err := inherited.consider(7, []energoninput.PowerParam{{Key: "referenceMode", Type: "option"}, images}, "first_last", true); err == nil {
 		t.Fatal("an explicit frame mode on a source exposing the selector must still require frame inputs")
 	}
-	if err := selected.consider(6, []energoninput.PowerParam{images}, "first_last", true); err != nil || selected.openingUsage != "images" {
-		t.Fatalf("selected reference-only source must receive both planned images: %v / %v", selected, err)
+	if err := selected.consider(6, []energoninput.PowerParam{images}, "first_last", true); err == nil {
+		t.Fatal("selecting a source does not authorize silently changing continuity semantics", err)
+	}
+	if err := selected.consider(6, []energoninput.PowerParam{images}, "first_last", false); err != nil || selected.openingUsage != "images" {
+		t.Fatalf("independent shot lost reference-image support: %v / %v", selected, err)
 	}
 	node := canvasRunNode{StoryboardItem: map[string]any{"item_type": "shot", "shot_image_mode": "first_last",
 		canvasStoryboardProductionPreparedKey: map[string]any{"video_source_target_ids": []any{uint64(4), uint64(5)}, "video_opening_usage": "firstFrame"},
@@ -304,10 +462,123 @@ func TestStoryboardReferencePromptVideoPlanRequiresBothNativeSlots(t *testing.T)
 	}
 	var closing canvasStoryboardVideoPlan
 	if err := closing.consider(1, []energoninput.PowerParam{images}, "first_frame", true); err == nil {
-		t.Fatal("generic references cannot lock the shared opening on the last segment")
+		t.Fatal("single-frame continuity also forbids implicit reference guidance", err)
 	}
+	closing = canvasStoryboardVideoPlan{}
 	if err := closing.consider(2, []energoninput.PowerParam{first}, "first_frame", true); err != nil || closing.openingUsage != "firstFrame" {
 		t.Fatalf("the last segment only needs a dedicated first frame: %#v / %v", closing, err)
+	}
+}
+
+func TestStoryboardReferencePromptNativeTransition(t *testing.T) {
+	params := []energoninput.PowerParam{
+		{Key: "referenceMode", Type: "option"},
+		{Key: "firstFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "transition"},
+		{Key: "lastFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "transition"},
+		{Key: "images", Type: "files", MaxFiles: 2, AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "references"},
+	}
+	for _, tc := range []struct {
+		name, requested, wantMode string
+		selected, pair, shared    bool
+		wantError                 bool
+	}{
+		{"selected independent pair", "", "references", true, true, false, false},
+		{"requested pair at shared cut", "transition", "transition", false, true, true, false},
+		{"references preserve shared images", "references", "references", true, true, true, false},
+		{"independent references stay images", "references", "references", true, true, false, false},
+		{"opening only", "", "references", true, false, false, false},
+		{"shared opening only", "", "references", true, false, true, true},
+		{"requested transition with just an opening", "transition", "references", false, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shot := map[string]any{"id": "shot", "shot_image_mode": "first_frame", "continue_previous": tc.shared}
+			shots := []any{map[string]any{"id": "previous"}, shot}
+			refs := []energoninput.MediaReference{{Kind: "image", Usage: "firstFrame", StrictUsage: true, URL: "/start.jpg"}}
+			wantImages := []string{"/start.jpg"}
+			if tc.pair {
+				shot["shot_image_mode"] = "first_last"
+				if tc.shared {
+					shots = append(shots, map[string]any{"id": "next", "continue_previous": true})
+				}
+				refs = append([]energoninput.MediaReference{{Kind: "image", Usage: "lastFrame", StrictUsage: true, URL: "/end.jpg"}}, refs...)
+				wantImages = append(wantImages, "/end.jpg")
+			}
+			document := map[string]any{"shots": shots}
+			frames, err := energonservice.PlanStoryboardVideoFrames(document, "shot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := canvasStoryboardVideoPlan{selectedSource: tc.selected, requestedMode: tc.requested}
+			err = plan.consider(7, params, frames.Mode, frames.Continuous)
+			if tc.wantError {
+				if err == nil || len(plan.targets) != 0 {
+					t.Fatalf("accepted a soft continuous boundary: %+v / %v", plan, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := canvasRunNode{StoryboardItem: map[string]any{"item_type": "shot", "item_id": "shot"}, StoryboardVideoPlan: plan}
+			prepared, err := prepareCanvasStoryboardSourceParams(context.Background(), node, document)
+			if err != nil || prepared.ParamValues["referenceMode"] != tc.wantMode {
+				t.Fatalf("projected mode = %v, want %s: %v", prepared.ParamValues["referenceMode"], tc.wantMode, err)
+			}
+			prepared.StoryboardVideoPlan = canvasStoryboardVideoPlan{}
+			resumed, err := prepareCanvasStoryboardProductionNode(context.Background(), 1, nil, prepared)
+			if err != nil || resumed.StoryboardVideoPlan.referenceMode != tc.wantMode || !reflect.DeepEqual(resumed.StoryboardVideoPlan.targets, []uint64{7}) {
+				t.Fatalf("lost queued plan: %+v / %v", resumed.StoryboardVideoPlan, err)
+			}
+			ordered, err := prepareCanvasStoryboardVideoReferences(resumed, refs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound, err := energoninput.BindMediaReferences(resumed.ParamValues, params, ordered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantMode == "transition" {
+				if bound.Values["firstFrame"] != "/start.jpg" || bound.Values["lastFrame"] != "/end.jpg" || bound.Values["images"] != nil {
+					t.Fatalf("wrong native inputs: %v", bound.Values)
+				}
+				if !strings.Contains(resumed.ComposerPrompt, "lastFrame 只提示") || strings.Contains(resumed.ComposerPrompt, "lastFrame 是本镜结束") {
+					t.Fatalf("expected guidance, not a locked last frame: %s", resumed.ComposerPrompt)
+				}
+			} else if !reflect.DeepEqual(bound.Values["images"], wantImages) || bound.Values["firstFrame"] != nil || bound.Values["lastFrame"] != nil || strings.Contains(resumed.ComposerPrompt, "lastFrame") {
+				t.Fatalf("expected ordered reference images only: %v / %s", bound.Values, resumed.ComposerPrompt)
+			}
+		})
+	}
+	strict := append([]energoninput.PowerParam(nil), params...)
+	strict[1].ActiveWhenValue, strict[2].ActiveWhenValue = "frames", "frames"
+	for _, tc := range []struct {
+		name, requested string
+		selected        bool
+		mode            string
+		form            []energoninput.PowerParam
+	}{
+		{"strict cannot use soft pair", "frames", true, "first_last", params},
+		{"strict cannot use soft opening", "frames", true, "first_frame", params},
+		{"transition cannot use strict pair", "transition", false, "first_last", strict},
+		{"transition requires both conditional slots", "transition", true, "first_last", []energoninput.PowerParam{params[0], params[1], strict[2]}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := canvasStoryboardVideoPlan{requestedMode: tc.requested, selectedSource: tc.selected}
+			if err := plan.consider(7, tc.form, tc.mode, false); err == nil || len(plan.targets) != 0 {
+				t.Fatalf("accepted incompatible source: %+v", plan)
+			}
+		})
+	}
+	for _, forms := range [][][]energoninput.PowerParam{{params, strict, params}, {strict, params, strict}} {
+		plan := canvasStoryboardVideoPlan{selectedSource: true}
+		for index, form := range forms {
+			if err := plan.consider(uint64(index+1), form, "first_last", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reflect.DeepEqual(plan.targets, []uint64{1, 3}) {
+			t.Fatalf("failover mixed strict and transition inputs: %+v", plan)
+		}
 	}
 }
 
@@ -328,7 +599,7 @@ func TestStoryboardReferencePromptUsesFrameInputsWithoutReferenceVideo(t *testin
 	}, StoryboardVideoPlan: plan}
 	document := map[string]any{"shots": []any{
 		map[string]any{"id": "shot-1", "duration": 5},
-		map[string]any{"id": "shot-2", "duration": 5, "continue_previous": true, "camera_instruction": "沿原方向移动"},
+		map[string]any{"id": "shot-2", "duration": 5, "shot_image_mode": "first_last", "continue_previous": true, "camera_instruction": "沿原方向移动"},
 		map[string]any{"id": "shot-3", "duration": 5, "continue_previous": true},
 	}}
 	prepared, err := prepareCanvasStoryboardSourceParams(context.Background(), node, document)
@@ -354,22 +625,39 @@ func TestStoryboardReferencePromptUsesFrameInputsWithoutReferenceVideo(t *testin
 	if err != nil || bound.Values["firstFrame"] != "/start.jpg" || bound.Values["lastFrame"] != "/end.jpg" || bound.Values["video"] != nil {
 		t.Fatalf("the bound request must carry the two frames and no reference video: %v / %v", bound.Values, err)
 	}
-	softPlan := canvasStoryboardVideoPlan{requestedImageReferences: true}
-	if err := softPlan.consider(1, params, "first_last", true); err != nil {
-		t.Fatal(err)
+	softPlan := canvasStoryboardVideoPlan{requestedMode: "references"}
+	if err := softPlan.consider(1, params, "first_last", true); err != nil || softPlan.openingUsage != "images" || softPlan.referenceMode != "references" {
+		t.Fatal("explicit reference transport lost the planned images", err)
 	}
-	node.StoryboardVideoPlan = softPlan
-	soft, err := prepareCanvasStoryboardSourceParams(context.Background(), node, document)
-	if err != nil || soft.ParamValues["referenceMode"] != "references" || !strings.Contains(soft.ComposerPrompt, "两张都是参考图") {
-		t.Fatalf("explicit reference plan was replaced at a shared junction: %v / %v", soft.ParamValues, err)
+}
+
+func TestStoryboardReferencePromptContinuousSourcePrefersNativeFrames(t *testing.T) {
+	params := []energoninput.PowerParam{
+		{Key: "referenceMode", Type: "option"},
+		{Key: "firstFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "frames"},
+		{Key: "lastFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "frames"},
+		{Key: "firstFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "transition"},
+		{Key: "lastFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "transition"},
+		{Key: "images", Type: "files", MaxFiles: 2, AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "references"},
 	}
-	softRefs, err := prepareCanvasStoryboardVideoReferences(soft, references)
-	if err != nil {
-		t.Fatal(err)
-	}
-	softBound, err := energoninput.BindMediaReferences(soft.ParamValues, params, softRefs)
-	if err != nil || !reflect.DeepEqual(softBound.Values["images"], []string{"/start.jpg", "/end.jpg"}) || softBound.Values["firstFrame"] != nil || softBound.Values["lastFrame"] != nil || softBound.Values["video"] != nil {
-		t.Fatalf("soft junction must bind ordered reference images only: %v / %v", softBound.Values, err)
+	for _, mode := range []string{"first_last", "first_frame"} {
+		for _, selected := range []bool{false, true} {
+			plan := canvasStoryboardVideoPlan{selectedSource: selected}
+			if err := plan.consider(8, params, mode, true); err != nil || plan.referenceMode != "frames" || plan.openingUsage != "firstFrame" {
+				t.Fatalf("continuous %s selected=%v did not retain native frames: %+v / %v", mode, selected, plan, err)
+			}
+			for _, requested := range []string{"references", "transition"} {
+				soft := canvasStoryboardVideoPlan{selectedSource: selected, requestedMode: requested}
+				err := soft.consider(8, params, mode, true)
+				if requested == "transition" && mode == "first_frame" {
+					if err == nil {
+						t.Fatal("a single opening must not silently change transition to references")
+					}
+				} else if err != nil || len(soft.targets) != 1 {
+					t.Fatalf("explicit transport could not carry the planned images: %+v / %v", soft, err)
+				}
+			}
+		}
 	}
 }
 
@@ -412,7 +700,7 @@ func TestStoryboardReferencePromptCarriesPlannedOpeningIntoReferenceOnlySource(t
 
 func TestStoryboardReferencePromptContinuationSchedulesImagesAndBindsFrameRoles(t *testing.T) {
 	prior := canvasRunNode{ID: "video-1", Kind: "video", StoryboardItem: map[string]any{
-		"item_type": "shot", "source_node_id": "board", "shot_id": "s1",
+		"item_type": "shot", "source_node_id": "board", "item_id": "s1", "shot_id": "s1",
 	}}
 	junction := canvasRunNode{ID: "end-1", Kind: "image", AssetID: 41, StoryboardItem: map[string]any{
 		"item_type": "shot_image", "source_node_id": "board", "shot_id": "s1",
@@ -425,12 +713,12 @@ func TestStoryboardReferencePromptContinuationSchedulesImagesAndBindsFrameRoles(
 	shot := canvasRunNode{ID: "video-2", Kind: "video", StoryboardItem: map[string]any{
 		"item_type": "shot", "source_node_id": "board", "shot_id": "s2",
 		"shot_image_mode": "first_last", "shared_start_shot_id": "s1",
-		"reference_node_ids": []any{junction.ID, tail.ID},
+		"dependency_node_ids": []any{prior.ID}, "reference_node_ids": []any{tail.ID},
 	}}
 	nodes := map[string]canvasRunNode{prior.ID: prior, junction.ID: junction, tail.ID: tail}
 	references, err := (WorkspaceService{}).canvasStoryboardPreflightMediaReferences(context.Background(), 0, shot, nodes, newCanvasStoryboardPreflightReferenceCache())
-	if err != nil || len(references) != 2 || references[0].ReferenceID != 41 || references[0].Usage != "firstFrame" || references[1].ReferenceID != 42 || references[1].Usage != "lastFrame" {
-		t.Fatalf("preflight must bind the previous planned tail as the opening image: %#v / %v", references, err)
+	if err != nil || len(references) != 2 || references[0].Kind != "image" || references[0].Usage != "firstFrame" || references[1].ReferenceID != 42 || references[1].Usage != "lastFrame" {
+		t.Fatalf("preflight must reserve an extracted image from the previous video as the opening: %#v / %v", references, err)
 	}
 	required := []canvasRunNode{prior, junction, tail, shot}
 	runtime, err := canvasStoryboardFrameRuntimeCanvas(map[string]any{}, "board", required, map[string]bool{prior.ID: true, junction.ID: true, tail.ID: true, shot.ID: true}, "", nil)
@@ -444,83 +732,29 @@ func TestStoryboardReferencePromptContinuationSchedulesImagesAndBindsFrameRoles(
 			sources = append(sources, textValue(edge["logical_from"]))
 		}
 	}
-	if !reflect.DeepEqual(sources, []string{junction.ID, tail.ID}) {
-		t.Fatalf("continuation must wait for images only, got %v", sources)
+	if !reflect.DeepEqual(sources, []string{prior.ID, tail.ID}) {
+		t.Fatalf("continuation must wait for the video and explicit target, got %v", sources)
 	}
 }
 
-func TestStoryboardReferencePromptAudioHandoffStaysWithItsOriginalAdjacentClips(t *testing.T) {
+func TestStoryboardReferencePromptCompositionKeepsAuthoredAudioAndManualEdits(t *testing.T) {
 	node := canvasRunNode{StoryboardItem: map[string]any{"source_node_id": "board", "item_type": "video_compose"}}
-	opening := map[string]any{"id": "a", "duration": 5, "originalAudioSource": map[string]any{"assetId": 21, "versionId": 31}, "transitionToNext": map[string]any{"type": "none", "soundLeadMs": 200}}
-	incoming := map[string]any{"id": "b", "duration": 5, "originalAudioSource": map[string]any{"assetId": 22, "versionId": 32}}
-	other := map[string]any{"id": "c", "duration": 5, "originalAudioSource": map[string]any{"assetId": 23, "versionId": 33}}
-	openingShot := map[string]any{"id": "a", "material_ids": []any{"park"}, "speech": []any{}}
-	incomingShot := map[string]any{"id": "b", "material_ids": []any{"park"}, "continue_previous": true,
-		"handoff": map[string]any{"sound_cue": "风声", "sound_lead_ms": 200, "camera_path": "沿长椅右移"}}
-	storyboard := map[string]any{
-		"production_plan": map[string]any{"voice_mode": "native"},
-		"materials": []any{
-			map[string]any{"id": "park", "type": "scene"}, map[string]any{"id": "interior", "type": "scene"},
-		},
-		"shots": []any{openingShot, incomingShot},
+	baseline := map[string]any{"id": "a", "duration": 5, "transitionToNext": map[string]any{"type": "none", "soundLeadMs": 200}, "originalAudioSource": map[string]any{"assetId": 21, "versionId": 31}}
+	raw := map[string]any{"clips": []any{baseline}, "storyboardBaseline": map[string]any{"clips": []any{baseline}}}
+	refreshed := refreshCanvasVideoCompositionReferences(node, raw, nil, map[string]any{})
+	clip := mapValue(sliceValue(refreshed["clips"])[0])
+	if !reflect.DeepEqual(clip["transition_to_next"], map[string]any{"type": "none", "duration_ms": 0}) || !reflect.DeepEqual(clip["originalAudioSource"], baseline["originalAudioSource"]) {
+		t.Fatalf("default composition injected an audio bridge or replaced original audio: %#v", clip)
 	}
-	canvas := map[string]any{"nodes": []any{map[string]any{"id": "board", "result_output": storyboard}}}
-	transition := func(next map[string]any) map[string]any {
-		raw := map[string]any{"clips": []any{opening, next}, "storyboardBaseline": map[string]any{"clips": []any{opening, incoming, other}}}
-		refreshed := refreshCanvasVideoCompositionReferences(node, raw, nil, canvas)
-		return mapValue(mapValue(sliceValue(refreshed["clips"])[0])["transition_to_next"])
-	}
-	if seam := transition(incoming); uint64Value(seam["sound_lead_ms"]) != 200 || !boolValue(seam["carry_room_tone"]) {
-		t.Fatalf("a same-scene camera move must carry its native ambience: %#v", seam)
-	}
-	delete(opening, "transitionToNext")
-	mapValue(incomingShot["handoff"])["sound_lead_ms"] = 0
-	if !boolValue(transition(incoming)["match_ambient_level"]) || boolValue(transition(other)["match_ambient_level"]) {
-		t.Fatal("only adjacent same-location clips should match ambient levels without a planned sound lead")
-	}
-	openingShot["speech"] = []any{map[string]any{"start_time": 4.85, "text": "慢点。"}}
-	if boolValue(transition(incoming)["match_ambient_level"]) {
-		t.Fatal("do not change the level of an unseparated dialogue track")
-	}
-	openingShot["speech"] = []any{}
-	opening["transitionToNext"] = map[string]any{"type": "none", "soundLeadMs": 200}
-	mapValue(incomingShot["handoff"])["sound_lead_ms"] = 200
-	if uint64Value(transition(other)["sound_lead_ms"]) != 0 {
-		t.Fatal("only the planned adjacent clip should receive the room tone handoff")
-	}
-	replaced := cloneInput(incoming)
-	replaced["originalAudioSource"] = other["originalAudioSource"]
-	if uint64Value(transition(replaced)["sound_lead_ms"]) != 0 {
-		t.Fatal("a manually replaced audio track must not inherit the planned room tone handoff")
-	}
-	incomingShot["material_ids"] = []any{"interior"}
-	if boolValue(transition(incoming)["carry_room_tone"]) {
-		t.Fatal("a continuous camera route into a different scene must not loop the previous ambience")
-	}
-	incomingShot["material_ids"] = []any{"park"}
-	incomingShot["speech"] = []any{map[string]any{"start_time": 0.1, "text": "等等。"}}
-	if boolValue(transition(incoming)["carry_room_tone"]) {
-		t.Fatal("a cue must not cover dialogue authored at the start of a shot")
-	}
-	incomingShot["speech"] = []any{}
-	openingShot["speech"] = []any{map[string]any{"start_time": 2.4, "text": "等等。"}}
-	delete(opening, "transitionToNext")
-	incoming["transitionToNext"] = map[string]any{"type": "none", "soundLeadMs": 200}
-	lastShot := map[string]any{"id": "c", "material_ids": []any{"park"}, "continue_previous": true,
-		"handoff": map[string]any{"sound_cue": "风声", "sound_lead_ms": 200}}
-	storyboard["shots"] = []any{openingShot, incomingShot, lastShot}
-	clips := []any{opening, incoming, other}
-	raw := map[string]any{"clips": clips, "storyboardBaseline": map[string]any{"clips": clips}}
-	firstTransition := func() map[string]any {
-		refreshed := refreshCanvasVideoCompositionReferences(node, raw, nil, canvas)
-		return mapValue(mapValue(sliceValue(refreshed["clips"])[0])["transition_to_next"])
-	}
-	if seam := firstTransition(); uint64Value(seam["room_tone_from_next_ms"]) != 200 || uint64Value(seam["sound_lead_ms"]) != 0 {
-		t.Fatalf("the first seam must use the dialogue-free incoming clip's planned ambient tail, not move its audio: %#v", seam)
-	}
-	lastShot["material_ids"] = []any{"interior"}
-	if uint64Value(firstTransition()["room_tone_from_next_ms"]) != 0 {
-		t.Fatal("the following seam must certify the incoming clip's ambient tail in the same scene")
+	edited := cloneInput(baseline)
+	edited["transitionToNext"] = map[string]any{"type": "fade", "durationMs": 300}
+	edited["sourceStart"] = .25
+	edited["duration"] = 4.75
+	raw["clips"] = []any{edited}
+	refreshed = refreshCanvasVideoCompositionReferences(node, raw, nil, map[string]any{})
+	clip = mapValue(sliceValue(refreshed["clips"])[0])
+	if !reflect.DeepEqual(clip["transitionToNext"], edited["transitionToNext"]) || clip["sourceStart"] != .25 || clip["duration"] != 4.75 {
+		t.Fatalf("refresh erased manual timing or transition: %#v", clip)
 	}
 }
 
@@ -602,6 +836,7 @@ func TestStoryboardReferencePromptBoundaryStageExecution(t *testing.T) {
 	runtimefixture.CreateTable(t, db, "bot_team_run", teammodel.Run{})
 	runtimefixture.CreateTable(t, db, "bot_team_node_run", teammodel.NodeRun{})
 	runtimefixture.CreateTable(t, db, "bot_team_flow_run", teammodel.FlowRun{})
+	runtimefixture.CreateTable(t, db, "bot_team_approval", teammodel.Approval{})
 	runtimefixture.CreateTable(t, db, "bot_workspace_execution", workspacemodel.Execution{})
 	runtimefixture.CreateTable(t, db, "bot_workspace_node_execution", workspacemodel.NodeExecution{})
 	for _, query := range []string{
@@ -688,7 +923,7 @@ func TestStoryboardReferencePromptBoundaryStageExecution(t *testing.T) {
 			}
 		})
 	}
-
+	t.Run("short film resumes completed production", verifyShortFilmResumesCompletedProduction)
 }
 
 func TestStoryboardReferencePromptFramePairAsVideoReferences(t *testing.T) {
@@ -872,7 +1107,12 @@ func TestStoryboardReferencePromptStoryAndCanvasSameVideoInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, expected := range []string{"窗旁近景", "固定机位近景", "右手握杯望向窗外", "仍握杯，转头看门口", "抬眼回应画外来客", "请进。"} {
+		for _, prompt := range []string{canvas.ComposerPrompt, native.Prompt} {
+			if strings.Contains(prompt, "窗旁近景") != (mode == "references") {
+				t.Fatalf("%s: only the bound frame pair should omit the planned framing: %s", mode, prompt)
+			}
+		}
+		for _, expected := range []string{"固定机位近景", "右手握杯望向窗外", "仍握杯，转头看门口", "抬眼回应画外来客", "请进。"} {
 			if !strings.Contains(native.Prompt, expected) {
 				t.Fatalf("native sound lost %q", expected)
 			}
@@ -946,5 +1186,25 @@ func TestStoryboardReferencePromptProductionAudioRouting(t *testing.T) {
 				t.Fatal("preparing sound changed the saved storyboard")
 			}
 		})
+	}
+}
+
+func TestStoryboardReferencePromptContinuationUsesCurrentVideoReceipt(t *testing.T) {
+	parent := canvasRunNode{ID: "video-1", Kind: "video", StoryboardItem: map[string]any{"item_type": "shot", "item_id": "s1"}}
+	child := canvasRunNode{ID: "video-2", StoryboardItem: map[string]any{"item_type": "shot", "shared_start_shot_id": "s1", "dependency_node_ids": []any{parent.ID}}}
+	id, err := canvasStoryboardContinuationSource(child, map[string]canvasRunNode{parent.ID: parent})
+	if err != nil || id != parent.ID {
+		t.Fatalf("lost video dependency: %s / %v", id, err)
+	}
+	wrong := parent
+	wrong.StoryboardItem = map[string]any{"item_type": "shot_image", "shot_id": "s1"}
+	if _, err := canvasStoryboardContinuationSource(child, map[string]canvasRunNode{parent.ID: wrong}); err == nil {
+		t.Fatal("a planned image must not satisfy a video continuation")
+	}
+	canvas := map[string]any{"nodes": []any{map[string]any{"id": parent.ID, "kind": "video", "result_ref": map[string]any{"asset_id": 9, "version_id": 10}}}}
+	results := []canvasNodeResult{{NodeKey: parent.ID, Payload: map[string]any{"node_results": []any{map[string]any{"asset": map[string]any{"id": 9}, "version": map[string]any{"id": 11}}}}}}
+	ref, ok := canvasNodeCurrentAssetReference(parent.ID, results, canvas)
+	if !ok || ref.ReferenceID != 9 || ref.VersionID != 11 {
+		t.Fatalf("used the stale canvas video instead of this run: %+v", ref)
 	}
 }

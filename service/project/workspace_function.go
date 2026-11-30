@@ -40,6 +40,13 @@ var canvasFunctionDefinitions = map[string]canvasFunctionDefinition{
 		StopsRun:         true,
 		RequiredIncoming: 1,
 	},
+	canvasFunctionProduceShortFilm: {
+		Label:            "生成成片",
+		Runnable:         true,
+		ReturnsResult:    true,
+		StopsRun:         true,
+		RequiredIncoming: 1,
+	},
 }
 
 func canvasFunctionDefinitionFor(key string) (canvasFunctionDefinition, bool) {

@@ -63,7 +63,9 @@ test("共享姿态在每份派生提示词内只写一次", () => {
   ]);
   const end = shotImages(document).find(frame => frame.shotId === "one" && frame.frameRole === "end");
   const videos = STORYBOARD_DERIVED_GROUP_SPECS.find(spec => spec.key === "shots").items(document);
-  for (const item of [end, ...videos]) assert.equal(item.prompt.split(pose).length - 1, 1);
+  for (const item of [end, videos[0]]) assert.equal(item.prompt.split(pose).length - 1, 1);
+  assert.equal(videos[1].prompt.split(pose).length - 1, 0);
+  assert.match(videos[1].prompt, /上一段视频实际末帧/);
 });
 
 test("共享尾图随切点动作变化，独立首图不变", () => {
@@ -118,7 +120,7 @@ test("分镜保存和普通编辑保留第一镜供下一镜承接的出点", ()
   assert.deepEqual(plain(saved.shots[0].handoff), expected);
 });
 
-test("同一次运镜的前段尾帧与后段首帧共用规划图", () => {
+test("同一次运镜保留规划预览，视频逐段依赖实际视频末帧", () => {
   const shots = ["s1", "s2", "s3"].map((id, index) => ({ id, duration: 5, material_ids: ["owner", "shop"], continue_previous: index > 0, ...(index === 2 ? { shot_image_mode: "first_last" } : {}) }));
   for (const target of ["shot_images", "final_video"]) {
     const document = storyboard(shots, target);
@@ -135,10 +137,10 @@ test("同一次运镜的前段尾帧与后段首帧共用规划图", () => {
     assert.equal(frames[0].end.node, frames[1].start.node);
     assert.equal(frames[1].end.node, frames[2].start.node);
     const videos = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(document);
-    assert.deepEqual(plain(videos.map((item) => item.shotImageMode)), ["first_last", "first_last", "first_last"]);
+    assert.deepEqual(plain(videos.map((item) => item.shotImageMode)), ["first_frame", "first_frame", "first_last"]);
     assert.deepEqual(plain(videos.map((item) => item.paramValues.duration)), [5, 5, 5]);
-    assert.ok(videos.every((item) => !item.dependencyItems?.length));
-    assert.deepEqual(plain(videos.map((item) => item.referenceItems.map((source) => source.id))), [["start:s1", "end:s1"], ["end:s1", "end:s2"], ["end:s2", "end:s3"]]);
+    assert.deepEqual(plain(videos.map((item) => item.dependencyItems)), [[], [{ type: "shot", id: "s1" }], [{ type: "shot", id: "s2" }]]);
+    assert.deepEqual(plain(videos.map((item) => item.referenceItems.map((source) => source.id))), [["start:s1"], [], ["end:s3"]]);
     assert.ok(images.every((item) => !item.optional));
 
     const separate = storyboard([shots[0], { ...shots[1], continue_previous: false }, shots[2]], target);
@@ -167,6 +169,13 @@ test("重做接点图只失效用图者，重做视频不强制重跑下一镜",
   redone[4].resultRef.version_id = 2;
   assert.equal(invalidateStoryboardFrameResults(before, redone, "board", before), true);
   assert.deepEqual(redone.filter((node) => node.resultRef.status === "invalidated").map((node) => node.id), ["compose"]);
+  const chain = structuredClone(before);
+  chain[5].storyboardItem.dependencyNodeIds = ["v1"];
+  const chainAfter = structuredClone(chain);
+  chainAfter[4].resultRef.version_id = 2;
+  assert.equal(invalidateStoryboardFrameResults(chain, chainAfter, "board", chain), true);
+  assert.deepEqual(chainAfter.filter((node) => node.resultRef.status === "invalidated").map((node) => node.id), ["v2", "compose"]);
+  assert.equal(chainAfter[6].resultRef.version_id, 1, "独立切镜不受续拍链影响");
 });
 
 test("同场换机位取上一段规划图，独立空镜和换场另生首图", () => {
@@ -181,7 +190,7 @@ test("同场换机位取上一段规划图，独立空镜和换场另生首图",
   const cut = images.find((item) => item.id === "start:s3");
   assert.deepEqual(plain(cut.dependencyItems), [{ type: "shot_image", id: "end:s2" }]);
   assert.deepEqual(plain(cut.referenceItems), [{ type: "shot_image", id: "end:s2" }, { type: "character", id: "owner" }, { type: "scene", id: "shop" }]);
-  assert.deepEqual(plain(images.filter((item) => item.optional).map((item) => item.id)), ["end:s3", "end:s4"]);
+  assert.deepEqual(plain(images.filter((item) => item.optional).map((item) => item.id)), ["end:s3", "end:s4", "end:s5"]);
   for (const [id, scene] of [["s4", "shop"], ["s5", "street"]]) {
     const image = images.find((item) => item.id === "start:" + id);
     assert.deepEqual(plain(image.dependencyItems), []);
@@ -190,7 +199,7 @@ test("同场换机位取上一段规划图，独立空镜和换场另生首图",
   const videos = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(document);
   assert.equal(videos[1].sharedStartShotId, "s1");
   assert.equal(videos[1].shotImageMode, "first_frame");
-  assert.deepEqual(plain(videos[1].referenceItems.map((source) => source.id)), ["end:s1"]);
+  assert.deepEqual(plain(videos[1].referenceItems.map((source) => source.id)), []);
   assert.equal(videos[2].sharedStartShotId, undefined);
   for (const index of [2, 3, 4]) {
     const id = "s" + (index + 1);
@@ -216,8 +225,8 @@ test("同一摄影路线换景别或穿过门口时，保存后仍共用接点�
   assert.equal(saved.shots[2].end_framing, "街上跟拍中景");
   assert.deepEqual(plain(shotImages(saved).map((item) => item.id)), ["start:room", "end:room", "end:detail", "end:street"]);
   const videos = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(saved);
-  assert.deepEqual(plain(videos.slice(1).map((item) => item.referenceItems.map((ref) => ref.id))), [["end:room", "end:detail"], ["end:detail"]]);
-  assert.ok(videos.every((item) => !item.dependencyItems?.length));
+  assert.deepEqual(plain(videos.slice(1).map((item) => item.referenceItems.map((ref) => ref.id))), [[], []]);
+  assert.deepEqual(plain(videos.map((item) => item.dependencyItems)), [[], [{ type: "shot", id: "room" }], [{ type: "shot", id: "detail" }]]);
   const reordered = { ...saved, shots: [saved.shots[0], saved.shots[2], saved.shots[1]] };
   const moved = normalizeStoryboardOrder(reconcileStoryboardContinuity(saved, reordered));
   assert.equal(moved.shots[1].continue_previous, false);
@@ -234,6 +243,12 @@ test("动作接点的换机位首图使用紧邻尾图并保留新构图", () =>
   ]);
   const normalized = normalizeStoryboardOrder(document);
   const images = shotImages(normalized);
+  const clips = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(normalized);
+  assert.equal(clips[1].shotImageMode, "first_last");
+  assert.deepEqual(plain(clips[1].referenceItems), [
+    { type: "shot_image", id: "end:s2" },
+  ]);
+  assert.equal(clips[2].shotImageMode, "first_frame");
   const cutImage = images.find((item) => item.id === "start:s3");
   assert.deepEqual(plain(cutImage.dependencyItems), [{ type: "shot_image", id: "end:s2" }]);
   assert.match(cutImage.prompt, /右手压住书页/);
@@ -384,6 +399,7 @@ test("旁白逐句配音并保留各自入点，原环境声低音量保留", ()
     material_ids: ["owner", "shop"],
     speech: [{ id: "n" + index, kind: "narration", text: "第" + index + "句。", start_time: index === 1 ? 0.5 : 0, subtitle_enabled: false, subtitle_text: "" }],
   })));
+  document.production_plan.voice_mode = "auto";
   document.narrator_voice = "固定女声";
   const spec = STORYBOARD_DERIVED_GROUP_SPECS.find((item) => item.key === "speech");
   const speech = spec.items(document);
@@ -434,7 +450,7 @@ test("接点有同期台词就不用环境声渐接，也不叠加独立配音",
   assert.deepEqual(plain(refreshed.clips[0].transitionToNext), { type: "none", durationMs: 0 });
 });
 
-test("同场五秒续拍在对话前有留白才跨接现场底声，不碰画面或台词", () => {
+test("同场五秒续拍保留原声音轨，不自动添加重叠或改动台词", () => {
   const document = storyboard([
     { id: "s1", duration: 5, material_ids: ["owner", "shop"] },
     { id: "s2", duration: 5, material_ids: ["owner", "shop"], continue_previous: true,
@@ -446,7 +462,7 @@ test("同场五秒续拍在对话前有留白才跨接现场底声，不碰画�
   const input = { storyboard: document, sourceNodeId: "board", nodes: [] };
   const composition = storyboardVideoComposition(input);
   assert.deepEqual(plain(composition.clips.map((clip) => clip.duration)), [5, 5]);
-  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0, soundLeadMs: 200 });
+  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0 });
   assert.ok(composition.clips.every((clip) => clip.originalVolume === 1 && !clip.speechTracks.length && !clip.subtitleTracks.length));
   const items = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items;
   assert.ok(items(document)[0].prompt.includes("结束前 200 毫秒只延续底声"));

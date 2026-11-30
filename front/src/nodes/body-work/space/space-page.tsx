@@ -281,6 +281,7 @@ import type {
   SpaceCanvasEdge,
   SpaceCanvasNode,
   SpaceCanvasState,
+  CanvasProductionRunScope,
   TeamFlow,
   TeamRole,
 } from "./types";
@@ -538,7 +539,7 @@ type CanvasRunInputOptions = {
   nodes?: SpaceCanvasNode[];
   singleNode?: boolean;
   targetNodeIds?: string[];
-  executionScope?: "storyboard_frame";
+  executionScope?: CanvasProductionRunScope;
   patchStartNodeResult?: boolean;
   runInput?: Record<string, unknown>;
   onCanvasRunChange?: (run: CanvasRunRef) => void;
@@ -2248,6 +2249,10 @@ export function WorkSpacePage({
       if (!space || runInput?.consumerSignal?.aborted) {
         return;
       }
+      const run = runInput?.canvasRun;
+      const productionRun = run?.execution_scope === "storyboard_short_film"
+        ? run.node_results?.find((result) => result.function_key === "produce_short_film")?.child_run_id
+        : undefined;
       await loadRuntimeExecutions(
         projectId,
         space,
@@ -2255,7 +2260,7 @@ export function WorkSpacePage({
         "recovery",
         {
           canvasId: runInput?.canvasId || activeCanvasIdRef.current,
-          runIds: [Number(runInput?.canvasRun?.run_id || 0)],
+          runIds: [Number(run?.run_id || 0), ...(productionRun ? [productionRun] : [])],
         },
       );
     },
@@ -8522,7 +8527,7 @@ type CanvasStartRunInput = {
   startNode: SpaceCanvasNode;
   singleNode?: boolean;
   targetNodeIds?: string[];
-  executionScope?: "storyboard_frame";
+  executionScope?: CanvasProductionRunScope;
   patchStartNodeResult?: boolean;
   nodes: SpaceCanvasNode[];
   edges: SpaceCanvasEdge[];

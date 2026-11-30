@@ -264,7 +264,7 @@ func (s WorkspaceService) runCanvasWithProject(ctx context.Context, req CanvasRu
 		FlowRunID:   flowRunID,
 		RequestID:   run.RequestID,
 		StartNodeID: canvasRunDisplayStartNodeID(req),
-		SingleNode:  req.SingleNode,
+		SingleNode:  req.SingleNode || req.ExecutionScope == canvasExecutionScopeShortFilm,
 		Status:      teammodel.RunStatusRunning,
 		Input:       workspaceExecutionInput(req),
 		Plan:        canvasRunPlan(plan),
@@ -686,6 +686,9 @@ func compactWorkspaceNodePayload(node canvasRunNode, payload map[string]any) map
 }
 
 func (s WorkspaceService) runCanvasNode(ctx context.Context, projectID uint64, req CanvasRunRequest, run *teammodel.Run, node canvasRunNode, nodeRunID uint64, results []canvasNodeResult) (map[string]any, error) {
+	if node.FunctionKey == canvasFunctionProduceShortFilm && req.ExecutionScope == canvasExecutionScopeShortFilm {
+		return s.runCanvasShortFilmProduction(ctx, req, run, node, nodeRunID, results)
+	}
 	previousOutput, mediaReferences, err := canvasNodePreviousOutput(ctx, projectID, req, node.ID, results)
 	if err != nil {
 		return nil, err
@@ -721,11 +724,18 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	if err := validateCanvasChapterDependency(ctx, projectID, node, req.Canvas); err != nil {
 		return nil, err
 	}
+	mediaReferences, continuation, err := prepareCanvasStoryboardContinuation(ctx, projectID, req, node, results, mediaReferences)
+	if err != nil {
+		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
+	}
 	mediaReferences, err = prepareCanvasStoryboardVideoReferences(node, mediaReferences)
 	if err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
 	input := mergeCanvasPromptInputWithReferences(req.Input, previousOutput, node.ComposerPrompt, mediaReferences)
+	if continuation != nil {
+		input["storyboard_continuation"] = continuation
+	}
 	if err := validateCanvasStorySettingReferences(ctx, projectID, node, req.Canvas, nil, results); err != nil {
 		return nil, err
 	}
@@ -1873,19 +1883,6 @@ func canvasStoryboardReferenceSelection(
 	targetItemType := firstText(targetMetadata["item_type"], targetMetadata["itemType"])
 	switch strings.TrimSpace(targetItemType) {
 	case "shot":
-		if sharedID := firstText(targetMetadata["shared_start_shot_id"], targetMetadata["sharedStartShotId"]); sharedID != "" {
-			sourceShotID := firstText(sourceMetadata["shot_id"], sourceMetadata["shotId"], sourceMetadata["item_id"], sourceMetadata["itemId"])
-			targetShotID := firstText(targetMetadata["shot_id"], targetMetadata["shotId"], targetMetadata["item_id"], targetMetadata["itemId"])
-			sameOwner := firstText(sourceMetadata["source_node_id"], sourceMetadata["sourceNodeId"]) == firstText(targetMetadata["source_node_id"], targetMetadata["sourceNodeId"])
-			if sourceShotID == sharedID && (!sameOwner || sourceShotID != targetShotID) {
-				if item, found := canvasStoryboardPreferredFrameItem(items, canvasMediaUsageLastFrame); found {
-					item.Usage = canvasMediaUsageFirstFrame
-					items = []energoninput.MediaReferenceSelectionItem{item}
-				} else {
-					return 0, nil
-				}
-			}
-		}
 		if canvasStoryboardShotImageMode(targetMetadata) == energonmodel.StoryboardShotImageReferences {
 			for index := range items {
 				items[index].Usage = canvasMediaUsageReference
@@ -2054,28 +2051,26 @@ func mergeCanvasPromptReferences(generated []canvasPromptReference, explicit []c
 		return generated
 	}
 	result := make([]canvasPromptReference, 0, len(generated)+len(explicit))
-	usedGenerated := make([]bool, len(generated))
-	for _, reference := range explicit {
-		current := reference
-		for index, candidate := range generated {
-			if reference.Origin == "storyboard" && candidate.Origin == "storyboard" && reference.OriginID == candidate.OriginID {
-				// Planned frame roles follow the current source node, including a
-				// regenerated asset; never bind the previous gallery's selection.
-				current = candidate
-				usedGenerated[index] = true
-				break
-			}
-			if candidate.ReferenceType != reference.ReferenceType || candidate.ReferenceID != reference.ReferenceID {
+	usedExplicit := make([]bool, len(explicit))
+	for _, source := range generated {
+		current := source
+		for index, mention := range explicit {
+			if mention.Origin == "storyboard" {
+				if mention.OriginID == source.OriginID {
+					usedExplicit[index] = true
+				}
 				continue
 			}
-			current = mergeCanvasPromptReferenceValue(current, candidate)
-			usedGenerated[index] = true
-			break
+			if !usedExplicit[index] && mention.ReferenceType == source.ReferenceType && mention.ReferenceID == source.ReferenceID && mention.VersionID == source.VersionID {
+				current = mergeCanvasPromptReferenceValue(mention, source)
+				usedExplicit[index] = true
+				break
+			}
 		}
 		result = append(result, current)
 	}
-	for index, reference := range generated {
-		if !usedGenerated[index] {
+	for index, reference := range explicit {
+		if !usedExplicit[index] && reference.Origin != "storyboard" {
 			result = append(result, reference)
 		}
 	}
@@ -2727,6 +2722,19 @@ func (s WorkspaceService) saveWorkspaceCanvasMaterial(ctx context.Context, proje
 		return payload, err
 	}
 	output := firstPresent(payload["output"], valueAtPath(payload, "result", "output"), valueAtPath(payload, "asset", "version", "content"))
+	if req.ExecutionScope == canvasExecutionScopeShortFilm && node.ID == req.DisplayStartNodeID {
+		document, ok := storyboardDocument(output)
+		if !ok {
+			return payload, fmt.Errorf("短片尚未生成可制作的分镜")
+		}
+		plan := cloneInput(mapValue(document["production_plan"]))
+		plan["output_target"] = "final_video"
+		if err := confirmStoryboardDocument(document, plan); err != nil {
+			return payload, fmt.Errorf("短片分镜校验失败：%w", err)
+		}
+		output = document
+		payload["output"] = document
+	}
 	if _, writing := workspaceWritingResultDocument(output); writing {
 		return attachWorkspaceWritingMaterial(ctx, run, req.CanvasID, node, payload, output)
 	}

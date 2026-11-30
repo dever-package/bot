@@ -9,6 +9,7 @@ import (
 const (
 	StoryboardMinShotDurationKey       = "min_shot_duration"
 	StoryboardDurationOptionsInputKey  = "_storyboard_duration_options"
+	StoryboardVideoReferenceModeKey    = "storyboard_video_reference_mode"
 	StoryboardAbsoluteMinShotDuration  = 2
 	StoryboardDefaultMinShotDuration   = 4
 	StoryboardMaxGeneratedShotDuration = 5

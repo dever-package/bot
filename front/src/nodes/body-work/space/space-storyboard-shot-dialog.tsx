@@ -240,7 +240,7 @@ export function StoryboardShotDialog({ storyboard, index, groups, promptVersion,
           {onSave ? <button type="button" className="ws-storyboard-shot-action is-primary" onClick={save} disabled={!dirty || !validDuration || busy}>
             {pending === "save" ? "保存中" : "保存微调"}
           </button> : onCreateRevision ? <button type="button" className="ws-storyboard-shot-action is-primary" disabled={busy} onClick={() => void run("revision", onCreateRevision)}>
-            {pending === "revision" ? "创建中" : "创建修订稿"}
+            {pending === "revision" ? "创建中" : "重新制作"}
           </button> : null}
         </footer>
       </div>

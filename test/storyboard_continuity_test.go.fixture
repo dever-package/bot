@@ -3,6 +3,7 @@ package energon
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,258 @@ import (
 	botprocessor "github.com/dever-package/bot/service/energon/processor"
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
 )
+
+func assertStoryboardCueTimingSchema(t *testing.T, array map[string]any, clock string) {
+	t.Helper()
+	cue := mapField(array, "items")
+	fields := mapField(cue, "properties")
+	required := storyboardStringItems(cue["required"])
+	if cue["additionalProperties"] != false || len(fields) != 2 || len(required) != 2 || !slices.Contains(required, clock) || !slices.Contains(required, "action") || mapField(fields, clock)["type"] != "number" || mapField(fields, "action")["type"] != "string" {
+		t.Fatalf("cue must require only %s and action: %v", clock, cue)
+	}
+}
+
+func TestStoryboardContinuityMVPlanningTool(t *testing.T) {
+	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{
+		"storyboard_work_type": botmodel.StoryboardWorkTypeMV, botmodel.StoryboardMinShotDurationKey: 5,
+		botmodel.StoryboardSoundtrackDurationMSKey: 37320, botmodel.StoryboardRangeEndMSKey: 30000,
+	}, StoryboardMaxShotDuration: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &botprotocol.ShemicRequest{}
+	applyPowerOutputTool(request, contract)
+	function := mapField(request.Options["tools"].([]any)[0].(map[string]any), "function")
+	wire, err := json.Marshal(function["parameters"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(wire, &schema); err != nil {
+		t.Fatal(err)
+	}
+	shots := mapField(mapField(schema, "properties"), "shots")
+	item := mapField(shots, "items")
+	fields := mapField(item, "properties")
+	assertStoryboardCueTimingSchema(t, mapField(fields, "action_cues"), "done_at")
+	if function["strict"] != true || shots["minItems"] != 6.0 || shots["maxItems"] != 6.0 || item["type"] != "object" {
+		t.Fatal("MV request must constrain every shot and use the soundtrack shot count range")
+	}
+	if mapField(mapField(mapField(fields, "handoff"), "properties"), "match_action")["type"] != "boolean" || mapField(fields, "speech")["maxItems"] != 0.0 || mapField(fields, "captions")["maxItems"] != 0.0 {
+		t.Fatal("wire schema lost the action handoff or allowed clip audio or captions")
+	}
+}
+
+func TestStoryboardContinuityAdPlanningTool(t *testing.T) {
+	for _, edit := range []string{"", "adjust-existing"} {
+		contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{
+			"storyboard_work_type": botmodel.StoryboardWorkTypeAd, "_storyboard_shot_edit": edit,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := &botprotocol.ShemicRequest{}
+		applyPowerOutputTool(request, contract)
+		function := mapField(request.Options["tools"].([]any)[0].(map[string]any), "function")
+		wire, err := json.Marshal(function["parameters"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(wire, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if function["strict"] != true || strings.Contains(string(wire), "uniqueItems") || strings.Contains(string(wire)+contract.Prompt, "facts") {
+			t.Fatalf("invalid or conflicting ad tool contract (edit=%q)", edit)
+		}
+		shot := mapField(mapField(mapField(schema, "properties"), "shots"), "items")
+		fields := mapField(shot, "properties")
+		state := mapField(fields, "continuity_state")
+		stateFields := mapField(state, "properties")
+		if len(stateFields) != 2 || len(state["required"].([]any)) != 2 || state["additionalProperties"] != false || mapField(stateFields, "entry")["minLength"] != 1.0 || mapField(stateFields, "exit")["minLength"] != 1.0 {
+			t.Fatal("strict ad tool must require exactly two nonempty boundary states")
+		}
+		handoff := mapField(mapField(fields, "handoff"), "properties")
+		assertStoryboardCueTimingSchema(t, mapField(fields, "action_cues"), "done_at")
+		speech := mapField(mapField(mapField(fields, "speech"), "items"), "properties")
+		if mapField(fields, "action_cues")["minItems"] != 1.0 || fields["video_prompt"] != nil {
+			t.Fatalf("strict ad tool must require timed action_cues rather than video_prompt (edit=%q)", edit)
+		}
+		if handoff["outgoing_motion"] == nil || handoff["outgoing"] != nil || handoff["match_action"] == nil || handoff["camera_path"] == nil || speech["character_id"] == nil || speech["speaker_mode"] == nil || speech["start_time"] == nil || mapField(mapField(fields, "captions"), "items")["type"] != "object" {
+			t.Fatalf("strict serialization changed ad handoff, speech or captions (edit=%q)", edit)
+		}
+	}
+}
+
+func TestStoryboardContinuityAdProjectsThreePlannedFrames(t *testing.T) {
+	request := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeAd}
+	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const layout = "面包师在左，窗下柜台在右"
+	const opening = "离柜台三步"
+	const seam = "距柜台一步，烤盘悬空"
+	const ending = "贴近柜台，烤盘落在台面"
+	shot := func(id string, order int, entry, exit, action string) map[string]any {
+		return map[string]any{
+			"id": id, "order": order, "duration": 5, "beat": action, "description": "面包师与烤盘",
+			"action_cues":   []any{map[string]any{"done_at": 5, "action": action}},
+			"camera_locked": true, "camera_instruction": "固定机位", "spatial_layout": "窗下柜台在画面右侧",
+			"start_framing": stillFrame(layout, entry), "end_framing": stillFrame(layout, exit),
+			"continuity_state": map[string]any{"entry": entry, "exit": exit}, "continue_previous": order == 2, "match_previous": false,
+			"handoff":    map[string]any{"outgoing_motion": "", "incoming": "", "camera_path": "", "match_action": false, "sound_cue": "", "sound_lead_ms": 0},
+			"transition": "", "transition_type": "none", "transition_duration_ms": 0, "continuity_anchor": "", "shared_end_shot_id": "",
+			"shot_image_mode": "first_last", "material_ids": []any{"baker"}, "reference_keys": []any{}, "lyric_line_indexes": []any{}, "speech": []any{}, "captions": []any{},
+		}
+	}
+	first := shot("walk", 1, opening, seam, "面包师托盘走向柜台")
+	const inMotion = "托盘向右移，右脚还未落地"
+	mapField(first, "handoff")["outgoing_motion"] = inMotion
+	mapField(first, "end_framing")["coverage"] = "route"
+	second := shot("serve", 2, seam, ending, "面包师迈完最后一步，把盘放在台上")
+	second["shot_image_mode"] = "first_frame"
+	second["action_cues"] = []any{
+		map[string]any{"done_at": 1, "action": "面包师迈完最后一步"},
+		map[string]any{"done_at": 2.5, "action": "把盘放在台上"},
+	}
+	const line = "第一炉出炉了。"
+	second["speech"] = []any{map[string]any{"id": "line", "kind": "dialogue", "character_id": "baker", "speaker_mode": "visible", "start_time": 3, "text": line, "subtitle_enabled": false, "subtitle_text": ""}}
+	second["start_framing"] = stillFrame(layout, "误排为已经落盘")
+	raw := map[string]any{
+		"type": botmodel.OutputTypeStoryboard, "version": botmodel.StoryboardVersion, "title": "第一炉", "summary": "面包师送上第一盘面包",
+		"target_duration": 10, "target_shot_count": 2, "aspect_ratio": "9:16", "visual_mode": botmodel.StoryboardVisualModePhotoreal, "style_prompt": "面包房实拍", "narrator_voice": "",
+		"storyline": map[string]any{"setup": opening, "development": seam, "payoff": ending}, "production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
+		"materials": []any{map[string]any{"id": "baker", "type": "character", "name": "面包师", "prompt": "短发、蓝衬衫", "voice": "", "reference_keys": []any{}}}, "shots": []any{first, second},
+	}
+	document, err := contract.Normalize(raw, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shots := document["shots"].([]any)
+	if shots[1].(map[string]any)["shot_image_mode"] != "first_last" {
+		t.Fatal("a continued shot with a settled result before the end must lock the final state")
+	}
+	if len(shots) != 2 || shots[1].(map[string]any)["continue_previous"] != true {
+		t.Fatalf("expected two continued ad segments: %v", shots)
+	}
+	if shots[0].(map[string]any)["end_framing"] != shots[1].(map[string]any)["start_framing"] {
+		t.Fatal("continued shot must reuse the entire B frame, including its route coverage")
+	}
+	const timedActions = "0–1 秒：面包师迈完最后一步\n1–2.5 秒：把盘放在台上"
+	if shots[1].(map[string]any)["video_prompt"] != timedActions || mapField(shots[0].(map[string]any), "handoff")["outgoing_motion"] != inMotion {
+		t.Fatalf("ad failed to project the authored timing and moving handoff: %v", shots)
+	}
+	video, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "serve", NativeAudio: true})
+	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, timedActions) || !strings.Contains(video.Prompt, inMotion) || strings.Count(video.Prompt, line) != 1 || !strings.Contains(video.Prompt, "台词起点 3 秒") {
+		t.Fatalf("ad video lost authored action, incoming motion or native dialogue: %v / %s", err, video.Prompt)
+	}
+	const routeMarker = "；通路入画："
+	for _, edge := range []struct {
+		index              int
+		id, role, position string
+	}{{0, "walk", "start", opening}, {0, "walk", "end", seam}, {1, "serve", "start", seam}, {1, "serve", "end", ending}} {
+		want := "中景，" + layout + "，" + edge.position
+		got := requiredString(shots[edge.index].(map[string]any), edge.role+"_framing")
+		if edge.position == seam {
+			direction, ok := strings.CutPrefix(got, want+routeMarker)
+			if !ok || !strings.Contains(direction, "落点方位") || !strings.Contains(direction, "固定地标") || strings.Count(got, routeMarker) != 1 {
+				t.Fatalf("%s %s: expected one route instruction after the original framing: %s", edge.id, edge.role, got)
+			}
+		} else if got != want {
+			t.Fatalf("%s %s: normalized framing = %v; want %s", edge.id, edge.role, got, want)
+		}
+		image, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: edge.id, FrameRole: edge.role, ShotImageMode: "first_last"})
+		if err != nil || !strings.Contains(image.Prompt, "静态构图："+got) || strings.Contains(image.Prompt, routeMarker) != (edge.position == seam) {
+			t.Fatalf("%s %s omitted its planned position: %v / %s", edge.id, edge.role, err, image.Prompt)
+		}
+		for _, other := range []string{opening, seam, ending, "误排为已经落盘"} {
+			if other != edge.position && strings.Contains(image.Prompt, other) {
+				t.Fatalf("%s %s leaked another frame's position %q", edge.id, edge.role, other)
+			}
+		}
+	}
+}
+
+func TestStoryboardContinuityAdRejectsInvalidBoundary(t *testing.T) {
+	request := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeAd}
+	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot := map[string]any{"id": "s1", "duration": 5, "action_cues": []any{map[string]any{"done_at": 1, "action": "她推开门"}}, "start_framing": stillFrame("门扇在右", "她在门外"), "end_framing": stillFrame("门框在右", "她跨过门槛"), "continuity_state": map[string]any{"entry": "门关着", "exit": "门开着"}}
+	input := map[string]any{"shots": []any{shot}}
+	doc, err := contract.Normalize(input, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := mapField(doc["shots"].([]any)[0].(map[string]any), "continuity_state")
+	if len(state) != 2 || state["entry"] != "门关着" || state["exit"] != "门开着" {
+		t.Fatal("valid ad state was rewritten", state)
+	}
+	validCues := shot["action_cues"]
+	for _, example := range []struct {
+		name string
+		cues []any
+	}{
+		{"legacy video_prompt only", nil},
+		{"missing done_at", []any{map[string]any{"action": "她推开门"}}},
+		{"zero first end", []any{map[string]any{"done_at": 0, "action": "她推开门"}}},
+		{"past shot end", []any{map[string]any{"done_at": 5.5, "action": "她推开门"}}},
+		{"equal ends", []any{map[string]any{"done_at": 2, "action": "她推开门"}, map[string]any{"done_at": 2, "action": "她跨过门槛"}}},
+		{"decreasing ends", []any{map[string]any{"done_at": 2, "action": "她推开门"}, map[string]any{"done_at": 1, "action": "她跨过门槛"}}},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			if example.cues == nil {
+				delete(shot, "action_cues")
+				shot["video_prompt"] = "她推开门"
+			} else {
+				shot["action_cues"] = example.cues
+			}
+			if _, err := contract.Normalize(input, request); err == nil || !strings.Contains(err.Error(), "镜头 1") {
+				t.Fatalf("invalid ad cues must fail at shot 1: %v", err)
+			}
+		})
+		delete(shot, "video_prompt")
+	}
+	shot["action_cues"] = validCues
+	for _, role := range []string{"start_framing", "end_framing"} {
+		valid := shot[role]
+		for _, key := range []string{"scale", "visible_layout", "subject_to_target", "coverage"} {
+			for _, invalid := range []any{nil, " ", 1} {
+				frame := stillFrame("门框在右", "人站在门边")
+				if invalid == nil {
+					delete(frame, key)
+				} else {
+					frame[key] = invalid
+				}
+				shot[role] = frame
+				if _, err := contract.Normalize(input, request); err == nil {
+					t.Fatalf("accepted %s.%s = %v", role, key, invalid)
+				}
+			}
+		}
+		shot[role] = "已归一化的字符串不是模型输入"
+		if _, err := contract.Normalize(input, request); err == nil {
+			t.Fatalf("accepted string input for %s", role)
+		}
+		shot[role] = stillFrame("门框在右", "人站在门边")
+		mapField(shot, role)["coverage"] = "pan"
+		if _, err := contract.Normalize(input, request); err == nil {
+			t.Fatalf("accepted unsupported %s.coverage", role)
+		}
+		shot[role] = valid
+	}
+	for _, invalid := range []map[string]any{
+		{"facts": []any{}, "time_jump": ""}, {"entry": "门关着", "exit": "门开着", "facts": []any{}},
+		{"exit": "门开着"}, {"entry": "门关着"}, {"entry": " ", "exit": "门开着"}, {"entry": "门关着", "exit": 1},
+	} {
+		shot["continuity_state"] = invalid
+		if _, err := contract.Normalize(input, request); err == nil || !strings.Contains(err.Error(), "镜头 1 的广告 continuity_state") {
+			t.Fatalf("invalid ad state escaped its source boundary: %v, %v", invalid, err)
+		}
+	}
+}
 
 func TestStoryboardContinuityModelDurationOptions(t *testing.T) {
 	contract, err := storyboardGenerationContractForRequest(map[string]any{
@@ -32,6 +285,53 @@ func TestStoryboardContinuityModelDurationOptions(t *testing.T) {
 		if err != nil || edit != example.edit || capture != example.capture {
 			t.Fatalf("%ds: expected edit=%ds and capture=%ds, got %ds and %ds: %v", example.request, example.edit, example.capture, edit, capture, err)
 		}
+	}
+}
+
+func TestStoryboardContinuityTimedMVRendersOneEnding(t *testing.T) {
+	request := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeMV}
+	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot := map[string]any{
+		"id": "s1", "duration": 5, "beat": "关灯离开", "description": "雨后摊位，侧后方全景",
+		"camera_instruction": "1.5–5 秒侧后方跟拍", "shot_image_mode": "first_frame",
+		"start_framing": stillFrame("摊灯位于左侧", "两人在摊口内"), "end_framing": stillFrame("摊口留在后方", "两人已经走出摊口"),
+		"continuity_state": map[string]any{"entry": "摊灯亮着，两人在摊内", "exit": "摊灯已灭，两人在街面继续走"},
+		"handoff":          map[string]any{"outgoing_motion": "手指仍靠近开关"},
+		"action_cues": []any{
+			map[string]any{"done_at": 0.25, "action": "女摊主按下开关，摊灯立即熄灭"},
+			map[string]any{"done_at": 0.5, "action": "两人在熄灯的摊口静候"},
+			map[string]any{"done_at": 1.5, "action": "女摊主收手，两人转身迈步"},
+			map[string]any{"done_at": 5, "action": "两人按日常步频走出摊口"},
+		},
+	}
+	input := map[string]any{
+		"shots":           []any{shot},
+		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "auto"},
+	}
+	document, err := contract.Normalize(input, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document["work_type"] = botmodel.StoryboardWorkTypeMV
+	prompt, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"0–0.25 秒：女摊主按下开关", "0.25–0.5 秒：两人在熄灯的摊口静候", "0.5–1.5 秒：女摊主收手", "1.5–5 秒：两人按日常步频", "结束状态：摊灯已灭，两人在街面继续走"} {
+		if !strings.Contains(prompt.Prompt, value) {
+			t.Fatalf("timing or end state lost: %q", prompt.Prompt)
+		}
+	}
+	if strings.Contains(prompt.Prompt, "手指仍靠近开关") ||
+		mapField(document, "production_plan")["voice_mode"] != "off" || mapField(document, "production_plan")["subtitle_mode"] != "off" {
+		t.Fatalf("terminal handoff or separate audio leaked into the MV: %s", prompt.Prompt)
+	}
+	shot["action_cues"].([]any)[3].(map[string]any)["done_at"] = 6
+	if _, err := contract.Normalize(input, request); err == nil {
+		t.Fatal("cue beyond shot runtime must be rejected")
 	}
 }
 
@@ -165,7 +465,7 @@ func TestStoryboardContinuityCameraRouteUsesSharedImageAcrossSpaces(t *testing.T
 	items := storyboardContinuityTestShots(func(shots []any) {
 		prior := shots[2].(map[string]any)
 		prior["end_framing"] = opening
-		prior["handoff"] = map[string]any{"outgoing": previousMotion}
+		prior["handoff"] = map[string]any{"outgoing": previousMotion, "outgoing_motion": previousMotion}
 		shot := shots[3].(map[string]any)
 		shot["continue_previous"] = true
 		shot["start_framing"], shot["end_framing"] = staleOpening, endpoint
@@ -192,12 +492,12 @@ func TestStoryboardContinuityCameraRouteUsesSharedImageAcrossSpaces(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"首帧实际可见的姿态、视线、手与道具的接触和机位优先", previousMotion, motion, path, endpoint} {
+	for _, want := range []string{"首帧实际可见的姿态、视线、手与道具的接触和机位优先", previousMotion, motion, path} {
 		if !strings.Contains(video.Prompt, want) {
 			t.Fatalf("video model request lost %q: %s", want, video.Prompt)
 		}
 	}
-	if strings.Contains(video.Prompt, staleOpening) || strings.Contains(video.Prompt, independentMotion) {
+	if video.ReferenceMode != "frames" || strings.Contains(video.Prompt, endpoint) || strings.Contains(video.Prompt, staleOpening) || strings.Contains(video.Prompt, independentMotion) {
 		t.Fatalf("continued video must open with the prior segment’s framing and motion, not an independent opening: %s", video.Prompt)
 	}
 	end, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "s4", FrameRole: "end"})
@@ -233,7 +533,7 @@ func TestStoryboardContinuityAllWorkTypesUseShotPlanning(t *testing.T) {
 				t.Fatal("planning forced a global continuity mode or premature character appearance", spec.Key, retired)
 			}
 		}
-		for _, required := range []string{"一条摄影路线", "handoff.camera_path", "每个接点只选一种", "人物按剧情时机入场", "上一段尾帧和下一段首帧", "不等待上一段视频出片", "反打、跳时或独立空镜使用自己的首帧", "光照默认继承", "只有用户或剧情明确安排时间、天气、光源变化时才改变"} {
+		for _, required := range []string{"一条摄影路线", "handoff.camera_path", "每个接点只选一种", "人物按剧情时机入场", "视频末帧交接", "后段等待前段视频", "反打、跳时或独立空镜使用自己的首帧", "光照默认继承", "只有用户或剧情明确安排时间、天气、光源变化时才改变"} {
 			if !strings.Contains(prompt, required) {
 				t.Fatal("planning lost a shared continuity rule", spec.Key, required)
 			}
@@ -471,6 +771,12 @@ func TestStoryboardContinuityActionCutUsesSamePlannedInstant(t *testing.T) {
 	}
 	plan := map[string]any{"output_target": "final_video"}
 	doc := map[string]any{"shots": shots, "production_plan": plan}
+	if frames, err := PlanStoryboardVideoFrames(doc, "s2"); err != nil || frames.Mode != botmodel.StoryboardShotImageFirstLast {
+		t.Fatalf("outgoing shot must use its planned tail at the action cut: %+v, %v", frames, err)
+	}
+	if frames, err := PlanStoryboardVideoFrames(doc, "s3"); err != nil || frames.Mode != botmodel.StoryboardShotImageFirstFrame {
+		t.Fatalf("the following change of setting does not require a tail frame: %+v, %v", frames, err)
+	}
 	imageReq := StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "s3", ShotImageMode: "first_frame"}
 	image, err := BuildStoryboardProductionPrompt(doc, imageReq)
 	if err != nil {
@@ -503,7 +809,7 @@ func TestStoryboardContinuityCutDirectionsReachOnlyTheirOwnShot(t *testing.T) {
 		shots[1].(map[string]any)["handoff"] = map[string]any{"outgoing": sharedAction}
 		shots[2].(map[string]any)["continue_previous"] = false
 		shots[2].(map[string]any)["match_previous"] = true
-		shots[2].(map[string]any)["handoff"] = map[string]any{"incoming": sharedAction}
+		shots[2].(map[string]any)["handoff"] = map[string]any{"incoming": sharedAction, "match_action": true}
 		shots[3].(map[string]any)["handoff"] = map[string]any{"incoming": newSceneAction, "outgoing": newSceneAction, "sound_cue": "门外雨声", "sound_lead_ms": 500}
 	})
 	types := map[string]string{"owner": "character", "guest": "character", "shop": "scene", "street": "scene"}

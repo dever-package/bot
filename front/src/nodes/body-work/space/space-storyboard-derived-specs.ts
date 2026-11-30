@@ -173,6 +173,10 @@ export const STORYBOARD_DERIVED_GROUP_SPECS: StoryboardDerivedGroupSpec[] = [
   },
 ];
 
+function storyboardHandsOffMotion(next?: StoryboardShot) {
+  return next?.continue_previous || (next?.match_previous && next.handoff?.match_action);
+}
+
 function storyboardShotVideoItems(
   storyboard: StoryboardDocument,
 ) {
@@ -181,8 +185,9 @@ function storyboardShotVideoItems(
     const captureDuration = storyboardCaptureDuration(shot);
     const { start, end } = storyboardVideoFrameBindings(storyboard.shots, index, storyboard.chapter_boundary?.connection === "continue");
     const continuationShotID = start && start.shotId !== shot.id ? start.shotId : undefined;
-    const mode = storyboard.shots[index + 1]?.continue_previous ? "first_last" : shot.shot_image_mode;
-    const frames = start ? [start] : [];
+    const next = storyboard.shots[index + 1];
+    const mode = next?.match_previous && next.handoff?.match_action ? "first_last" : shot.shot_image_mode;
+    const frames = start && !continuationShotID ? [start] : [];
     if (mode === "first_last") frames.push(end);
     return {
       type: "shot" as const,
@@ -190,12 +195,12 @@ function storyboardShotVideoItems(
       id: shot.id,
       title: "镜头 " + (shot.order || index + 1),
       prompt: storyboardVideoPrompt(storyboard, shot, index),
+      dependencyItems: continuationShotID ? [{ type: "shot" as const, id: continuationShotID }] : [],
       referenceItems: frames.map((frame) => storyboardFrameSource(frame.shotId, frame.role)),
       externalReferences: storyboardShotVideoReferences(storyboard, shot),
       paramValues: {
         aspectRatio: storyboard.aspect_ratio,
         duration: captureDuration,
-        referenceMode: "frames",
       },
       shotId: shot.id,
       shotImageMode: mode,
@@ -234,12 +239,12 @@ function storyboardPlannedShotImageItems(storyboard: StoryboardDocument) {
     });
   });
   if (!storyboardProductionIncludesShotVideos(storyboard)) return frames;
-  const lastShotID = storyboard.shots.at(-1)?.id;
   const usedEnds = new Set(storyboard.shots.filter((shot, index) =>
-    shot.shot_image_mode === "first_last" || storyboard.shots[index + 1]?.continue_previous,
+    shot.shot_image_mode === "first_last" ||
+      (storyboard.shots[index + 1]?.match_previous && storyboard.shots[index + 1]?.handoff?.match_action),
   ).map((shot) => shot.id));
   const required = new Set(frames.filter((frame) =>
-    frame.frameRole === "start" || frame.shotId === lastShotID || usedEnds.has(frame.shotId),
+    frame.frameRole === "start" || usedEnds.has(frame.shotId),
   ).map((frame) => frame.id));
   for (const frame of [...frames].reverse()) {
     if (!required.has(frame.id)) continue;
@@ -483,7 +488,7 @@ function storyboardEditableFramePrompt(
     shot.spatial_layout.trim() ? `空间关系：${shot.spatial_layout.trim()}` : "",
     `${frameRole === "end" ? "尾帧" : "首帧"}状态：${state}`,
     framing ? "静态构图：" + framing : "",
-    frameRole === "end" && shot.camera_instruction ? "到达尾帧机位的运镜：" + shot.camera_instruction : "",
+    frameRole === "end" && shot.camera_instruction ? "本段摄影安排：" + shot.camera_instruction : "",
     frameRole === "end" && sharedEnd && shot.handoff?.outgoing && shot.handoff.outgoing !== state ? "共享接点：" + shot.handoff.outgoing : "",
     frameRole === "end" && sharedEnd && shot.handoff?.outgoing_motion ? "接点进行中的动作：" + shot.handoff.outgoing_motion : "",
   ]);
@@ -501,19 +506,20 @@ function storyboardVideoPrompt(
     ? storyboard.shots[index - 1]?.handoff?.outgoing_motion
     : "";
   const next = storyboard.shots[index + 1];
-  const outgoingMotion = (next?.continue_previous || next?.handoff?.match_action)
+  const handsOffMotion = storyboardHandsOffMotion(next);
+  const outgoingMotion = handsOffMotion
     ? shot.handoff?.outgoing_motion
     : "";
   return storyboardEditablePromptParts([
-    `画面内容：${shot.description.trim()}`,
+    !shot.continue_previous ? `画面内容：${shot.description.trim()}` : "",
     motion ? "镜内动作与声音：" + motion : "",
     shot.spatial_layout.trim() ? `空间关系：${shot.spatial_layout.trim()}` : "",
-    `起始状态：${shot.continuity_state.entry.trim()}`,
-    shot.start_framing?.trim() ? `起始构图：${shot.start_framing.trim()}` : "",
+    shot.continue_previous ? "从上一段视频实际末帧接演" : `起始状态：${shot.continuity_state.entry.trim()}`,
+    !shot.continue_previous && shot.start_framing?.trim() ? `起始构图：${shot.start_framing.trim()}` : "",
     `结束状态：${shot.continuity_state.exit.trim()}`,
     shot.end_framing?.trim() ? `结束构图：${shot.end_framing.trim()}` : "",
-    shot.handoff?.incoming && shot.handoff.incoming !== shot.continuity_state.entry ? "本段入点：" + shot.handoff.incoming : "",
-    shot.handoff?.outgoing && shot.handoff.outgoing !== shot.continuity_state.exit ? "本段出点：" + shot.handoff.outgoing : "",
+    !shot.continue_previous && shot.handoff?.incoming && shot.handoff.incoming !== shot.continuity_state.entry ? "本段入点：" + shot.handoff.incoming : "",
+    handsOffMotion && shot.handoff?.outgoing && shot.handoff.outgoing !== shot.continuity_state.exit ? "本段出点：" + shot.handoff.outgoing : "",
     incomingMotion ? "入点进行中的动作：" + incomingMotion : "",
     outgoingMotion ? "出点进行中的动作：" + outgoingMotion : "",
     shot.continue_previous && storyboard.shots[index - 1]?.handoff?.camera_through ? "承接摄影路线：" + storyboard.shots[index - 1].handoff!.camera_through : "",

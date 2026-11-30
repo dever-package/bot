@@ -219,6 +219,21 @@ func buildFFmpegLocalCompositionArgs(
 		if prepareErr != nil {
 			return nil, "", prepareErr
 		}
+		if composition.StoryboardVoiceTiming {
+			videoDuration := current.VisualProbe.VideoDuration
+			if videoDuration <= 0 {
+				videoDuration = current.VisualProbe.Duration
+			}
+			frameSeconds := 0.0
+			if current.VisualProbe.VideoFrameRate > 0 {
+				frameSeconds = 1 / current.VisualProbe.VideoFrameRate
+			}
+			if current.Duration > videoDuration+frameSeconds+0.001 {
+				return nil, "", fmt.Errorf("第 %d 段实际画面只有 %.3f 秒，不能用定格补到 %.3f 秒", index+1, videoDuration, current.Duration)
+			}
+			current.Duration = min(current.Duration, videoDuration)
+			current.VideoPadDuration = 0
+		}
 		inputArgs = append(inputArgs, currentArgs...)
 		prepared = append(prepared, current)
 		nextInputIndex = nextIndex
@@ -253,15 +268,17 @@ func buildFFmpegLocalCompositionArgs(
 		}
 	}
 	if len(composition.AudioTracks) == 0 {
-		fastArgs, fastConcat, fastErr := buildFFmpegFastConcatArgs(
-			workspace,
-			outputPath,
-			prepared,
-			resolution,
-			fps,
-		)
-		if fastErr != nil || fastConcat {
-			return fastArgs, ffmpegCompositionModeStreamCopy, fastErr
+		if !composition.StoryboardVoiceTiming {
+			fastArgs, fastConcat, fastErr := buildFFmpegFastConcatArgs(
+				workspace,
+				outputPath,
+				prepared,
+				resolution,
+				fps,
+			)
+			if fastErr != nil || fastConcat {
+				return fastArgs, ffmpegCompositionModeStreamCopy, fastErr
+			}
 		}
 		mixedAudioArgs, copyVideoMixAudio, mixErr := buildFFmpegCopyVideoMixAudioArgs(
 			workspace,

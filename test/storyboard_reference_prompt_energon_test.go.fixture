@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -512,6 +513,9 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 			if containsLyrics != (workType == botmodel.StoryboardWorkTypeMV) {
 				t.Fatalf("lyrics rules do not follow trusted work type %s", workType)
 			}
+			if workType == botmodel.StoryboardWorkTypeMV && !strings.Contains(contract.Prompt, "action_cues 是镜内表演的唯一时间安排") {
+				t.Fatal("MV must plan action timing within each shot")
+			}
 			if !strings.Contains(contract.Prompt, storyboardProfiles[workType]) {
 				t.Fatal("work type profile was omitted")
 			}
@@ -520,6 +524,23 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 				t.Fatal("prompt simplification changed the ordinary shot-count bounds")
 			}
 			fields := shotSchema["items"].(map[string]any)["properties"].(map[string]any)
+			for _, role := range []string{"start_framing", "end_framing"} {
+				frame := mapField(fields, role)
+				props := mapField(frame, "properties")
+				required := storyboardStringItems(frame["required"])
+				if frame["type"] != "object" || frame["additionalProperties"] != false || len(props) != 4 || len(required) != 4 {
+					t.Fatalf("%s must be a closed four-field object: %v", role, frame)
+				}
+				for _, key := range []string{"scale", "visible_layout", "subject_to_target", "coverage"} {
+					if !slices.Contains(required, key) || mapField(props, key)["type"] != "string" {
+						t.Fatalf("%s.%s must be required text", role, key)
+					}
+				}
+				values := storyboardStringItems(mapField(props, "coverage")["enum"])
+				if len(values) != 2 || !slices.Contains(values, "route") || !slices.Contains(values, "action") {
+					t.Fatalf("%s.coverage must allow exactly route and action, got %v", role, values)
+				}
+			}
 			shotFields := []string{"spatial_layout", "material_ids", "start_framing", "end_framing", "shot_image_mode"}
 			if workType == botmodel.StoryboardWorkTypeShort || workType == botmodel.StoryboardWorkTypeNarrative {
 				if mapField(contract.Schema, "properties")["scene_timeline"] == nil || fields["duration"] != nil || fields["continuity_state"] != nil {
@@ -531,7 +552,7 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 					fields["duration"].(map[string]any)["maximum"] != botmodel.StoryboardMaxGeneratedShotDuration {
 					t.Fatal("prompt simplification changed duration constraints")
 				}
-				shotFields = append(shotFields, "continuity_state", "match_previous", "continue_previous")
+				shotFields = append(shotFields, "continuity_state", "match_previous", "continue_previous", "camera_locked")
 			}
 			for _, field := range shotFields {
 				if _, exists := fields[field]; !exists {
@@ -584,7 +605,8 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 	const entry = "旅人站在桌边，右手搭在闭合木盒的盒盖前缘，左手扶住盒底"
 	const exit = "旅人右手托住打开的盒盖前缘，左手仍扶住桌面上的盒底"
 	const nextExit = "旅人右手保持托住盒盖，左手从盒底移到桌面"
-	const framing = "中景，旅人位于画面左侧，木盒位于右侧桌面"
+	const framing = "中景，旅人位于画面左侧，木盒位于右侧桌面，旅人在木盒一臂之内"
+	frame := map[string]any{"scale": "中景", "visible_layout": "旅人位于画面左侧，木盒位于右侧桌面", "coverage": "action", "subject_to_target": "旅人在木盒一臂之内"}
 	const action = "旅人以右手抬起盒盖，左手扶住盒底"
 	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeShort}})
 	if err != nil {
@@ -600,20 +622,20 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 			map[string]any{"id": "box", "type": "prop", "name": "木盒", "prompt": prop},
 		},
 		"scene_timeline": map[string]any{"allow_camera_cuts": false, "opening_state": entry, "beats": []any{
-			map[string]any{"seconds": 5, "opening_action": action, "progress_at": 2, "progress_action": "盒盖逐渐立起，右手扶稳", "end_state": exit, "reset_state": "", "speech": []any{}},
-			map[string]any{"seconds": 4, "opening_action": "左手离开盒底", "progress_at": 2, "progress_action": "左手落到桌面，右手继续托住盒盖", "end_state": nextExit, "reset_state": "", "speech": []any{}},
+			map[string]any{"cues": []any{map[string]any{"done_at": 2, "action": action}, map[string]any{"done_at": 5, "action": "盒盖逐渐立起，右手扶稳"}}, "end_state": exit, "reset_state": "", "speech": []any{}},
+			map[string]any{"cues": []any{map[string]any{"done_at": 7, "action": "左手离开盒底"}, map[string]any{"done_at": 9, "action": "左手落到桌面，右手继续托住盒盖"}}, "end_state": nextExit, "reset_state": "", "speech": []any{}},
 		}},
 		"shots": []any{
 			map[string]any{
 				"id": "opening", "cut_at_second": 5, "camera_connection": "cut", "description": "旅人与木盒位于窗边桌旁", "beat": action,
 				"camera_moves":   []any{},
-				"spatial_layout":     spatial, "start_framing": framing, "end_framing": framing,
+				"spatial_layout": spatial, "start_framing": frame, "end_framing": frame,
 				"material_ids": []any{"traveler", "room", "box"}, "shot_image_mode": "first_last",
 			},
 			map[string]any{
 				"id": "holding", "cut_at_second": 9, "camera_connection": "continue", "description": "旅人与木盒位于窗边桌旁", "beat": "旅人左手从盒底移到桌面，右手保持托住盒盖",
 				"camera_moves":   []any{},
-				"spatial_layout":     spatial, "start_framing": framing, "end_framing": framing,
+				"spatial_layout": spatial, "start_framing": frame, "end_framing": frame,
 				"material_ids": []any{"traveler", "room", "box"}, "shot_image_mode": "first_frame",
 			},
 		},
@@ -664,14 +686,16 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 			}
 		}
 		for _, static := range []string{character, prop} {
-			if strings.Count(video.Prompt, static) != 1 {
+			want := 1
+			if shotID == "holding" { want = 0 }
+			if strings.Count(video.Prompt, static) != want {
 				t.Fatalf("video must retain each material identity exactly once: %q", static)
 			}
 		}
-		if shotID == "opening" && (!strings.Contains(video.Prompt, action) || !strings.Contains(video.Prompt, "firstFrame 是本镜开场，lastFrame 是本镜结束画面")) {
+		if shotID == "opening" && (!strings.Contains(video.Prompt, action) || !strings.Contains(video.Prompt, "firstFrame 是开场，lastFrame 是段末接点")) {
 			t.Fatal("video lost action or ordered endpoint roles")
 		}
-		if shotID == "holding" && (!strings.Contains(video.Prompt, "firstFrame 是续接画面") || !strings.Contains(video.Prompt, "不回到动作起点")) {
+		if shotID == "holding" && (!strings.Contains(video.Prompt, "首帧实际可见的姿态") || !strings.Contains(video.Prompt, "不重复已经完成的操作")) {
 			t.Fatal("continuation must follow the supplied opening frame without replaying the action")
 		}
 	}

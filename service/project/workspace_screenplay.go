@@ -288,9 +288,14 @@ func canvasChapterFrameSourceAllowed(storyboardID string, source canvasRunNode, 
 		return false
 	}
 	boundary := mapValue(document["chapter_boundary"])
-	return boundary != nil && canvasStoryboardItemType(source) == "shot_image" &&
-		canvasStoryboardSourceNodeID(source) == textValue(boundary["node_id"]) &&
-		firstText(source.StoryboardItem["shot_id"], source.StoryboardItem["shotId"]) == textValue(boundary["shot_id"]) &&
+	if boundary == nil || canvasStoryboardSourceNodeID(source) != textValue(boundary["node_id"]) ||
+		firstText(source.StoryboardItem["shot_id"], source.StoryboardItem["shotId"]) != textValue(boundary["shot_id"]) {
+		return false
+	}
+	if textValue(boundary["connection"]) == "continue" && canvasStoryboardItemType(source) == "shot" {
+		return true
+	}
+	return canvasStoryboardItemType(source) == "shot_image" &&
 		firstText(source.StoryboardItem["frame_role"], source.StoryboardItem["frameRole"]) == "end"
 }
 

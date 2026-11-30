@@ -23,6 +23,7 @@ export type AssetKind =
 export type AssetCardinality = "single" | "multiple" | "ordered" | string;
 export type AssetRole = "work" | "material" | string;
 export type CanvasLibraryReferenceType = "asset" | "material";
+export type CanvasProductionRunScope = "storyboard_frame" | "storyboard_short_film";
 export type CanvasContentPreview = {
   text: string;
   imageUrl: string;

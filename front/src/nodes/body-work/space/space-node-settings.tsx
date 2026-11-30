@@ -39,6 +39,7 @@ import {
 import {
   powerFormHasUnavailableSource,
   restoreCanvasComposerParamValues,
+  storyboardSourceParamValues,
   mergePowerParamValues,
   reconcilePowerParamOptionFilters,
 } from "./space-power-param";
@@ -419,7 +420,7 @@ export function CanvasNodeSettings({ node, onReplaceImage }: {
               : 0,
           );
           setParamValues(
-            restoreCanvasComposerParamValues(form, savedDraft),
+            restoreCanvasComposerParamValues(form, savedDraft, storyboardItemRef.current),
           );
           setPrompt(savedDraft.prompt || "");
           setPromptContent(restoredStoryboard.content);
@@ -762,7 +763,7 @@ export function CanvasNodeSettings({ node, onReplaceImage }: {
     );
     setParamValues(
       selectedNodeType === "power" && currentPowerForm
-        ? restoreCanvasComposerParamValues(currentPowerForm, savedDraft)
+        ? restoreCanvasComposerParamValues(currentPowerForm, savedDraft, storyboardItemRef.current)
         : savedDraft.paramValues || {},
     );
   }, [isStoryboardPower, latestNodeDraftSignature, selectedNodeType]);
@@ -1281,7 +1282,7 @@ export function CanvasNodeSettings({ node, onReplaceImage }: {
       );
       const nextValues = reconcileReferenceModeForMediaSources(
         nextParams,
-        mergedValues,
+        storyboardSourceParamValues(nextParams, mergedValues, node.storyboardItem, currentDraft.paramValues?.referenceMode),
         connectedMediaReferences.map((reference) => reference.source),
       );
       const nextMultiImagePlan = resolveCanvasMultiImagePlan({

@@ -25,6 +25,10 @@ export async function fetchStoryboardVideoPrompt(
     asset_id: version.assetId,
     version_id: version.versionId,
     shot_id: shotId,
+	power_id: node?.power?.id,
+	power_key: node?.power?.key,
+	source_target_id: node?.composerDraft?.selectedTargetId,
+	params: node?.composerDraft?.paramValues,
     storyboard_prompt_override: node?.composerDraft?.storyboardPromptOverride,
   }), "读取制作提示词失败");
   if (typeof data.prompt !== "string" || !data.prompt) throw new Error("没有返回制作提示词");
