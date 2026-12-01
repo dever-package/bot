@@ -1,6 +1,7 @@
 import { STORY_COMPOSE_NODE_PREFIX } from "./space-canvas-edge";
 import { createLocalNode, nextCanvasNodeNo } from "./space-model";
-import { storySettingDocument } from "./space-story-setting";
+import { storySettingDocument, storySettings } from "./space-story-setting";
+import { storyChapterNode } from "./space-story-setting-reference";
 import { firstAvailablePower, stableToken } from "./space-storyboard-derived-groups";
 import { parseStoryboardOutput } from "./space-storyboard";
 import { emptyVideoComposition, type VideoComposeClip } from "./space-video-compose";
@@ -14,31 +15,27 @@ export function syncStoryComposition(input: {
   powers: PowerOption[];
 }): SpaceCanvasState {
   let canvas = input.canvas;
-  for (const story of input.canvas.nodes) {
+  const branches = input.canvas.nodes.flatMap((story) => {
     const work = storySettingDocument(story);
-    if (!work) continue;
+    return work ? storySettings(input.canvas, story.id).map((setting) => ({ story, work, setting })) : [];
+  });
+  for (const { story, work, setting } of branches) {
     const assetId = Number(story.asset?.id || story.resultRef?.asset_id);
     const chapters = work.units.flatMap((unit) => {
-      const board = canvas.nodes.find((node) =>
-        node.composerDraft?.promptContent?.parts.some((part) =>
-          part.type === "reference" && part.ref_type === "asset" &&
-          part.ref_id === assetId && part.ref_content_selection?.kind === "unit" &&
-          part.ref_content_selection.ids.length === 1 && part.ref_content_selection.ids[0] === unit.id,
-        ),
-      );
+      const board = storyChapterNode(canvas.nodes, canvas.edges, setting.id, assetId, unit.id);
       if (!board) return [];
       const composition = canvas.nodes.find((node) =>
         node.storyboardItem?.sourceNodeId === board.id && node.storyboardItem.itemType === "video_compose",
       );
       return [{ unit, board, composition }];
     });
-    const id = STORY_COMPOSE_NODE_PREFIX + stableToken(story.id);
+    const id = STORY_COMPOSE_NODE_PREFIX + stableToken(story.id) + "-" + stableToken(setting.id);
     const existing = canvas.nodes.find((node) => node.id === id);
     if (!existing && chapters.length < 2) continue;
     const power = firstAvailablePower(input.powers, "video", "video_compose");
     const node = existing || createLocalNode("power", input.assetCate,
       nextCanvasNodeNo(canvas.nodes, canvas.nextNodeNo),
-      { x: Math.max(...chapters.map(({ board }) => board.x + board.width)) + 360, y: story.y },
+      { x: Math.max(...chapters.map(({ board }) => board.x + board.width)) + 360, y: setting.y },
       power ? { power } : undefined,
     );
     const composition = existing?.composerDraft?.videoComposition || emptyVideoComposition();
@@ -88,8 +85,8 @@ export function syncStoryComposition(input: {
     }
     clips.push(...chapterClips.slice(chapterIndex));
     const updated = {
-      ...node, id, title: existing?.title || "全片合成", kind: "video", outputType: "video_compose",
-      description: "按章节顺序合成整部视频。",
+      ...node, id, title: existing?.title || `全片合成 · ${setting.title.replace(/ · 设定$/, "")}`, kind: "video", outputType: "video_compose",
+      description: "按正文章序合成当前视觉版本。",
       composerDraft: { ...node.composerDraft, videoComposition: { ...composition, clips } },
     };
     if (sourceChanged) {

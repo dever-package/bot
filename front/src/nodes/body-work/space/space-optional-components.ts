@@ -122,3 +122,7 @@ const writingPreview = createPreloadableComponent(
   (module) => module.WritingPreview,
 );
 export const WritingPreview = writingPreview.Component;
+export const WritingProductionDialog = createPreloadableComponent(
+  createPreloadableModule(() => import("../writing/writing-dialog")),
+  (module) => module.WritingProductionDialog,
+).Component;

@@ -1,4 +1,5 @@
 import { settingNodeDocument } from "./space-setting-model";
+import { isStoryboardPowerType } from "../shared/power-presentation";
 import type { StoryboardMaterial } from "./space-storyboard";
 import { storyboardSettingItemKey } from "./space-storyboard-derived-specs";
 import type { SpaceCanvasEdge, SpaceCanvasNode } from "./types";
@@ -16,11 +17,26 @@ export function storyboardSettingSource(
   edges: SpaceCanvasEdge[],
   storyboardNodeId: string,
 ) {
+  let source: SpaceCanvasNode | undefined;
   for (const edge of edges) {
     if ((edge.logicalTo || edge.to) !== storyboardNodeId || edge.executionMode === "manual") continue;
     const setting = storySettingGroup(nodes, edge.logicalFrom || edge.from);
-    if (setting) return setting;
+    if (!setting) continue;
+    if (source && source.id !== setting.id) return;
+    source = setting;
   }
+  return source;
+}
+
+export function storyChapterNode(
+  nodes: SpaceCanvasNode[], edges: SpaceCanvasEdge[], settingId: string, workAssetId: number, unitId: string,
+) {
+  return nodes.find((node) => isStoryboardPowerType(node.power, node.kind, node.outputType) &&
+    node.composerDraft?.promptContent?.parts.some((part) =>
+      part.type === "reference" && part.ref_type === "asset" && part.ref_id === workAssetId &&
+      part.ref_content_selection?.kind === "unit" && part.ref_content_selection.ids.length === 1 &&
+      part.ref_content_selection.ids[0] === unitId,
+    ) && storyboardSettingSource(nodes, edges, node.id)?.id === settingId);
 }
 
 export function storyboardSettingNodes(
@@ -29,22 +45,12 @@ export function storyboardSettingNodes(
   storyboardNodeId: string,
 ) {
   const result = new Map<string, SpaceCanvasNode>();
-  for (const edge of edges) {
-    if (
-      (edge.logicalTo || edge.to) !== storyboardNodeId ||
-      edge.executionMode === "manual"
-    )
-      continue;
-    const group = storySettingGroup(nodes, edge.logicalFrom || edge.from);
-    if (!group) continue;
-    for (const node of nodes) {
-      const item = node.storyboardItem;
-      if (
-        item?.sourceNodeId === group.id &&
-        ["character", "scene", "prop"].includes(item.itemType)
-      ) {
-        result.set(storyboardSettingItemKey(item.itemType, item.itemId), node);
-      }
+  const setting = storyboardSettingSource(nodes, edges, storyboardNodeId);
+  if (!setting) return result;
+  for (const node of nodes) {
+    const item = node.storyboardItem;
+    if (item?.sourceNodeId === setting.id && ["character", "scene", "prop"].includes(item.itemType)) {
+      result.set(storyboardSettingItemKey(item.itemType, item.itemId), node);
     }
   }
   return result;

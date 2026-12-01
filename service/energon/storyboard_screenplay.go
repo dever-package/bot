@@ -148,38 +148,24 @@ func applyStoryboardChapterBoundary(result, request map[string]any) error {
 	return nil
 }
 
-// A saved location or time reset takes precedence. Within the same scene,
-// the shot plan has the camera and framing needed to choose the connection.
-func applyStoryboardSceneConnections(output, request map[string]any) error {
+func storyboardSavedSceneConnections(shots []any, request map[string]any) ([]string, error) {
 	script := botprotocol.NormalizeMap(botprotocol.NormalizeMap(request[storyboardScreenplayInputKey])["screenplay"])
 	if script == nil {
-		return nil
+		return nil, nil
 	}
 	parts := botprotocol.NormalizeAnyList(script["parts"])
+	connections := make([]string, len(shots))
 	current := 0
-	for i, raw := range botprotocol.NormalizeAnyList(output["shots"]) {
+	for i, raw := range shots {
 		shot := botprotocol.NormalizeMap(raw)
 		index, ok := integerValue(shot["scene_index"])
 		if !ok || index < 1 || index > len(parts) {
-			return fmt.Errorf("镜头%d引用的剧本场次不存在", i+1)
+			return nil, fmt.Errorf("镜头%d引用的剧本场次不存在", i+1)
 		}
 		if index != current {
-			connection := requiredString(botprotocol.NormalizeMap(parts[index-1]), "connection")
-			state := mapField(shot, "continuity_state")
-			if _, tracked := state["facts"]; tracked && i > 0 && connection == "reset" && state["time_jump"] == "" {
-				state["time_jump"] = fmt.Sprintf("按剧本切到第 %d 场新的时空", index)
-			}
-			if i == 0 || connection == "reset" {
-				shot["match_previous"] = false
-				shot["continue_previous"] = false
-				handoff := mapField(shot, "handoff")
-				delete(handoff, "match_action")
-				if i > 0 || connection != "continue" {
-					delete(handoff, "camera_path")
-				}
-			}
+			connections[i] = requiredString(botprotocol.NormalizeMap(parts[index-1]), "connection")
 			current = index
 		}
 	}
-	return nil
+	return connections, nil
 }

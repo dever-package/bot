@@ -44,6 +44,7 @@ import "./writing-editor.css";
 
 export type WritingEditorProps = Parameters<typeof useWritingEditor>[0] & {
   onClose: () => void;
+  onCreateStoryboards?: (unitIds: string[]) => Promise<void>;
 };
 
 const emptyUnits: WritingUnitEntry[] = [];
@@ -93,6 +94,9 @@ export function WritingEditor(props: WritingEditorProps) {
   const deleting = useRef(false);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [producing, setProducing] = useState(false);
+  const productionPending = useRef(false);
+  const [productionError, setProductionError] = useState("");
   const profile = writingProfile;
   const running =
     snapshot?.document.status === "running" || Boolean(props.running);
@@ -400,7 +404,19 @@ export function WritingEditor(props: WritingEditorProps) {
     />
   );
   // 背景保留原阅读目标及本地输入；仅弹窗控制器拥有活动提案和动作。
+  const generateChapterStoryboard = async (unitId: string) => {
+    if (productionPending.current || readonly || conflicted || ai.pending || !props.onCreateStoryboards) return;
+    productionPending.current = true;
+    setProducing(true);
+    setProductionError("");
+    try {
+      if (await draft.flush()) await props.onCreateStoryboards([unitId]);
+    } catch (cause) {
+      setProductionError(String((cause as Error)?.message || cause));
+    } finally { productionPending.current = false; setProducing(false); }
+  };
   const renderControls = (controlSelection: WritingSelection | undefined, active: boolean) => controlSelection && document && savedDocument && (
+    <>
     <WritingControls
       key={`${controlSelection.kind}:${controlSelection.id}:${controlSelection.kind === "unit" ? controlSelection.tab || "body" : ""}`}
       document={active ? document : scopeOrigin?.document || document}
@@ -425,6 +441,17 @@ export function WritingEditor(props: WritingEditorProps) {
       onApply={() => void ai.apply()}
       onDiscard={ai.discard}
     />
+    {active && controlSelection.kind === "unit" && props.onCreateStoryboards && (
+      <div className="writing-chapter-production">
+        <button type="button"
+          disabled={readonly || conflicted || Boolean(ai.pending) || producing || !savedDocument.units.find((unit) => unit.id === controlSelection.id)?.has_body}
+          onClick={() => void generateChapterStoryboard(controlSelection.id)}>
+          {producing ? "正在生成…" : "生成本章分镜"}
+        </button>
+        {productionError && <p role="alert">{productionError}</p>}
+      </div>
+    )}
+    </>
   );
   const renderDetail = (contentSelection: WritingSelection | undefined, active: boolean) => contentSelection && displayedDocument && savedDocument && (
     <WritingContent

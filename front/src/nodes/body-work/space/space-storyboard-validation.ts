@@ -207,6 +207,8 @@ function addStoryboardVoiceIssues(
         hasNarration = true;
       } else if (speech.character_id) {
         speakingCharacterIds.add(speech.character_id);
+      } else if (speech.offscreen_speaker?.trim()) {
+        issues.push(errorIssue(speech.id, `画外角色 ${speech.offscreen_speaker} 后配音时须关联已配置音色的角色`));
       }
     }
   }
@@ -248,9 +250,12 @@ function validateShotSpeech(
       continue;
     }
     const characterId = speech.character_id || "";
+    if (speech.speaker_mode === "offscreen" && !characterId && speech.offscreen_speaker?.trim()) {
+      continue;
+    }
     if (materialById.get(characterId)?.type !== "character") {
       issues.push(shotIssue(shot, shotNumber, "对白没有选择有效角色"));
-    } else if (!shotMaterialIds.has(characterId)) {
+    } else if (speech.speaker_mode === "visible" && !shotMaterialIds.has(characterId)) {
       issues.push(shotIssue(shot, shotNumber, "对白角色未关联到当前镜头"));
     }
   }

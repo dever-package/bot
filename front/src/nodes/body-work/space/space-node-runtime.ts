@@ -228,7 +228,8 @@ export type WorkspaceNodeData = SpaceCanvasNode &
     canvasRun?: CanvasRunRef;
     canvasRunStopping: boolean;
     onStopNodeCanvasRun: (nodeId: string) => void;
-    onCreateStoryboards: (nodeId: string, unitIds: string[]) => void;
+    onCreateStorySetting: (nodeId: string) => Promise<void>;
+    onCreateStoryboards: (nodeId: string, unitIds?: string[]) => Promise<void>;
     settingUpdateReason: string;
     groupMembers: SpaceCanvasNode[];
     groupRuntime: CanvasGroupRuntimeSummary | null;

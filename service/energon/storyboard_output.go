@@ -53,7 +53,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 		}
 		shotSchema["properties"].(map[string]any)["scene_index"] = map[string]any{"type": "integer", "minimum": 1, "maximum": sceneCount, "description": fmt.Sprintf("对应已保存剧本的场次序号，共 %d 场；按原顺序覆盖，最后一个镜头必须属于第 %d 场。", sceneCount, sceneCount)}
 		shotSchema["required"] = append(shotSchema["required"].([]any), "scene_index")
-		prompt += fmt.Sprintf("\n已保存剧本共 %d 场，每个镜头必须填写 scene_index，对应场次序号 1 至 %d。先规划全篇的摄影路线和各场衔接，再将各场生成段数相加填写 target_shot_count；不要把场次数量当作镜头总数。shots 从第 1 场开始，按原顺序完整覆盖全部场次，每场至少一个镜头，最后一个镜头必须属于第 %d 场，不得提前结束、跳过或倒序。场次的 connection=reset 明确换场或跳时；其余边界优先沿同一条摄影路线继续拍；只在明确需要独立取景时另生成开场。", sceneCount, sceneCount, sceneCount)
+		prompt += fmt.Sprintf("\n已保存剧本共 %d 场，镜头填写 scene_index（1 至 %d），按顺序完整覆盖每场，最后一个镜头必须属于第 %d 场。target_shot_count 是拍摄段数，不是场次数。场次 connection=continue 沿原机位或同一路线续拍，不设 reset_state；match 换机位但不换时空；reset 换场或跳时。", sceneCount, sceneCount, sceneCount)
 	}
 	if chapter == nil && contractContext.RequestInput["storyboard_previous"] != nil {
 		properties["previous_connection"] = map[string]any{"type": "string", "enum": []any{"reset", "match", "continue"}}
@@ -82,7 +82,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 		fields["material_ids"].(map[string]any)["items"] = map[string]any{"type": "string", "enum": ids}
 		speech := fields["speech"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
 		speech["character_id"] = map[string]any{"type": "string", "enum": actors}
-		prompt += "\nmaterials 由系统从共用设定直接绑定，不输出或重写 materials。镜头 material_ids 和对白 character_id 只能引用输入共用设定中的实际 ID；角色、场景、道具的身份与外观均由系统保留。"
+		prompt += "\nmaterials 由系统绑定，不输出或重写。镜头 material_ids 和非空 character_id 只能用共用设定 ID。只有不入画且没有设定的说话人用 offscreen、空 character_id 和 offscreen_speaker 保留原对白和称呼，不让画内角色代说。"
 	}
 	description := "提交最终分镜脚本。先确定 target_shot_count，并在任何 shots 内容之前输出该字段；必须完整填写系统定义的字段，不得改变字段名或结构。"
 	if durationContract.SceneTimeline {
@@ -123,7 +123,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 			}
 		} else {
 			speech := mapField(mapField(fields, "speech"), "items")
-			speech["required"] = append(speech["required"].([]any), "character_id", "speaker_mode")
+			speech["required"] = append(speech["required"].([]any), "character_id", "speaker_mode", "offscreen_speaker")
 		}
 		delete(mapField(fields, "reference_keys"), "uniqueItems")
 		delete(mapField(fields, "lyric_line_indexes"), "uniqueItems")
@@ -138,7 +138,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 		Prompt:      prompt,
 		Schema:      schema,
 		Normalize: func(output map[string]any, requestInput map[string]any) (map[string]any, error) {
-			projected, err := projectStoryboardPlanningShots(output, durationContract)
+			projected, err := projectStoryboardPlanningShots(output, requestInput, durationContract)
 			if err != nil {
 				return nil, err
 			}
@@ -223,14 +223,15 @@ func storyboardOutputSchema(contract storyboardGenerationContract) map[string]an
 	speechSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"id":               map[string]any{"type": "string", "minLength": 1},
-			"kind":             map[string]any{"type": "string", "enum": []any{"dialogue", "narration"}},
-			"text":             map[string]any{"type": "string", "minLength": 1},
-			"start_time":       map[string]any{"type": "number", "minimum": 0},
-			"character_id":     map[string]any{"type": "string"},
-			"speaker_mode":     map[string]any{"type": "string", "enum": []any{"visible", "offscreen"}},
-			"subtitle_enabled": map[string]any{"type": "boolean"},
-			"subtitle_text":    map[string]any{"type": "string"},
+			"id":                map[string]any{"type": "string", "minLength": 1},
+			"kind":              map[string]any{"type": "string", "enum": []any{"dialogue", "narration"}},
+			"text":              map[string]any{"type": "string", "minLength": 1},
+			"start_time":        map[string]any{"type": "number", "minimum": 0},
+			"character_id":      map[string]any{"type": "string"},
+			"speaker_mode":      map[string]any{"type": "string", "enum": []any{"visible", "offscreen"}},
+			"offscreen_speaker": map[string]any{"type": "string", "description": "仅无设定的画外对白填写原剧本的说话人称呼，character_id 留空。其余留空。"},
+			"subtitle_enabled":  map[string]any{"type": "boolean"},
+			"subtitle_text":     map[string]any{"type": "string"},
 		},
 		"required":             []any{"id", "kind", "text", "start_time", "subtitle_enabled", "subtitle_text"},
 		"additionalProperties": false,
@@ -380,7 +381,7 @@ func normalizeStoryboardOutput(
 				if !ok {
 					return nil, fmt.Errorf("镜头%d的对白格式无效", i+1)
 				}
-				if requiredString(line, "kind") == "dialogue" && known[requiredString(line, "character_id")] != "character" {
+				if requiredString(line, "kind") == "dialogue" && known[requiredString(line, "character_id")] != "character" && storyboardOffscreenSpeaker(line) == "" {
 					return nil, fmt.Errorf("镜头%d的对白未引用共用角色", i+1)
 				}
 			}
@@ -393,9 +394,6 @@ func normalizeStoryboardOutput(
 	}
 	settingStyle, err := normalizeStoryboardSettingMaterials(materials, requestInput[botmodel.StoryboardMaterialsInputKey])
 	if err != nil {
-		return nil, err
-	}
-	if err := applyStoryboardSceneConnections(input, requestInput); err != nil {
 		return nil, err
 	}
 	shots, err := normalizeStoryboardShots(input["shots"], materialTypes, materialIDLookup, durationContract)
@@ -1058,16 +1056,24 @@ func normalizeStoryboardSpeech(
 			"subtitle_text":    requiredString(row, "subtitle_text"),
 		}
 		if kind == "dialogue" {
+			mode := normalizeStoryboardSpeakerMode(requiredString(row, "speaker_mode"))
+			if speaker := storyboardOffscreenSpeaker(row); speaker != "" {
+				normalized["character_id"] = ""
+				normalized["speaker_mode"] = mode
+				normalized["offscreen_speaker"] = speaker
+				result = append(result, normalized)
+				continue
+			}
 			if materialTypes[characterID] != "character" {
 				characterID = singleStoryboardCharacterID(shotMaterialIDs, materialTypes)
 			}
-			if _, exists := shotMaterialIDs[characterID]; !exists || materialTypes[characterID] != "character" {
+			if _, exists := shotMaterialIDs[characterID]; (!exists && mode == "visible") || materialTypes[characterID] != "character" {
 				normalized["kind"] = "narration"
 				result = append(result, normalized)
 				continue
 			}
 			normalized["character_id"] = characterID
-			normalized["speaker_mode"] = normalizeStoryboardSpeakerMode(requiredString(row, "speaker_mode"))
+			normalized["speaker_mode"] = mode
 		}
 		result = append(result, normalized)
 	}
@@ -1327,6 +1333,13 @@ func normalizeStoryboardSpeechKind(value string) string {
 	default:
 		return ""
 	}
+}
+
+func storyboardOffscreenSpeaker(line map[string]any) string {
+	if requiredString(line, "speaker_mode") == "offscreen" && requiredString(line, "character_id") == "" {
+		return requiredString(line, "offscreen_speaker")
+	}
+	return ""
 }
 
 func normalizeStoryboardSpeakerMode(value string) string {

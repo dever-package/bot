@@ -3,12 +3,8 @@ import { isStoryboardPowerType } from "../shared/power-presentation";
 import { parseStoryboardOutput } from "./space-storyboard";
 import { syncStoryComposition } from "./space-story-composition";
 import { settingNodeDocument } from "./space-setting-model";
-import { storyboardSettingSource } from "./space-story-setting-reference";
-import {
-  syncStorySettingGroup,
-  storySettingDocument,
-  settingForStory,
-} from "./space-story-setting";
+import { storyChapterNode, storyboardSettingSource } from "./space-story-setting-reference";
+import { storySettingDocument, storySettings, syncSettingDerivedGroups } from "./space-story-setting";
 import {
   firstAvailablePower,
   stableToken,
@@ -21,21 +17,11 @@ import type {
   SpaceCanvasState,
 } from "./types";
 
-function chapterSelection(node: SpaceCanvasNode, workAssetId: number) {
-  if (!isStoryboardPowerType(node.power, node.kind, node.outputType)) return;
-  return node.composerDraft?.promptContent?.parts.find(
-    (part) =>
-      part.type === "reference" &&
-      part.ref_type === "asset" &&
-      part.ref_id === workAssetId &&
-      part.ref_content_selection?.kind === "unit",
-  );
-}
-
 // Pulling chapters creates references and wires only; it never starts paid generation.
 export function pullStoryChapters(input: {
   canvas: SpaceCanvasState;
   storyNodeId: string;
+  settingId: string;
   unitIds: string[];
   assetCate: AssetCate;
   powers: PowerOption[];
@@ -65,22 +51,16 @@ export function pullStoryChapters(input: {
   ) {
     throw new Error("请选择已生成正文的章节");
   }
-  const canvas = settingForStory(input.canvas, story.id)
-    ? input.canvas
-    : syncStorySettingGroup(input);
+  const setting = storySettings(input.canvas, story.id).find((node) => node.id === input.settingId);
+  if (!setting || !settingNodeDocument(setting))
+    throw new Error("请选择已生成的视觉设定；无需先生成设定图片");
+  const canvas = syncSettingDerivedGroups({ ...input, settingNode: setting });
   const nodes = [...canvas.nodes];
   const edges = [...canvas.edges];
-  const setting = settingForStory(canvas, story.id);
+  const findChapter = (unitId: string) => storyChapterNode(nodes, edges, setting.id, assetId, unitId);
   let nextNodeNo = nextCanvasNodeNo(nodes, canvas.nextNodeNo);
   for (const unit of units) {
-    let node = nodes.find((candidate) => {
-      const part = chapterSelection(candidate, assetId);
-      return (
-        part?.type === "reference" &&
-        part.ref_content_selection?.ids.length === 1 &&
-        part.ref_content_selection.ids[0] === unit.id
-      );
-    });
+    let node = findChapter(unit.id);
     if (!node) {
       node = createLocalNode(
         "power",
@@ -88,13 +68,13 @@ export function pullStoryChapters(input: {
         nextNodeNo,
         {
           x: story.x + (story.width || 420) + 360,
-          y: story.y + document.units.indexOf(unit) * 460,
+          y: setting.y + document.units.indexOf(unit) * 460,
         },
         { power },
       );
-      node.id = `chapter-${stableToken(story.id)}-${stableToken(unit.id)}`;
+      node.id = `chapter-${node.id}`;
       node.nodeNo = nextNodeNo++;
-      node.title = unit.title;
+      node.title = `${unit.title} · ${setting.title.replace(/ · 设定$/, "")}`;
       node.titleMode = "manual";
       node.composerDraft = {
         prompt: "将本章正文改编为场景剧本，再按剧本生成分镜。",
@@ -135,38 +115,30 @@ export function pullStoryChapters(input: {
         },
       },
     };
-    for (const sourceId of [story.id, ...(setting ? [setting.id] : [])]) {
+    for (const sourceId of [story.id, setting.id]) {
       const id = `chapter-source-${stableToken(sourceId)}-${stableToken(node.id)}`;
-      if (!edges.some((edge) => edge.id === id))
+      if (!edges.some((edge) => edge.id === id || ((edge.logicalFrom || edge.from) === sourceId &&
+        (edge.logicalTo || edge.to) === node.id && edge.executionMode !== "manual" && edge.purpose === "structure")))
         edges.push({ id, from: sourceId, to: node.id, purpose: "structure" });
     }
   }
-  const chapterIds = new Set(
-    nodes
-      .filter((node) => chapterSelection(node, assetId))
-      .map((node) => node.id),
-  );
+  const chapterIds = new Set(units.map((unit) => findChapter(unit.id)!.id));
   for (let index = edges.length - 1; index >= 0; index--) {
     const edge = edges[index];
     if (
       edge.id.startsWith("chapter-next-") &&
-      chapterIds.has(edge.from) &&
-      chapterIds.has(edge.to)
+      chapterIds.has(edge.logicalTo || edge.to)
     ) {
       edges.splice(index, 1);
     }
   }
   for (let index = 1; index < document.units.length; index++) {
-    const pair = document.units.slice(index - 1, index + 1).map((unit) =>
-      nodes.find((candidate) => {
-        const part = chapterSelection(candidate, assetId);
-        return (
-          part?.type === "reference" &&
-          part.ref_content_selection?.ids[0] === unit.id
-        );
-      }),
-    );
-    if (!pair[0] || !pair[1]) continue;
+    if (!input.unitIds.includes(document.units[index].id)) continue;
+    const pair = document.units.slice(index - 1, index + 1).map((unit) => findChapter(unit.id));
+    // Only a finished predecessor can be used as a continuity reference.
+    // A chapter can be planned on its own while other chapters are still empty.
+    const previous = pair[0] && parseStoryboardOutput([pair[0].asset?.version?.content, pair[0].resultOutput]);
+    if (!pair[0] || !pair[1] || !previous?.shots.length || previous.workflow.status !== "confirmed") continue;
     const id = `chapter-next-${stableToken(pair[0].id)}-${stableToken(pair[1].id)}`;
     if (!edges.some((edge) => edge.id === id))
       edges.push({

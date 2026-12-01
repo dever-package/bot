@@ -33,6 +33,12 @@
 }
 .writing-preview-actions {
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.writing-preview-production-error {
+  margin: 0;
+  color: var(--ws-rose, #b5475a);
+  overflow-wrap: anywhere;
 }
 .writing-preview-status > span {
   overflow: hidden;
@@ -141,17 +147,4 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-}
-.writing-chapter-selection {
-  display: grid;
-  gap: 12px;
-}
-.writing-chapter-selection label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-.writing-chapter-selection button {
-  justify-self: end;
 }

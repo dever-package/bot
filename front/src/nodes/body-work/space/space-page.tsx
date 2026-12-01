@@ -1,4 +1,7 @@
-import { pullStoryChapters, storyChapterUpdateReason } from "./space-story-chapters";
+import { storyChapterUpdateReason } from "./space-story-chapters";
+import { generateStorySetting, generateStoryboards } from "./space-story-generation";
+import { storySettingDocument, storySettings } from "./space-story-setting";
+import type { WritingProductionAction } from "../writing/writing-dialog";
 import { syncStoryComposition } from "./space-story-composition";
 import { settingNodeDocument } from "./space-setting-model";
 import { SpaceOperationError } from "./space-operation-error";
@@ -433,6 +436,7 @@ import {
   StoryboardNodeContent,
   StorySettingNodeContent,
   WritingPreview,
+  WritingProductionDialog,
   VideoComposeView,
   preloadAddNodeMenu,
   preloadAssetBrowser,
@@ -852,6 +856,9 @@ export function WorkSpacePage({
     Record<string, Partial<SpaceCanvasNode>>
   >({});
   const [nodeDetail, setNodeDetail] = useState<SpaceCanvasNode | null>(null);
+  const [storyProduction, setStoryProduction] = useState<{
+    canvasId: number; storyNodeId: string; kind: WritingProductionAction["kind"]; chapterIds?: string[];
+  } | null>(null);
   const [nestedNodeDetail, setNestedNodeDetail] =
     useState<SpaceCanvasNode | null>(null);
   const nodeDetailId = nodeDetail?.id || "";
@@ -960,9 +967,7 @@ export function WorkSpacePage({
     pendingStoryboardMaterializations,
     setPendingStoryboardMaterializations,
   ] = useState<Record<string, { canvasId: number; nodeId: string }>>({});
-  const [pendingStoryboards, setPendingStoryboards] = useState<
-    Record<string, { canvasId: number; nodeId: string; unitIds: string[] }>
-  >({});
+  const storyGenerationRequestsRef = useRef(new Set<string>());
   const startFlowFeedbackRef = useRef<{
     nodeId: string;
     recordId: string;
@@ -1270,6 +1275,8 @@ export function WorkSpacePage({
     () => applyNodeResultOverrides(activeCanvas, nodeResultOverrides),
     [activeCanvas, nodeResultOverrides],
   );
+  const productionStory = storyProduction?.canvasId === activeCanvas.id
+    ? canvasModel.nodes.find((node) => node.id === storyProduction.storyNodeId) : undefined;
   const assistantSelectedNodes = useMemo(() => {
     const selected = new Set(selectedNodeIds);
     return canvasModel.nodes.filter((node) => selected.has(node.id));
@@ -1606,49 +1613,6 @@ export function WorkSpacePage({
     canvasStates,
     canvasAssetCates,
     pendingStoryboardMaterializations,
-    powerCatalogLoaded,
-    powers,
-    updateCanvasState,
-  ]);
-
-  const createStoryboards = useCallback(
-    (nodeId: string, unitIds: string[]) => {
-      const canvasId = activeCanvasIdRef.current;
-      setPendingStoryboards((current) => ({
-        ...current,
-        [`${canvasId}:${nodeId}`]: { canvasId, nodeId, unitIds },
-      }));
-      if (!powerCatalogLoaded) {
-        void loadPowerCatalog();
-      }
-    },
-    [loadPowerCatalog, powerCatalogLoaded],
-  );
-
-  useEffect(() => {
-    if (
-      !powerCatalogLoaded ||
-      !canvasAssetCates ||
-      Object.keys(pendingStoryboards).length === 0
-    ) {
-      return;
-    }
-    const pending = Object.values(pendingStoryboards);
-    setPendingStoryboards({});
-    for (const { canvasId, nodeId, unitIds } of pending) {
-      try { updateCanvasState(canvasId, (canvas) => {
-        const input = {
-          canvas,
-          storyNodeId: nodeId,
-          assetCate: assetCateFromList(canvasAssetCates, canvas.assetCateId),
-          powers,
-        };
-        return pullStoryChapters({ ...input, unitIds });
-      }); } catch (error) { setOperationError(errorMessage(error,"创建章节分镜失败")); }
-    }
-  }, [
-    canvasAssetCates,
-    pendingStoryboards,
     powerCatalogLoaded,
     powers,
     updateCanvasState,
@@ -2642,11 +2606,6 @@ export function WorkSpacePage({
         releaseLocallyManagedCanvasRun(runInput.canvasRun);
         await recoverCanvasRunExecution(runInput);
       }
-      if (targetNode.outputType === "setting" &&
-          runInput.canvasRun?.status === "success" &&
-          activeCanvasIdRef.current === currentCanvas.id) {
-        await runStoryboardFrame(targetNode.id);
-      }
     },
     [
       activeCate,
@@ -2658,13 +2617,52 @@ export function WorkSpacePage({
       releaseLocallyManagedCanvasRun,
       rememberCanvasRunRecord,
       space,
-      runStoryboardFrame,
       showNodeDetail,
       updateCanvasNodeResult,
       updateNodeResult,
       workMode,
     ],
   );
+
+  const createStoryOutput = useStableCallback(async (canvasId: number, nodeId: string, action: WritingProductionAction) => {
+    if (!space || !activeCate || workMode !== "create")
+      throw new Error("当前故事只读，无法生成");
+    const key = `${canvasId}:${nodeId}`;
+    if (storyGenerationRequestsRef.current.has(key))
+      throw new Error("此故事的生成任务已提交，请等待完成");
+    storyGenerationRequestsRef.current.add(key);
+    try {
+      const catalog = await catalogCache.loadCatalog(projectId,
+        Number(space.release?.id || space.project.release_id || 0),
+        () => fetchSpacePowers(projectId));
+      if (activeCanvasIdRef.current !== canvasId)
+        throw new Error("画布已切换，请在原故事所在画布继续");
+      const input = {
+        canvas: canvasStatesRef.current[String(canvasId)],
+        storyNodeId: nodeId,
+        assetCate: activeCate,
+        powers: catalog.powers,
+        updateCanvas: (canvas: SpaceCanvasState) => updateCanvasState(canvasId, () => canvas),
+        runNode: async (node: SpaceCanvasNode) => {
+          if (activeCanvasIdRef.current !== canvasId)
+            throw new Error("画布已切换；已生成内容保留，其余章节可稍后继续");
+          await runBackendSingleNode(node);
+        },
+        openNode: showNodeDetail,
+        isRunning: (id: string) => isActiveRunningNode(runningNodesRef.current[id]),
+      };
+      if (action.kind === "setting") await generateStorySetting({ ...input, ...action.choice });
+      else await generateStoryboards({ ...input, settingId: action.settingId, unitIds: action.unitIds });
+    } finally {
+      storyGenerationRequestsRef.current.delete(key);
+    }
+  });
+  const createStorySetting = useStableCallback(async (nodeId: string) => {
+    setStoryProduction({ canvasId: activeCanvas.id, storyNodeId: nodeId, kind: "setting" });
+  });
+  const createStoryboards = useStableCallback(async (nodeId: string, chapterIds?: string[]) => {
+    setStoryProduction({ canvasId: activeCanvas.id, storyNodeId: nodeId, kind: "storyboard", chapterIds });
+  });
 
   const runFunctionNodeAction = useCallback<FunctionNodeRunner>(
     async (node) => {
@@ -4618,6 +4616,7 @@ export function WorkSpacePage({
         canvasRunRecords={canvasRunRecords}
         stoppingCanvasRunKeys={stoppingCanvasRunKeys}
         onStopCanvasRun={requestStopCanvasRun}
+        onCreateStorySetting={createStorySetting}
         onCreateStoryboards={createStoryboards}
         onSettingMaterials={editSettingMaterials}
         onLoadVoiceOptions={loadSpeechVoiceOptions}
@@ -5046,6 +5045,7 @@ export function WorkSpacePage({
               );
             }}
             onConnectedMediaEdgeRemove={removeConnectedMediaEdge}
+            onCreateStoryboards={(unitIds) => createStoryboards(nodeDetail.id, unitIds)}
             onRunNode={runBackendSingleNode}
             onAssetUpdated={(asset) =>
               applyCanvasNodeAssetUpdate(nodeDetail, asset)
@@ -5072,6 +5072,19 @@ export function WorkSpacePage({
           />
         </Suspense>
       ) : null}
+      {storyProduction && productionStory && (
+        <Suspense fallback={<CanvasModuleLoading label="正在加载视觉设定" overlay />}>
+          <WritingProductionDialog
+            key={`${storyProduction.canvasId}:${productionStory.id}:${storyProduction.kind}`}
+            kind={storyProduction.kind}
+            settings={storySettings(canvasModel, productionStory.id)}
+            units={storySettingDocument(productionStory)?.units ?? []}
+            chapterIds={storyProduction.chapterIds}
+            onClose={() => setStoryProduction((current) => current === storyProduction ? null : current)}
+            onSubmit={(action) => createStoryOutput(storyProduction.canvasId, productionStory.id, action)}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }
@@ -5324,6 +5337,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
   canvasRunRecords,
   stoppingCanvasRunKeys,
   onStopCanvasRun,
+  onCreateStorySetting,
   onCreateStoryboards,
   onSettingMaterials,
   onLoadVoiceOptions,
@@ -5386,7 +5400,8 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
   canvasRunRecords: WorkspaceCanvasRunRef[];
   stoppingCanvasRunKeys: ReadonlySet<string>;
   onStopCanvasRun: (run: CanvasRunRef) => void;
-  onCreateStoryboards: (nodeId: string, unitIds: string[]) => void;
+  onCreateStorySetting: (nodeId: string) => Promise<void>;
+  onCreateStoryboards: (nodeId: string, unitIds?: string[]) => Promise<void>;
   onSettingMaterials: (nodeId: string, materials: StoryboardMaterial[]) => Promise<void>;
   onLoadVoiceOptions: () => Promise<PowerParamOption[]>;
   onReplaceSettingImage: (nodeId: string) => void;
@@ -6000,6 +6015,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
       runStoryboardResultNodeAction,
       showStoryboardResultAction,
       stopNodeCanvasRunAction,
+      onCreateStorySetting,
       onCreateStoryboards,
     ];
     const hasIndexedResult = (node: SpaceCanvasNode) =>
@@ -6077,6 +6093,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
           stableNodeActions,
           inputContext,
           stopNodeCanvasRunAction,
+          onCreateStorySetting,
           onCreateStoryboards,
           settingUpdateReason,
         ],
@@ -6092,6 +6109,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
           canvasRun,
           canvasRunStopping,
           onStopNodeCanvasRun: stopNodeCanvasRunAction,
+          onCreateStorySetting,
           onCreateStoryboards,
           settingUpdateReason,
           groupMembers,
@@ -6313,6 +6331,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
     renderStoryboardWorkspaceNode,
     showStoryboardResultAction,
     stopNodeCanvasRunAction,
+    onCreateStorySetting,
     onCreateStoryboards,
     stopStoryboardFrameAction,
     stableNodeActions,
@@ -13624,9 +13643,8 @@ function SpaceNodeView({
           canvasRunStopping={node.canvasRunStopping}
           runningNode={runningNode}
           onStopCanvasRun={() => node.onStopNodeCanvasRun(node.id)}
-          onCreateStoryboards={(unitIds) =>
-            node.onCreateStoryboards(node.id, unitIds)
-          }
+          onCreateStorySetting={() => node.onCreateStorySetting(node.id)}
+          onCreateStoryboards={() => node.onCreateStoryboards(node.id)}
           projectId={projectId}
           canvasId={node.canvasId}
           node={node}

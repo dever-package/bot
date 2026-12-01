@@ -39,7 +39,7 @@ export function StoryboardShotSpeechEditor({
         item.id === speechId ? normalizeSpeechPatch(item, patch) : item,
       );
       const characterIDs = speech
-        .filter((item) => item.kind === "dialogue")
+        .filter((item) => item.kind === "dialogue" && item.speaker_mode === "visible")
         .map((item) => item.character_id || "")
         .filter(Boolean);
       return {
@@ -228,6 +228,18 @@ export function StoryboardShotSpeechEditor({
                           <option value="offscreen">画外音</option>
                         </select>
                       </label>
+                      {speech.speaker_mode === "offscreen" && !speech.character_id ? (
+                        <label>
+                          画外说话人
+                          <input
+                            value={speech.offscreen_speaker || ""}
+                            disabled={readonly}
+                            onChange={(event) =>
+                              updateSpeech(speech.id, { offscreen_speaker: event.target.value })
+                            }
+                          />
+                        </label>
+                      ) : null}
                     </>
                   ) : null}
                   <label>
@@ -485,9 +497,13 @@ function normalizeSpeechPatch(
   if (next.kind === "dialogue") {
     next.character_id ||= "";
     next.speaker_mode ||= "offscreen";
+    if (next.character_id || next.speaker_mode !== "offscreen") {
+      delete next.offscreen_speaker;
+    }
   } else {
     delete next.character_id;
     delete next.speaker_mode;
+    delete next.offscreen_speaker;
   }
   next.subtitle_enabled = Boolean(next.subtitle_enabled);
   next.subtitle_text ||= "";

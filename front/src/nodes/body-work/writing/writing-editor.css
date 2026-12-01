@@ -39,6 +39,14 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.writing-chapter-production {
+  padding: 12px 16px;
+  border-top: 1px solid var(--writing-line);
+}
+.writing-chapter-production p {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
 .writing-row {
   justify-content: space-between;
 }
@@ -955,7 +963,9 @@
 .writing-preferences-full {
   grid-column: 1 / -1;
 }
-.writing-preferences-form select {
+.writing-preferences-form select,
+.writing-production-fields select,
+.writing-production-fields input:not([type="checkbox"]) {
   width: 100%;
   border: 1px solid var(--writing-line);
   border-radius: 6px;
@@ -964,6 +974,30 @@
   color: inherit;
   font: inherit;
   line-height: 1.85;
+}
+.writing-dialog.writing-production-dialog {
+  width: min(480px, calc(100vw - 24px));
+}
+.writing-production-fields,
+.writing-production-fields fieldset,
+.writing-production-fields > label {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.writing-production-fields fieldset {
+  border: 1px solid var(--writing-line);
+  border-radius: 6px;
+  padding: 12px;
+}
+.writing-production-fields fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.writing-production-fields > button {
+  justify-self: end;
 }
 .writing-genre-shortcuts {
   display: flex;

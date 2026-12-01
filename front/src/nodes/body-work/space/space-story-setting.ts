@@ -13,31 +13,44 @@ export function storySettingDocument(node: SpaceCanvasNode) {
     ? writingSnapshotFromNode(node, node.resultOutput)?.document || null : null;
 }
 
-export function settingForStory(canvas: SpaceCanvasState, storyId: string) {
-  const edge = canvas.edges.find((edge) => (edge.logicalFrom || edge.from) === storyId &&
-    canvas.nodes.some((node) => node.id === (edge.logicalTo || edge.to) && node.outputType === "setting"));
-  return edge ? canvas.nodes.find((node) => node.id === (edge.logicalTo || edge.to)) : undefined;
+export function storySettings(canvas: Pick<SpaceCanvasState, "nodes" | "edges">, storyId: string) {
+  const targets = new Set(canvas.edges.filter((edge) =>
+    (edge.logicalFrom || edge.from) === storyId && edge.executionMode !== "manual",
+  ).map((edge) => edge.logicalTo || edge.to));
+  return canvas.nodes.filter((node) => node.type === "power" && node.outputType === "setting" && targets.has(node.id));
 }
 
 // Story chapters create a regular setting power and reference the saved story.
-export function syncStorySettingGroup(input: { canvas: SpaceCanvasState; storyNodeId: string; assetCate: AssetCate; powers: PowerOption[] }): SpaceCanvasState {
-  if (settingForStory(input.canvas, input.storyNodeId)) return input.canvas;
-  const story = input.canvas.nodes.find((node) => node.id === input.storyNodeId)!;
+export function createStorySettingGroup(input: { canvas: SpaceCanvasState; storyNodeId: string; style: string; assetCate: AssetCate; powers: PowerOption[] }) {
+  const story = input.canvas.nodes.find((node) => node.id === input.storyNodeId);
+  if (!story || !storySettingDocument(story) ||
+      !Number(story.resultRef?.asset_id || story.asset?.id) ||
+      !Number(story.resultRef?.version_id || story.asset?.version_id || story.asset?.version?.id))
+    throw new Error("请先保存故事大纲");
   const power = firstAvailablePower(input.powers, "text", "setting");
   if (!power) throw new Error("请先在后台配置设定能力");
+  const style = input.style.trim();
+  if (!style) throw new Error("请填写视觉风格");
+  const siblings = storySettings(input.canvas, story.id);
+  const title = style + " · 设定";
+  if (siblings.some((node) => node.title === title)) throw new Error("已有同名视觉设定，请选择已有设定或填写不同风格");
+  const prompt = `按「${style}」画风生成本版本的角色、场景和道具设定，保留故事原有的实体名称与身份。`;
+  const y = siblings.reduce((bottom, sibling) => Math.max(bottom, sibling.y + sibling.height + 96), story.y + story.height + 96);
   const node = createLocalNode("power", input.assetCate, input.canvas.nodes.length,
-    { x: story.x, y: story.y + story.height + 96 }, { power });
+    { x: story.x, y }, { power });
   node.nodeNo = nextCanvasNodeNo(input.canvas.nodes, input.canvas.nextNodeNo);
-  node.title = story.title + " · 设定";
+  node.title = title;
+  node.titleMode = "manual";
   node.composerDraft = {
-    prompt: "根据故事大纲的角色、场景和道具生成全片共用设定，保留原有实体名称与身份。",
+    prompt,
     promptContent: { version: 1, parts: [
-      { type: "text", text: "根据故事大纲的角色、场景和道具生成全片共用设定，保留原有实体名称与身份。" },
-      { type: "reference", ref_type: "asset", ref_id: Number(story.resultRef?.asset_id || story.asset?.id), ref_version_id: Number(story.resultRef?.version_id || story.asset?.version_id), label: story.title },
+      { type: "text", text: prompt },
+      { type: "reference", ref_type: "asset", ref_id: Number(story.resultRef?.asset_id || story.asset?.id), ref_version_id: Number(story.resultRef?.version_id || story.asset?.version_id || story.asset?.version?.id), label: story.title },
     ] },
   };
-  return { ...input.canvas, nextNodeNo: node.nodeNo + 1, nodes: [...input.canvas.nodes, node],
+  const canvas: SpaceCanvasState = { ...input.canvas, nextNodeNo: node.nodeNo + 1, nodes: [...input.canvas.nodes, node],
     edges: [...input.canvas.edges, { id: crypto.randomUUID(), from: story.id, to: node.id, purpose: "media" }] };
+  return { canvas, node };
 }
 
 // Reuse the storyboard material nodes and image powers for generated settings.

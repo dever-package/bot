@@ -716,29 +716,6 @@ func TestStoryboardContinuitySeamUsesOnlySafeCuts(t *testing.T) {
 	}
 }
 
-func TestStoryboardContinuitySavedSceneBoundary(t *testing.T) {
-	request := map[string]any{storyboardScreenplayInputKey: map[string]any{
-		"screenplay": map[string]any{"parts": []any{
-			map[string]any{"connection": "reset"},
-			map[string]any{"connection": "continue"},
-			map[string]any{"connection": "match"},
-			map[string]any{"connection": "reset"},
-		}},
-	}}
-	opening := map[string]any{"scene_index": 1, "continue_previous": true}
-	reverse := map[string]any{"scene_index": 2, "match_previous": true, "continue_previous": false}
-	carry := map[string]any{"scene_index": 3, "match_previous": false, "continue_previous": true}
-	reset := map[string]any{"scene_index": 4, "continue_previous": true}
-	if err := applyStoryboardSceneConnections(map[string]any{"shots": []any{opening, reverse, carry, reset}}, request); err != nil {
-		t.Fatal(err)
-	}
-	if opening["continue_previous"] != false || reset["continue_previous"] != false ||
-		reverse["match_previous"] != true || reverse["continue_previous"] != false ||
-		carry["match_previous"] != false || carry["continue_previous"] != true {
-		t.Fatalf("chapter scene metadata overrode the camera plan or lost a reset: %v %v %v %v", opening, reverse, carry, reset)
-	}
-}
-
 func TestStoryboardContinuityActionCutUsesSamePlannedInstant(t *testing.T) {
 	const plannedStart = "盒盖仍微开"
 	const newFraming = "右侧手部特写"

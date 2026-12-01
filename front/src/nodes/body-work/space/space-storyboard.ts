@@ -128,6 +128,7 @@ export type StoryboardSpeech = Record<string, unknown> & {
   start_time: number;
   character_id?: string;
   speaker_mode?: StoryboardSpeakerMode;
+  offscreen_speaker?: string;
   subtitle_enabled: boolean;
   subtitle_text: string;
 };
@@ -1373,6 +1374,7 @@ function decodeStoryboardSpeech(value: unknown): StoryboardSpeech | null {
     };
     delete narration.character_id;
     delete narration.speaker_mode;
+    delete narration.offscreen_speaker;
     return narration;
   }
   const speakerMode = stringValue(value.speaker_mode).toLowerCase();
@@ -1390,6 +1392,7 @@ function decodeStoryboardSpeech(value: unknown): StoryboardSpeech | null {
     start_time: startTime,
     character_id: value.character_id.trim(),
     speaker_mode: speakerMode,
+    offscreen_speaker: stringValue(value.offscreen_speaker),
     subtitle_enabled: value.subtitle_enabled,
     subtitle_text: value.subtitle_text,
   };

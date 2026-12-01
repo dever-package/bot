@@ -394,7 +394,7 @@ function storyboardSpeechTitle(
   const character = storyboard.materials.find(
     (item) => item.type === "character" && item.id === speech.character_id,
   );
-  return `镜头 ${shotOrder} ${character?.name || "角色"}配音`;
+  return `镜头 ${shotOrder} ${character?.name || speech.offscreen_speaker || "角色"}配音`;
 }
 
 function storyboardVisualContext(storyboard: StoryboardDocument, materials: StoryboardMaterial[]) {
@@ -536,7 +536,7 @@ function storyboardVideoPrompt(
           "声音方式：视频原声",
           ...shot.speech.filter((speech) => speech.text.trim()).map((speech) => {
             const actor = storyboard.materials.find((material) => material.id === speech.character_id);
-            const speaker = speech.kind === "narration" ? "旁白" : actor?.name || speech.character_id;
+            const speaker = speech.kind === "narration" ? "旁白" : actor?.name || speech.offscreen_speaker || speech.character_id;
             const voice = speech.kind === "narration" ? storyboard.narrator_voice : actor?.voice;
             return `${speech.start_time}秒，${speaker}（${speech.kind === "narration" || speech.speaker_mode === "offscreen" ? "画外" : "出镜"}）：${speech.text}${voice ? `；声线：${voice}` : ""}`;
           }),

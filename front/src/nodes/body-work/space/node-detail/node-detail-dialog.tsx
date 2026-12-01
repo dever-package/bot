@@ -99,6 +99,7 @@ const VideoComposeView = videoComposeView.Component;
 
 type NodeDetailDialogProps = Parameters<typeof StandardNodeDetailDialog>[0] & {
   readonly?: boolean;
+  onCreateStoryboards?: (unitIds: string[]) => Promise<void>;
 };
 
 export function NodeDetailDialog(props: NodeDetailDialogProps) {
@@ -125,6 +126,7 @@ export function NodeDetailDialog(props: NodeDetailDialogProps) {
           output={props.node.resultOutput}
           onAssetUpdated={props.onAssetUpdated}
           readonly={props.readonly}
+          onCreateStoryboards={props.onCreateStoryboards}
           onClose={props.onClose}
         />
       </Suspense>

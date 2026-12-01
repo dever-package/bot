@@ -10,9 +10,101 @@ import {
 } from "@dever/front-plugin";
 import { X } from "lucide-react";
 import { DETAIL_DIALOG_CHILD_LAYER_Z_INDEX } from "../shared/detail-dialog";
+import { settingNodeDocument } from "../space/space-setting-model";
+import type { StorySettingChoice } from "../space/space-story-generation";
+import type { SpaceCanvasNode } from "../space/types";
 import type { WritingInspirationEdit } from "./use-writing-preview";
-import type { WritingInspiration } from "./writing-document";
+import type { WritingDocument, WritingInspiration } from "./writing-document";
 import "./writing-editor.css";
+
+export type WritingProductionAction =
+  | { kind: "setting"; choice: StorySettingChoice }
+  | { kind: "storyboard"; settingId: string; unitIds: string[] };
+
+export function WritingProductionDialog({ kind, settings, units, chapterIds, onClose, onSubmit }: {
+  kind: WritingProductionAction["kind"];
+  settings: SpaceCanvasNode[];
+  units: WritingDocument["units"];
+  chapterIds?: string[];
+  onClose: () => void;
+  onSubmit: (action: WritingProductionAction) => Promise<void>;
+}) {
+  const [settingId, setSettingId] = useState("");
+  const [style, setStyle] = useState("");
+  const [selected, setSelected] = useState<string[]>(chapterIds || []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submitting = useRef(false);
+  const editingSetting = kind === "setting";
+  const newSetting = editingSetting && (!settings.length || settingId === "new");
+  const chosen = settings.find((node) => node.id === settingId);
+  const visibleUnits = chapterIds ? units.filter((unit) => chapterIds.includes(unit.id)) : units;
+  const ready = (unit: WritingDocument["units"][number]) => Boolean(unit.has_body && unit.asset_id && unit.version_id);
+  const unitIds = visibleUnits.filter((unit) => ready(unit) && selected.includes(unit.id)).map((unit) => unit.id);
+  const canSubmit = editingSetting ? (newSetting ? Boolean(style.trim()) : Boolean(chosen)) : Boolean(chosen && settingNodeDocument(chosen) && unitIds.length);
+  const submit = async () => {
+    if (!canSubmit || submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await onSubmit(editingSetting
+        ? { kind, choice: newSetting ? { style: style.trim() } : { settingId } }
+        : { kind, settingId, unitIds });
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <WritingDialog title={editingSetting ? "生成设定" : "生成分镜"} onClose={onClose} closeDisabled={busy} className="writing-production-dialog">
+      <div className="writing-dialog-scroll writing-production-fields">
+        {settings.length > 0 && (
+          <label>
+            视觉设定
+            <select value={settingId} disabled={busy} onChange={(event) => setSettingId(event.target.value)}>
+              <option value="" disabled>选择视觉设定</option>
+              {settings.map((node) => {
+                const ready = Boolean(settingNodeDocument(node));
+                return <option key={node.id} value={node.id} disabled={!editingSetting && !ready}>{node.title}{ready ? "" : "（未完成）"}</option>;
+              })}
+              {editingSetting && <option value="new">新建视觉设定</option>}
+            </select>
+          </label>
+        )}
+        {newSetting && (
+          <label>
+            视觉风格
+            <input value={style} disabled={busy} maxLength={80} onChange={(event) => setStyle(event.target.value)} placeholder="如二次元手绘、3D 动画、真人写实" />
+          </label>
+        )}
+        {!editingSetting && !settings.some(settingNodeDocument) && (
+          <p>请先从故事节点生成一套视觉设定，不必先出设定图。</p>
+        )}
+        {!editingSetting && chosen && settingNodeDocument(chosen) && (
+          <fieldset disabled={busy}>
+            <legend>{chapterIds ? "当前章节" : "选择章节"}</legend>
+            {visibleUnits.map((unit) => (
+              <label key={unit.id}>
+                {!chapterIds && <input type="checkbox" disabled={!ready(unit)} checked={selected.includes(unit.id)} onChange={(event) => setSelected((ids) => event.target.checked ? [...ids, unit.id] : ids.filter((id) => id !== unit.id))} />}
+                {unit.title}{!ready(unit) && "（请先生成正文）"}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {error && <p role="alert">{error}</p>}
+        {(editingSetting || settings.some(settingNodeDocument)) && (
+          <Button type="button" disabled={busy || !canSubmit} onClick={() => void submit()}>
+            {busy ? "处理中…" : !editingSetting ? "生成分镜" : newSetting ? "生成设定" : chosen && !settingNodeDocument(chosen) ? "继续生成" : "打开设定"}
+          </Button>
+        )}
+      </div>
+    </WritingDialog>
+  );
+}
 
 /** 只组合系统弹窗；焦点、遮罩、Escape 和嵌套层级交给宿主。 */
 export function WritingDialog({

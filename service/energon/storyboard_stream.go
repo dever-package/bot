@@ -48,7 +48,7 @@ func storyboardPartialPreview(arguments string) (map[string]any, int, int) {
 					return preview, observedCount, targetCount
 				}
 				if _, planned := shot["cut_at_second"]; planned {
-					if timeline.projectShot(shot) != nil {
+					if timeline.projectShot(shot, "") != nil {
 						return preview, observedCount, targetCount
 					}
 				} else if projectStoryboardFramePositions(shot) != nil {

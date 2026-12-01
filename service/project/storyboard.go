@@ -589,6 +589,8 @@ func validateStoryboardVoiceAssignments(document map[string]any, shots []any) er
 			}
 			if characterID := storyboardText(speech["character_id"]); characterID != "" {
 				speakingCharacterIDs[characterID] = struct{}{}
+			} else if speaker := storyboardText(speech["offscreen_speaker"]); speaker != "" {
+				return fmt.Errorf("画外角色 %s 后配音时须关联已配置音色的角色", speaker)
 			}
 		}
 	}
@@ -816,18 +818,21 @@ func validateStoryboardSpeech(
 			continue
 		}
 		characterID := storyboardText(item["character_id"])
-		if materialTypes[characterID] != "character" {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 未选择有效角色", shotIndex+1, speechIndex+1)
-		}
-		if _, exists := shotMaterialIDs[characterID]; !exists {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 角色未包含在镜头素材中", shotIndex+1, speechIndex+1)
-		}
 		speakerMode := strings.ToLower(storyboardText(item["speaker_mode"]))
 		if speakerMode != "visible" && speakerMode != "offscreen" {
 			return false, fmt.Errorf("镜头 %d 的语音 %d 说话方式无效", shotIndex+1, speechIndex+1)
 		}
+		if speakerMode == "offscreen" && characterID == "" && storyboardText(item["offscreen_speaker"]) != "" {
+			continue
+		}
+		if materialTypes[characterID] != "character" {
+			return false, fmt.Errorf("镜头 %d 的语音 %d 未选择有效角色", shotIndex+1, speechIndex+1)
+		}
 		if speakerMode != "visible" {
 			continue
+		}
+		if _, exists := shotMaterialIDs[characterID]; !exists {
+			return false, fmt.Errorf("镜头 %d 的语音 %d 角色未包含在镜头素材中", shotIndex+1, speechIndex+1)
 		}
 		if visibleCharacterID == "" {
 			visibleCharacterID = characterID

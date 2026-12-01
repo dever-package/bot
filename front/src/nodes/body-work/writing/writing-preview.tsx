@@ -1,10 +1,11 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import {
   FileText,
   Loader2,
   Maximize2,
   RefreshCw,
   Square,
+  Users,
 } from "lucide-react";
 import { submitWritingCommand } from "./writing-api";
 import { fetchSpaceAssetDetail } from "../space/space-api";
@@ -49,7 +50,8 @@ const WritingInspirationDialog = lazy(() =>
 );
 type WritingPreviewProps = WritingPreviewInput & {
   onOpenDetail?: (snapshot?: WritingSnapshot | null) => void;
-  onCreateStoryboards?: (unitIds: string[]) => void;
+  onCreateStorySetting?: () => Promise<void>;
+  onCreateStoryboards?: () => Promise<void>;
   canvasRun?: CanvasRunRef;
   runningNode?: RunningNodeState | null;
   canvasRunStopping?: boolean;
@@ -64,9 +66,10 @@ type WritingPreviewProps = WritingPreviewInput & {
 /** 卡面保持画布选择与拖动；只有实际操作按钮隔离事件。 */
 export function WritingPreview(props: WritingPreviewProps) {
   const [creating, setCreating] = useState(false);
-  const [selectingChapters, setSelectingChapters] = useState(false);
-  const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([]);
   const [createError, setCreateError] = useState("");
+  const [producing, setProducing] = useState(false);
+  const productionPending = useRef(false);
+  const [productionError, setProductionError] = useState("");
   const editor = useWritingPreview(props);
   const { snapshot, generationTiming, busy, error, stop } = editor;
   const [errorOpen, setErrorOpen] = useState(false);
@@ -162,6 +165,15 @@ export function WritingPreview(props: WritingPreviewProps) {
   const readyChapters = document?.units.filter(
     (unit) => unit.has_body && unit.asset_id && unit.version_id,
   ) || [];
+  const produce = async (action: () => Promise<void>) => {
+    if (productionPending.current || props.readonly || state.active) return;
+    productionPending.current = true;
+    setProducing(true);
+    setProductionError("");
+    try { await action(); }
+    catch (cause) { setProductionError(String((cause as Error)?.message || cause)); }
+    finally { productionPending.current = false; setProducing(false); }
+  };
   const errorButton = state.failure && (
     <button
       type="button"
@@ -274,26 +286,36 @@ export function WritingPreview(props: WritingPreviewProps) {
               编辑故事
             </button>
           )}
-          {!inspirationStage && readyChapters.length > 0 && props.onCreateStoryboards && (
+          {!inspirationStage && props.onCreateStorySetting && (
             <button
-              title="为选中的章节创建分镜节点，自动带上本章正文和设定"
+              title="打开已有设定或创建另一套视觉设定"
               type="button"
               className="nodrag nopan"
-              disabled={Boolean(props.readonly) || state.active}
+              disabled={Boolean(props.readonly) || state.active || producing}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => {
                 event.stopPropagation();
-                const ids = readyChapters.map((unit) => unit.id);
-                if (ids.length === 1) {
-                  props.onCreateStoryboards?.(ids);
-                } else {
-                  setSelectedChapterIds(ids);
-                  setSelectingChapters(true);
-                }
+                void produce(() => props.onCreateStorySetting!());
+              }}
+            >
+              <Users size={13} />
+              生成设定
+            </button>
+          )}
+          {!inspirationStage && props.onCreateStoryboards && (
+            <button
+              title={readyChapters.length ? "先选择视觉设定，再选章节" : "请先生成章节正文"}
+              type="button"
+              className="nodrag nopan"
+              disabled={Boolean(props.readonly) || state.active || producing || !readyChapters.length}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                void produce(() => props.onCreateStoryboards!());
               }}
             >
               <FileText size={13} />
-              制作分镜
+              生成分镜
             </button>
           )}
         </div>
@@ -334,7 +356,7 @@ export function WritingPreview(props: WritingPreviewProps) {
               {workExists
                 ? inspirationStage
                   ? "暂无灵感，可重试生成"
-                  : readyChapters.length ? `${readyChapters.length} 章正文已保存，可以继续编辑故事或制作分镜。` : "编辑故事，直接写作或粘贴已有小说"
+                  : readyChapters.length ? `${readyChapters.length} 章正文已保存，可以继续编辑故事或生成分镜。` : "编辑故事，直接写作或粘贴已有小说"
                 : "填写提示词，开始创作"}
             </p>
             {!workExists && !state.active && <button className="nodrag nopan" disabled={creating || props.readonly} onPointerDown={(event) => event.stopPropagation()} onClick={async (event) => {
@@ -349,6 +371,8 @@ export function WritingPreview(props: WritingPreviewProps) {
           </div>
         )}
       </div>
+      {productionError && <p className="writing-preview-production-error" role="alert">{productionError}</p>}
+      {producing && <span role="status">正在生成，请稍候…</span>}
       {!inspirationStage && (
         <footer className="writing-preview-footer">
           {status}
@@ -360,41 +384,6 @@ export function WritingPreview(props: WritingPreviewProps) {
   return (
     <>
       {props.renderFrame(content, clock, state.active)}
-      {selectingChapters && (
-        <Suspense fallback={null}>
-          <WritingDialog title="选择制作章节" onClose={() => setSelectingChapters(false)}>
-            <div className="writing-dialog-scroll writing-chapter-selection">
-              <p>选择要制作的章节，人物、场景和道具会自动共用。</p>
-              {readyChapters.map((unit) => (
-                <label key={unit.id}>
-                  <input
-                    type="checkbox"
-                    checked={selectedChapterIds.includes(unit.id)}
-                    onChange={(event) =>
-                      setSelectedChapterIds((ids) =>
-                        event.target.checked
-                          ? [...ids, unit.id]
-                          : ids.filter((id) => id !== unit.id),
-                      )
-                    }
-                  />
-                  {unit.title}
-                </label>
-              ))}
-              <button
-                type="button"
-                disabled={Boolean(props.readonly) || state.active || !selectedChapterIds.length}
-                onClick={() => {
-                  props.onCreateStoryboards?.(selectedChapterIds);
-                  setSelectingChapters(false);
-                }}
-              >
-                创建分镜
-              </button>
-            </div>
-          </WritingDialog>
-        </Suspense>
-      )}
       {errorOpen && (
         <Suspense fallback={null}>
           <WritingDialog title="生成错误" onClose={() => setErrorOpen(false)}>

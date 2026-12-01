@@ -557,7 +557,7 @@ func storyboardNativeAudioPrompt(context storyboardProductionContext, shot map[s
 		voice := context.narratorVoice
 		if requiredString(line, "kind") == "dialogue" {
 			id := requiredString(line, "character_id")
-			speaker = firstStoryboardText(requiredString(context.materials[id], "name"), id)
+			speaker = firstStoryboardText(storyboardOffscreenSpeaker(line), requiredString(context.materials[id], "name"), id)
 			voice = requiredString(context.materials[id], "voice")
 			mode = "出镜对白，此句由本人说；听者按节拍回应，不切机位"
 			if requiredString(line, "speaker_mode") == "offscreen" {

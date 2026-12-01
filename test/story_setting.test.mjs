@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import path from "node:path";
 import test from "node:test";
-import { loader } from "./writing_test_loader.mjs";
+import { loader, testReact } from "./writing_test_loader.mjs";
 import { completeOutline, emptyPreferences } from "./writing_fixture.mjs";
 
 const root = new URL("../front/src/nodes/body-work/space/", import.meta.url).pathname;
@@ -10,13 +10,14 @@ const load = loader({ "@dever/front-plugin": { getCompatModule() { return {}; } 
 const { normalizeCanvasState } = load(path.join(root, "space-model.ts"));
 const { canvasConnectionPurpose } = load(path.join(root, "space-canvas-edge.ts"));
 const { persistedCanvasState } = load(path.join(root, "space-canvas-state.ts"));
-const { syncStorySettingGroup, syncSettingDerivedGroups } = load(path.join(root, "space-story-setting.ts"));
-const { storyboardSettingNodes, storyboardSettingSource, storySettingUpdateReason } = load(path.join(root, "space-story-setting-reference.ts"));
+const { createStorySettingGroup, storySettings, syncSettingDerivedGroups } = load(path.join(root, "space-story-setting.ts"));
+const { storyChapterNode, storyboardSettingNodes, storyboardSettingSource, storySettingUpdateReason } = load(path.join(root, "space-story-setting-reference.ts"));
 const { createStoryboardShot } = load(path.join(root, "space-storyboard.ts"));
 const { materializeCanvasStoryboardDerivedGroups, refreshCanvasStoryboardDerivedGroups, canvasStoryboardSourceRequiresMaterialization, restoredStoryboardDerivedPrompt } = load(path.join(root, "space-storyboard-derived-groups.ts"));
 const { canvasReferenceTargetsFromContent } = load(path.join(root, "space-reference-content.ts"));
 const { pullStoryChapters, storyChapterUpdateReason } = load(path.join(root, "space-story-chapters.ts"));
 const { syncStoryComposition } = load(path.join(root, "space-story-composition.ts"));
+const { generateStorySetting, generateStoryboards } = load(path.join(root, "space-story-generation.ts"));
 const { storyboardFrameScopes, storyboardFrameRunSummary } = load(path.join(root, "space-storyboard-frame.ts"));
 const { parseStoryboardOutput } = load(path.join(root, "space-storyboard.ts"));
 const { invalidateStoryboardFrameResults } = load(path.join(root, "space-storyboard-result-invalidation.ts"));
@@ -138,7 +139,7 @@ test("独立分镜不连设定也能生成自己的素材，连线后共用不�
 test("未配置设定能力时明确报错，不能偷偷借用其他文本能力", () => {
   const { canvas } = fixture();
   const empty = { ...canvas, nodes: canvas.nodes.filter((node) => node.id === "story"), edges: [] };
-  assert.throws(() => syncStorySettingGroup({ canvas: empty, storyNodeId: "story", assetCate, powers: powers.filter((power) => power.outputType !== "setting") }), /配置设定能力/);
+  assert.throws(() => createStorySettingGroup({ canvas: empty, storyNodeId: "story", style: "真人写实", assetCate, powers: powers.filter((power) => power.outputType !== "setting") }), /配置设定能力/);
 });
 
 test("重新打开已有设定文档的画布会补建素材组，完成后不重复派生", () => {
@@ -165,7 +166,7 @@ test("全片合成按正文章序连接，重复同步保留设置，章节更�
   const story = canvas.nodes.find((node) => node.id === "story");
   story.resultOutput.units = [1, 2].map((n) => ({ unit_type: "chapter", id: `u${n}`, title: `第${n}章`, plan: "计划", children: [], asset_id: 100 + n, version_id: 200 + n, has_body: true }));
   const catalog = [...powers, { id: 3, kind: "text", outputType: "storyboard" }, { id: 4, kind: "video", outputType: "video_compose" }];
-  canvas = pullStoryChapters({ canvas, storyNodeId: "story", unitIds: ["u2", "u1"], assetCate, powers: catalog });
+  canvas = pullStoryChapters({ canvas, storyNodeId: "story", settingId: storySettings(canvas, "story")[0].id, unitIds: ["u2", "u1"], assetCate, powers: catalog });
   const boards = canvas.nodes.filter((node) => node.id.startsWith("chapter-"));
   boards[0].resultOutput = plain(canvas.nodes.find((node) => node.id === "one").resultOutput);
   canvas.nodes.push(...boards.map((board, index) => ({ id: `video${index}`, type: "power", storyboardItem: { sourceNodeId: board.id, itemType: "video_compose" }, resultRef: { asset_id: 301 + index, version_id: 401 + index } })));
@@ -203,13 +204,11 @@ test("全片合成按正文章序连接，重复同步保留设置，章节更�
   assert.equal(film.composerDraft.videoComposition.clips[1].visualVideo.versionId, 999);
   assert.equal(canvas.edges.filter((edge) => edge.to === film.id).length, 2);
   story.resultOutput.units.reverse();
-  canvas = pullStoryChapters({ canvas, storyNodeId: "story", unitIds: ["u1", "u2"], assetCate, powers: catalog });
+  canvas = pullStoryChapters({ canvas, storyNodeId: "story", settingId: storySettings(canvas, "story")[0].id, unitIds: ["u1", "u2"], assetCate, powers: catalog });
   film = canvas.nodes.find((node) => node.id.startsWith("story-compose-"));
   assert.deepEqual(plain(film.composerDraft.videoComposition.clips.map((clip) => clip.id)), ["u2", "u1"]);
   const chapterEdges = canvas.edges.filter((edge) => edge.id.startsWith("chapter-next-"));
-  assert.equal(chapterEdges.length, 1);
-  assert.equal(chapterEdges[0].from, boards[1].id);
-  assert.equal(chapterEdges[0].to, boards[0].id);
+  assert.equal(chapterEdges.length, 0);
   film.resultRef = { asset_id: 501, version_id: 601 };
   canvas.nodes = canvas.nodes.filter((node) => node.id !== boards[1].id);
   canvas = syncStoryComposition({ canvas, assetCate, powers: catalog });
@@ -238,7 +237,7 @@ function fixture() {
     { id: "story", type: "power", output_type: "story", power: { id: 1, kind: "text", output_type: "story" }, asset: { id: 11, version_id: 21 }, result_output: document },
     ...["one", "two"].map((id) => ({ id, type: "power", output_type: "storyboard", power: { id: 3, kind: "text", output_type: "storyboard" }, result_output: plain(board) })),
   ], edges: [] });
-  canvas = syncStorySettingGroup({ canvas, storyNodeId: "story", assetCate, powers });
+  canvas = createStorySettingGroup({ canvas, storyNodeId: "story", style: "真人写实", assetCate, powers }).canvas;
   const group = canvas.nodes.find((node) => node.outputType === "setting");
   group.resultOutput = { type: "setting", version: 1, title: "共用设定", visual_mode: "photoreal", style_prompt: "写实影像", aspect_ratio: "16:9",
     materials: [
@@ -369,25 +368,25 @@ test("手动连线和伪装成员不会变成可共用素材", () => {
   assert.equal(storyboardSettingNodes(canvas.nodes, canvas.edges, "two").size, 0);
 });
 
-test("拉出两章绑定各自正文、共用设定并自动接续，重复操作不覆盖已编辑节点", () => {
+test("拉出两章绑定各自正文并共用设定，空章节不互相阻塞且不覆盖已编辑节点", () => {
   let { canvas } = fixture();
   const story = canvas.nodes.find((node) => node.id === "story");
   story.resultOutput.units = [1, 2].map((n) => ({ unit_type: "chapter", id: `u${n}`, title: `第${n}章`, plan: "计划", children: [], asset_id: 100 + n, version_id: 200 + n, has_body: true }));
   const catalog = [...powers, { id: 3, name: "分镜", kind: "text", outputType: "storyboard" }];
-  canvas = pullStoryChapters({ canvas, storyNodeId: "story", unitIds: ["u2", "u1"], assetCate, powers: catalog });
+  canvas = pullStoryChapters({ canvas, storyNodeId: "story", settingId: storySettings(canvas, "story")[0].id, unitIds: ["u2", "u1"], assetCate, powers: catalog });
   const boards = canvas.nodes.filter((node) => node.id.startsWith("chapter-"));
   assert.equal(boards.length, 2);
-  assert.deepEqual(plain(boards.map((node) => node.title)), ["第1章", "第2章"]);
+  assert.deepEqual(plain(boards.map((node) => node.title)), ["第1章 · 真人写实", "第2章 · 真人写实"]);
   for (const [index, board] of boards.entries()) {
     const selection = board.composerDraft.promptContent.parts.find((part) => part.type === "reference");
     assert.equal(selection.ref_version_id, 21);
     assert.deepEqual(plain(selection.ref_content_selection), { kind: "unit", ids: [`u${index + 1}`] });
     assert.ok(storyboardSettingNodes(canvas.nodes, canvas.edges, board.id).size);
   }
-  assert.ok(canvas.edges.some((edge) => edge.from === boards[0].id && edge.to === boards[1].id));
+  assert.equal(canvas.edges.some((edge) => edge.from === boards[0].id && edge.to === boards[1].id), false);
   assert.ok(canvas.edges.filter((edge) => boards.some((board) => board.id === edge.to)).every((edge) => edge.purpose === "structure"));
   boards[0].title = "我编辑过的剧本";
-  canvas = pullStoryChapters({ canvas, storyNodeId: "story", unitIds: ["u1", "u2"], assetCate, powers: catalog });
+  canvas = pullStoryChapters({ canvas, storyNodeId: "story", settingId: storySettings(canvas, "story")[0].id, unitIds: ["u1", "u2"], assetCate, powers: catalog });
   assert.equal(canvas.nodes.filter((node) => node.id.startsWith("chapter-")).length, 2);
   assert.equal(canvas.nodes.find((node) => node.id === boards[0].id).title, "我编辑过的剧本");
   const restored = normalizeCanvasState(persistedCanvasState(canvas));
@@ -406,12 +405,12 @@ test("剧本草稿零镜头也能保存重开，建议时长与原文追溯不�
   assert.deepEqual(plain(parseStoryboardOutput(JSON.stringify(parsed)).screenplay), doc.screenplay);
 });
 
-test("跨章换机位和续拍引用前章尾图，保存重开不丢边界", () => {
+test("跨章换机位引用尾图，续拍依赖前章实际视频，保存重开不丢边界", () => {
   for (const connection of ["match", "continue"]) {
     let { canvas } = fixture();
     const one = canvas.nodes.find((node) => node.id === "one");
     const two = canvas.nodes.find((node) => node.id === "two");
-    one.resultOutput.production_plan.output_target = "shot_images";
+    one.resultOutput.production_plan.output_target = "shot_videos";
     two.resultOutput.production_plan.output_target = "shot_videos";
     two.resultOutput.shots[0].shot_image_mode = "first_last";
     two.resultOutput.chapter_boundary = { connection, node_id: "one", asset_id: 1, version_id: 2, shot_id: one.resultOutput.shots[0].id };
@@ -427,7 +426,9 @@ test("跨章换机位和续拍引用前章尾图，保存重开不丢边界", ()
     const anchor = connection === "continue" ? end : start;
     assert.ok(anchor.storyboardItem.dependencyNodeIds.includes(tail.id));
     assert.equal(anchor.storyboardItem.referenceNodeIds[0], tail.id);
-    assert.deepEqual(plain(video.storyboardItem.referenceNodeIds), [connection === "continue" ? tail.id : start.id, end.id]);
+    assert.deepEqual(plain(video.storyboardItem.referenceNodeIds), connection === "continue" ? [end.id] : [start.id, end.id]);
+    if (connection === "continue")
+      assert.ok(video.storyboardItem.dependencyNodeIds.includes(of("one", "shot").id));
     assert.equal(video.storyboardItem.sharedStartShotId, connection === "continue" ? tail.storyboardItem.shotId : undefined);
     assert.equal(video.storyboardItem.shotImageMode, "first_last");
     assert.equal(canvas.nodes.filter((node) => node.storyboardItem?.sourceNodeId === "two" && node.storyboardItem.itemType === "shot_image").length, connection === "continue" ? 1 : 2);
@@ -486,7 +487,7 @@ test("恢复镜头提示词保留首尾图角色，连续性文字不丢首帧�
   assert.deepEqual(plain(pair[0].mediaItems), [{ url: "", index: 1, usage: "firstFrame" }, { url: "", index: 2, usage: "lastFrame" }]);
 });
 
-test("三镜制作区只有四张图，两处共享图各自使用同一版本", () => {
+test("三镜制作区保留四张规划图，续拍等待前镜视频而不冒用规划尾图", () => {
   let { canvas } = fixture();
   const board = canvas.nodes.find((node) => node.id === "one");
   const doc = board.resultOutput;
@@ -510,12 +511,12 @@ test("三镜制作区只有四张图，两处共享图各自使用同一版本",
   const shots = of("shot");
   assert.equal(shots.length, 3);
   for (const [index, shot] of shots.entries()) {
-    assert.equal(shot.storyboardItem.dependencyNodeIds.length, 0);
-    assert.deepEqual(plain(shot.storyboardItem.referenceNodeIds), ids.slice(index, index + 2));
+    assert.deepEqual(plain(shot.storyboardItem.dependencyNodeIds), index === 0 ? [] : [shots[index - 1].id]);
+    assert.deepEqual(plain(shot.storyboardItem.referenceNodeIds), index === 0 ? ids.slice(0, 2) : [ids[index + 1]]);
     const refs = canvasReferenceTargetsFromContent(shot.composerDraft.promptContent);
-    assert.deepEqual(plain(refs.map((ref) => [ref.refId, ref.versionId, ref.mediaItems[0].index, ref.mediaItems[0].usage])), [
-      [index + 10, index + 20, 1, "firstFrame"], [index + 11, index + 21, 1, "lastFrame"],
-    ]);
+    assert.deepEqual(plain(refs.map((ref) => [ref.refId, ref.versionId, ref.mediaItems[0].index, ref.mediaItems[0].usage])),
+      index === 0 ? [[10, 20, 1, "firstFrame"], [11, 21, 1, "lastFrame"]] :
+        [[index + 11, index + 21, 1, "lastFrame"]]);
   }
 });
 
@@ -581,15 +582,15 @@ test("单帧结果保存重开后刷新保留，分镜状态改变才失效", ()
   assertInvalidated(canvas.nodes.find((node) => node.id === image.id));
 });
 
-test("先创建后章再补前章仍会接续，重新拉出只更新正文版本", () => {
+test("先单独生成后章不依赖未完成前章，重新拉出只更新正文版本", () => {
   let { canvas } = fixture();
   const story = canvas.nodes.find((node) => node.id === "story");
   story.resultOutput.units = [1, 2].map((n) => ({ unit_type: "chapter", id: 'u' + n, title: '章节' + n, plan: "计划", children: [], asset_id: 100 + n, version_id: 200 + n, has_body: true }));
   const catalog = [...powers, { id: 3, kind: "text", outputType: "storyboard" }];
-  canvas = pullStoryChapters({ canvas, storyNodeId: "story", unitIds: ["u2"], assetCate, powers: catalog });
-  canvas = pullStoryChapters({ canvas, storyNodeId: "story", unitIds: ["u1"], assetCate, powers: catalog });
+  canvas = pullStoryChapters({ canvas, storyNodeId: "story", settingId: storySettings(canvas, "story")[0].id, unitIds: ["u2"], assetCate, powers: catalog });
+  canvas = pullStoryChapters({ canvas, storyNodeId: "story", settingId: storySettings(canvas, "story")[0].id, unitIds: ["u1"], assetCate, powers: catalog });
   const boards = canvas.nodes.filter((node) => node.id.startsWith("chapter-"));
-  assert.ok(canvas.edges.some((edge) => edge.from === boards[1].id && edge.to === boards[0].id));
+  assert.equal(canvas.edges.some((edge) => edge.from === boards[1].id && edge.to === boards[0].id), false);
   const document = plain(canvas.nodes.find((node) => node.id === "one").resultOutput);
   document.visual_mode = "photoreal"; document.aspect_ratio = "16:9"; document.style_prompt = "写实影像";
   document.screenplay = { source: { work_asset_id: 11, work_version_id: 21, unit_id: "u2", asset_id: 102, version_id: 202 }, source_passages: [{ id: "1", text: "正文。" }], parts: [{ title: "场景", description: "剧情", source_start: 1, source_end: 1, target_duration: 4, connection: "reset" }] };
@@ -607,8 +608,195 @@ test("先创建后章再补前章仍会接续，重新拉出只更新正文版�
   assert.equal(storyChapterUpdateReason(boards[0], canvas.nodes, canvas.edges), "");
   story.resultOutput.units[1].version_id = 999;
   assert.match(storyChapterUpdateReason(boards[0], canvas.nodes, canvas.edges), /正文已更新/);
-  canvas = pullStoryChapters({ canvas, storyNodeId: "story", unitIds: ["u2"], assetCate, powers: catalog });
+  canvas = pullStoryChapters({ canvas, storyNodeId: "story", settingId: storySettings(canvas, "story")[0].id, unitIds: ["u2"], assetCate, powers: catalog });
   const updated = canvas.nodes.find((node) => node.id === boards[0].id);
   assert.equal(updated.composerDraft.promptContent.parts.find((part) => part.type === "reference").ref_version_id, 22);
   assert.equal(updated.resultRef.version_id, 800);
+});
+
+function generationFixture() {
+  let { canvas } = fixture();
+  const story = canvas.nodes.find((node) => node.id === "story");
+  story.resultOutput.units = [1, 2, 3].map((n) => ({ unit_type: "chapter", id: `u${n}`, title: `章节${n}`, plan: "计划", children: [], asset_id: 100 + n, version_id: 200 + n, has_body: true }));
+  const input = {
+    get canvas() { return canvas; }, storyNodeId: story.id, assetCate,
+    powers: [...powers, { id: 3, kind: "text", outputType: "storyboard" }],
+    updateCanvas(next) { canvas = next; },
+    isRunning() { return false; },
+    openNode() {},
+    async runNode() {},
+  };
+  return { input, story, settingId: storySettings(canvas, story.id)[0].id, get canvas() { return canvas; } };
+}
+
+test("没有章节正文也可单独生成设定，已有设定只打开且不调用图片能力", async () => {
+  const f = generationFixture();
+  f.story.resultOutput.units = [];
+  f.input.updateCanvas({ ...f.canvas, nodes: [f.story], edges: [] });
+  const calls = [], opened = [];
+  f.input.runNode = async (node) => { calls.push(node); };
+  f.input.openNode = (node) => opened.push(node.id);
+  await generateStorySetting({ ...f.input, style: "真人写实" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].outputType, "setting");
+  assert.equal(f.canvas.nodes.length, 2);
+  calls[0].resultOutput = plain(fixture().group.resultOutput);
+  await generateStorySetting({ ...f.input, settingId: calls[0].id });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(opened, [calls[0].id]);
+  assert.equal(f.canvas.nodes.length, 2);
+});
+
+test("缺少共用设定时不创建分镜；文字设定已就绪而图片未生成时允许单章生成", async () => {
+  const f = generationFixture();
+  const original = f.canvas;
+  f.input.updateCanvas({ ...original, nodes: [f.story], edges: [] });
+  const calls = [];
+  f.input.runNode = async (node) => calls.push(node.id);
+  await assert.rejects(generateStoryboards({ ...f.input, settingId: f.settingId, unitIds: ["u2"] }), /请选择已生成的视觉设定/);
+  assert.equal(f.canvas.nodes.length, 1);
+  assert.equal(calls.length, 0);
+  f.input.updateCanvas(original);
+  delete f.canvas.nodes.find((node) => node.outputType === "setting").storyboardMaterializedSignature;
+  f.input.updateCanvas({ ...f.canvas, nodes: f.canvas.nodes.filter((node) => !node.storyboardItem && node.type !== "group") });
+  await generateStoryboards({ ...f.input, settingId: f.settingId, unitIds: ["u2"] });
+  assert.equal(calls.length, 1);
+  assert.equal(f.canvas.nodes.filter((node) => node.id.startsWith("chapter-")).length, 1);
+  assert.equal(f.canvas.nodes.find((node) => node.id === calls[0]).title, "章节2 · 真人写实");
+  assert.equal(f.canvas.edges.some((edge) => edge.id.startsWith("chapter-next-")), false);
+  assert.ok(f.canvas.nodes.some((node) => node.storyboardItem?.itemType === "character" && !node.resultRef));
+});
+
+test("分镜按正文章序启动，失败保留此前结果，已有章节直接打开", async () => {
+  const f = generationFixture();
+  const calls = [], opened = [];
+  const completed = plain(f.canvas.nodes.find((node) => node.id === "one").resultOutput);
+  f.input.runNode = async (node) => {
+    calls.push(node.title);
+    if (calls.length === 2) throw new Error("真实上游错误");
+    node.resultOutput = completed;
+    node.resultRef = { asset_id: 901, version_id: 902 };
+  };
+  await assert.rejects(generateStoryboards({ ...f.input, settingId: f.settingId, unitIds: ["u3", "u2", "u1"] }), /真实上游错误/);
+  assert.deepEqual(calls, ["章节1 · 真人写实", "章节2 · 真人写实"]);
+  const first = f.canvas.nodes.find((node) => node.title === "章节1 · 真人写实");
+  assert.equal(first.resultRef.version_id, 902);
+  f.input.openNode = (node) => opened.push(node.id);
+  await generateStoryboards({ ...f.input, settingId: f.settingId, unitIds: ["u1"] });
+  assert.deepEqual(opened, [first.id]);
+  assert.equal(calls.length, 2);
+  assert.equal(first.resultRef.version_id, 902);
+  // A finished predecessor is available for continuation without blocking on empty chapters.
+  await generateStoryboards({ ...f.input, settingId: f.settingId, unitIds: ["u2"] });
+  const next = f.canvas.nodes.find((node) => node.title === "章节2 · 真人写实");
+  assert.ok(f.canvas.edges.some((edge) => edge.from === first.id && edge.to === next.id && edge.purpose === "structure"));
+});
+
+test("同一故事的两种视觉版本分别复用设定、章节接续和成片", async () => {
+  const f = generationFixture();
+  const completed = plain(f.canvas.nodes.find((node) => node.id === "one").resultOutput);
+  const firstSetting = f.canvas.nodes.find((node) => node.id === f.settingId);
+  await generateStorySetting({ ...f.input, style: "二次元水彩", async runNode(node) {
+    assert.match(node.composerDraft.prompt, /二次元水彩/);
+    node.resultOutput = { ...plain(firstSetting.resultOutput), visual_mode: "stylized", style_prompt: "二次元水彩" };
+  } });
+  const versions = storySettings(f.canvas, f.story.id);
+  assert.equal(versions.length, 2);
+  for (const setting of versions) {
+    await generateStoryboards({ ...f.input, settingId: setting.id, unitIds: ["u1"], async runNode(node) {
+      node.resultOutput = plain(completed);
+    } });
+    await generateStoryboards({ ...f.input, settingId: setting.id, unitIds: ["u2"], async runNode(node) {
+      node.resultOutput = plain(completed);
+    } });
+  }
+  const inputs = versions.map((setting) => ["u1", "u2"].map((unitId) =>
+    storyChapterNode(f.canvas.nodes, f.canvas.edges, setting.id, 11, unitId)));
+  assert.equal(new Set(inputs.flat().map((node) => node.id)).size, 4);
+  for (const [index, [first, next]] of inputs.entries()) {
+    const predecessors = f.canvas.edges.filter((edge) => edge.to === next.id && edge.id.startsWith("chapter-next-"));
+    assert.deepEqual(plain(predecessors.map((edge) => edge.from)), [first.id]);
+    const references = storyboardSettingNodes(f.canvas.nodes, f.canvas.edges, next.id);
+    assert.ok(references.size);
+    assert.ok([...references.values()].every((node) => node.storyboardItem.sourceNodeId === versions[index].id));
+  }
+  f.canvas.nodes.push(...inputs.flat().map((node, index) => ({ id: `chapter-video-${index}`, type: "power", storyboardItem: { sourceNodeId: node.id, itemType: "video_compose" }, resultRef: { asset_id: 300 + index, version_id: 400 + index } })));
+  const canvas = syncStoryComposition({ canvas: f.canvas, assetCate, powers: f.input.powers });
+  const restored = normalizeCanvasState(persistedCanvasState(canvas));
+  const films = restored.nodes.filter((node) => node.id.startsWith("story-compose-"));
+  assert.deepEqual(plain(films.map((node) => node.composerDraft.videoComposition.clips.map((clip) => clip.visualVideo.assetId))), [[300, 301], [302, 303]]);
+  const opened = [];
+  await generateStoryboards({ ...f.input, settingId: versions[1].id, unitIds: ["u1"], openNode: (node) => opened.push(node.id), async runNode() { assert.fail("不应重复生成"); } });
+  assert.deepEqual(opened, [inputs[1][0].id]);
+});
+
+test("故事节点显示生成设定和生成分镜，选章默认空选且未完成正文不可选", async () => {
+  const f = generationFixture();
+  f.story.resultOutput.units[2].has_body = false;
+  const hooks = [];
+  let cursor = 0;
+  const react = { ...testReact, lazy: () => "LazyDialog", Suspense: "Suspense",
+    useState(initial) {
+      const id = cursor++;
+      if (!(id in hooks)) hooks[id] = typeof initial === "function" ? initial() : initial;
+      return [hooks[id], (next) => { hooks[id] = typeof next === "function" ? next(hooks[id]) : next; }];
+    },
+    useRef(initial) { const id = cursor++; return hooks[id] ||= { current: initial }; },
+  };
+  const snapshot = { document: f.story.resultOutput, work_asset_id: 11, work_version_id: 21, work_revision: 1 };
+  const local = loader({
+    react,
+    "@dever/front-plugin": { Button: "Action", getCompatModule: () => ({}) },
+    "../space/space-node-run-timing": { CanvasNodeRunTimingView: "Timing" },
+    "./writing-dialog": { WritingDialog: "Dialog" },
+    "./use-writing-preview": { useWritingPreview: () => ({ snapshot, busy: false, error: "", snapshotRef: { current: snapshot } }) },
+  });
+  const { WritingPreview } = local(path.resolve(root, "../writing/writing-preview.tsx"));
+  const { WritingProductionDialog } = local(path.resolve(root, "../writing/writing-dialog.tsx"));
+  const submitted = [];
+  let settings = 0, chapterPicker = 0;
+  const props = { node: f.story, projectId: 1, canvasId: 1, renderFrame: (content) => content,
+    onCreateStorySetting: async () => { settings++; }, onCreateStoryboards: async () => { chapterPicker++; } };
+  const render = () => { cursor = 0; return WritingPreview(props); };
+  const elements = (tree, type) => {
+    if (!tree) return [];
+    if (Array.isArray(tree)) return tree.flatMap((child) => elements(child, type));
+    if (typeof tree !== "object") return [];
+    return [...(tree.type === type ? [tree] : []), ...elements(tree.props?.children, type)];
+  };
+  const text = (tree) => Array.isArray(tree) ? tree.map(text).join("") : typeof tree === "object" ? text(tree?.props?.children) : String(tree || "");
+  const buttons = () => elements(render(), "button");
+  const event = { stopPropagation() {} };
+  assert.ok(buttons().some((button) => text(button) === "生成设定"));
+  assert.ok(buttons().some((button) => text(button) === "生成分镜"));
+  buttons().find((button) => text(button) === "生成设定").props.onClick(event);
+  await new Promise(setImmediate);
+  assert.equal(settings, 1);
+  buttons().find((button) => text(button) === "生成分镜").props.onClick(event);
+  await new Promise(setImmediate);
+  assert.equal(chapterPicker, 1);
+  hooks.length = 0;
+  const dialog = (chapterIds) => {
+    cursor = 0;
+    return WritingProductionDialog({ kind: "storyboard", settings: storySettings(f.canvas, f.story.id), units: snapshot.document.units, chapterIds,
+      onClose() {}, onSubmit: async (action) => submitted.push(plain(action)) });
+  };
+  assert.equal(elements(dialog(), "input").length, 0);
+  elements(dialog(), "select")[0].props.onChange({ target: { value: f.settingId } });
+  const checkboxes = elements(dialog(), "input");
+  assert.equal(checkboxes.length, 3);
+  assert.ok(checkboxes.every((box) => box.props.checked === false));
+  assert.equal(checkboxes[2].props.disabled, true);
+  assert.equal(elements(dialog(), "Action")[0].props.disabled, true);
+  checkboxes[1].props.onChange({ target: { checked: true } });
+  elements(dialog(), "Action")[0].props.onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(submitted, [{ kind: "storyboard", settingId: f.settingId, unitIds: ["u2"] }]);
+  hooks.length = 0;
+  assert.equal(elements(dialog(["u1"]), "Action")[0].props.disabled, true);
+  elements(dialog(["u1"]), "select")[0].props.onChange({ target: { value: f.settingId } });
+  assert.equal(elements(dialog(["u1"]), "input").length, 0);
+  elements(dialog(["u1"]), "Action")[0].props.onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(submitted[1], { kind: "storyboard", settingId: f.settingId, unitIds: ["u1"] });
 });
