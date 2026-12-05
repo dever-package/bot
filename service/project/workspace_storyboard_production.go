@@ -33,6 +33,7 @@ func prepareCanvasStoryboardProductionNode(
 		if len(node.StoryboardVideoPlan.targets) == 0 {
 			node.StoryboardVideoPlan.openingUsage = textValue(prepared["video_opening_usage"])
 			node.StoryboardVideoPlan.referenceMode = textValue(node.ParamValues["referenceMode"])
+			node.StoryboardVideoPlan.imageLimit = int(uint64Value(prepared["video_image_limit"]))
 			for _, target := range sliceValue(prepared["video_source_target_ids"]) {
 				node.StoryboardVideoPlan.targets = append(node.StoryboardVideoPlan.targets, uint64Value(target))
 			}
@@ -87,16 +88,33 @@ func prepareCanvasStoryboardSourceParams(ctx context.Context, node canvasRunNode
 	snapshot := mapValue(prepared.StoryboardItem[canvasStoryboardProductionPreparedKey])
 	snapshot["video_source_target_ids"] = targets
 	snapshot["video_opening_usage"] = plan.openingUsage
+	if plan.imageLimit > 0 {
+		snapshot["video_image_limit"] = plan.imageLimit
+	}
 	return prepared, nil
 }
 
 // Source failover can use the same frame inputs, not a different dependency graph.
 type canvasStoryboardVideoPlan struct {
-	requestedMode  string
-	selectedSource bool
-	openingUsage   string
-	referenceMode  string
-	targets        []uint64
+	requestedMode     string
+	selectedSource    bool
+	hasExtraImageRefs bool
+	openingUsage      string
+	referenceMode     string
+	imageLimit        int
+	targets           []uint64
+}
+
+func canvasStoryboardNodeHasExtraImageRefs(node canvasRunNode) bool {
+	for _, value := range sliceValue(firstPresent(
+		node.StoryboardItem["external_reference_asset_ids"],
+		node.StoryboardItem["externalReferenceAssetIds"],
+	)) {
+		if uint64Value(value) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func canvasStoryboardVideoFrameMode(node canvasRunNode) string {
@@ -130,9 +148,14 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 	openingUsage := canvasMediaUsageFirstFrame
 	referenceMode := botmodel.ReferenceModeFrames
 	pair := mode == botmodel.StoryboardShotImageFirstLast
+	minRequiredImages := 1
+	if pair {
+		minRequiredImages = 2
+	}
 	guidedTransition := hasSelector && transitionFirst && transitionLast
 	useTransition := plan.requestedMode == botmodel.ReferenceModeTransition || plan.selectedSource && plan.requestedMode == "" && guidedTransition && !images && (!first || pair && !last)
-	selectedImagesOnly := plan.selectedSource && images && !first && !last && (!hasSelector || plan.requestedMode != botmodel.ReferenceModeFrames)
+	preferMultiImageRefs := plan.requestedMode == "" && plan.hasExtraImageRefs && images && (imageLimit == 0 || imageLimit > minRequiredImages)
+	selectedImagesOnly := plan.selectedSource && images && !first && !last && plan.requestedMode != botmodel.ReferenceModeFrames
 	switch {
 	case useTransition && !pair:
 		return fmt.Errorf("自然过渡需要首尾两张图；单图续拍请选择首帧模式，或明确选择参考素材引导")
@@ -140,17 +163,14 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 		return fmt.Errorf("自然过渡需要支持该模式的独立首尾图输入")
 	case useTransition && pair:
 		referenceMode = botmodel.ReferenceModeTransition
-	case plan.requestedMode == botmodel.ReferenceModeReferences || selectedImagesOnly && !continuous:
+	case plan.requestedMode == botmodel.ReferenceModeReferences || selectedImagesOnly || preferMultiImageRefs:
 		if !images || pair && imageLimit == 1 {
 			return fmt.Errorf("所选来源不能按参考图模式接收本镜规划图片")
 		}
 		openingUsage = canvasMediaUsageReference
 		referenceMode = botmodel.ReferenceModeReferences
 	case pair && (!first || !last):
-		if continuous {
-			return fmt.Errorf("所选来源不支持连续拍摄所需的首尾帧输入；参考图引导须明确选择，不能作为端点锁定")
-		}
-		if hasSelector && plan.requestedMode == botmodel.ReferenceModeFrames {
+		if plan.requestedMode == botmodel.ReferenceModeFrames {
 			return fmt.Errorf("所选来源不能按首尾帧模式接收两张规划图片")
 		}
 		if !images || imageLimit == 1 {
@@ -159,10 +179,7 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 		openingUsage = canvasMediaUsageReference
 		referenceMode = botmodel.ReferenceModeReferences
 	case !first:
-		if continuous {
-			return fmt.Errorf("所选来源不支持连续拍摄的首帧输入；可明确选择参考素材进行引导测试，但不能保证首帧锁定")
-		}
-		if hasSelector && plan.requestedMode == botmodel.ReferenceModeFrames {
+		if plan.requestedMode == botmodel.ReferenceModeFrames {
 			return fmt.Errorf("所选来源不能按首帧模式接收开场图片")
 		}
 		if !images {
@@ -177,9 +194,15 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 	if len(plan.targets) == 0 {
 		plan.openingUsage = openingUsage
 		plan.referenceMode = referenceMode
+		if openingUsage == canvasMediaUsageReference {
+			plan.imageLimit = imageLimit
+		}
 	}
 	if plan.openingUsage == openingUsage && plan.referenceMode == referenceMode {
 		plan.targets = append(plan.targets, targetID)
+		if openingUsage == canvasMediaUsageReference && imageLimit > 0 && (plan.imageLimit == 0 || imageLimit < plan.imageLimit) {
+			plan.imageLimit = imageLimit
+		}
 	}
 	return nil
 }
@@ -254,8 +277,9 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 		return canvasStoryboardVideoPlan{}, err
 	}
 	plan := canvasStoryboardVideoPlan{
-		requestedMode:  textValue(node.ParamValues["referenceMode"]),
-		selectedSource: node.SelectedTarget != 0,
+		requestedMode:     textValue(node.ParamValues["referenceMode"]),
+		selectedSource:    node.SelectedTarget != 0,
+		hasExtraImageRefs: canvasStoryboardNodeHasExtraImageRefs(node),
 	}
 	var sourceErr error
 	for _, source := range sources {
@@ -387,21 +411,56 @@ func prepareCanvasStoryboardVideoReferences(node canvasRunNode, references []ene
 		return nil, fmt.Errorf("此镜头只需要一张开场图，不使用尾图")
 	}
 	if node.StoryboardVideoPlan.openingUsage != canvasMediaUsageReference {
-		return references, nil
+		filtered := make([]energoninput.MediaReference, 0, len(references))
+		for _, reference := range references {
+			if reference.Kind == "image" &&
+				reference.Usage != canvasMediaUsageFirstFrame &&
+				reference.Usage != canvasMediaUsageLastFrame {
+				continue
+			}
+			filtered = append(filtered, reference)
+		}
+		return filtered, nil
 	}
 	opening := references[openingIndex]
 	opening.Usage = canvasMediaUsageReference
 	ordered := make([]energoninput.MediaReference, 0, len(references))
+	seenImageURLs := map[string]bool{}
 	ordered = append(ordered, opening)
+	if url := strings.TrimSpace(opening.URL); url != "" {
+		seenImageURLs[url] = true
+	}
+	imageCount := 1
 	if last == 1 {
 		closing := references[closingIndex]
 		closing.Usage = canvasMediaUsageReference
 		ordered = append(ordered, closing)
-	}
-	for index, reference := range references {
-		if index != openingIndex && (last == 0 || index != closingIndex) {
-			ordered = append(ordered, reference)
+		if url := strings.TrimSpace(closing.URL); url != "" {
+			seenImageURLs[url] = true
 		}
+		imageCount++
+	}
+	imageLimit := node.StoryboardVideoPlan.imageLimit
+	for index, reference := range references {
+		if index == openingIndex || (last == 1 && index == closingIndex) {
+			continue
+		}
+		if reference.Kind != "image" {
+			ordered = append(ordered, reference)
+			continue
+		}
+		if imageLimit > 0 && imageCount >= imageLimit {
+			continue
+		}
+		if url := strings.TrimSpace(reference.URL); url != "" {
+			if seenImageURLs[url] {
+				continue
+			}
+			seenImageURLs[url] = true
+		}
+		reference.Usage = canvasMediaUsageReference
+		ordered = append(ordered, reference)
+		imageCount++
 	}
 	return ordered, nil
 }

@@ -23,6 +23,16 @@ type VideoReviewSheet struct {
 	SampleTimes []float64
 }
 
+type VideoContinuityMetrics struct {
+	FirstFrameSSIM float64
+	HardCutTimes   []float64
+}
+
+type VideoReviewInspection struct {
+	Sheets     []VideoReviewSheet
+	Continuity VideoContinuityMetrics
+}
+
 type VideoReviewEdge struct {
 	Sheet    VideoReviewSheet
 	SafeCuts []int
@@ -79,15 +89,34 @@ func openFFmpegVideoReviewMedia(ctx context.Context, videoURL string) (media ffm
 }
 
 func ExtractVideoReviewSheets(ctx context.Context, videoURL, requestID string, requireSpeech bool) ([]VideoReviewSheet, error) {
-	media, err := openFFmpegVideoReviewMedia(ctx, videoURL)
+	inspection, err := InspectStoryboardVideo(ctx, videoURL, "", requestID, requireSpeech)
 	if err != nil {
 		return nil, err
+	}
+	return inspection.Sheets, nil
+}
+
+func InspectStoryboardVideo(ctx context.Context, videoURL, firstFrameURL, requestID string, requireSpeech bool) (VideoReviewInspection, error) {
+	inspection := VideoReviewInspection{
+		Continuity: VideoContinuityMetrics{FirstFrameSSIM: -1},
+	}
+	media, err := openFFmpegVideoReviewMedia(ctx, videoURL)
+	if err != nil {
+		return inspection, err
 	}
 	defer os.RemoveAll(media.workspace)
 	if requireSpeech {
 		if _, err := media.reviewOriginalSound(ctx, true); err != nil {
-			return nil, err
+			return inspection, err
 		}
+	}
+	if refURL := strings.TrimSpace(firstFrameURL); refURL != "" {
+		if ssim, ssimErr := media.measureFirstFrameSSIM(ctx, refURL); ssimErr == nil {
+			inspection.Continuity.FirstFrameSSIM = ssim
+		}
+	}
+	if cuts, cutErr := media.detectHardCuts(ctx); cutErr == nil {
+		inspection.Continuity.HardCutTimes = cuts
 	}
 	duration := media.duration
 	count := int(math.Ceil(duration / videoReviewSheetDuration))
@@ -99,11 +128,67 @@ func ExtractVideoReviewSheets(ctx context.Context, videoURL, requestID string, r
 		name := fmt.Sprintf("%s-review-%d.jpg", strings.TrimSuffix(ffmpegOutputName(requestID), ".mp4"), len(sheets)+1)
 		sheet, err := media.reviewSheet(ctx, name, times)
 		if err != nil {
-			return nil, err
+			return inspection, err
 		}
 		sheets = append(sheets, sheet)
 	}
-	return sheets, nil
+	inspection.Sheets = sheets
+	return inspection, nil
+}
+
+var (
+	ffmpegSSIMAllPattern     = regexp.MustCompile(`All:([0-9]+(?:\.[0-9]+)?)`)
+	ffmpegShowinfoPTSTimePat = regexp.MustCompile(`pts_time:([0-9]+(?:\.[0-9]+)?)`)
+)
+
+func (media ffmpegVideoReviewMedia) measureFirstFrameSSIM(ctx context.Context, firstFrameURL string) (float64, error) {
+	refPath, err := newFFmpegMediaResolver(ctx, media.workspace).Resolve(firstFrameURL)
+	if err != nil {
+		return -1, err
+	}
+	firstFramePath := filepath.Join(media.workspace, "video-frame-0.png")
+	extract := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner", "-loglevel", "error",
+		"-i", media.videoPath, "-vf", "select=eq(n\\,0)", "-frames:v", "1", "-y", firstFramePath)
+	if raw, err := extract.CombinedOutput(); err != nil {
+		return -1, fmt.Errorf("提取视频第0帧失败：%w: %s", err, strings.TrimSpace(string(raw)))
+	}
+	compare := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner",
+		"-i", refPath, "-i", firstFramePath,
+		"-lavfi", "[1:v][0:v]scale2ref[b][a];[a][b]ssim", "-f", "null", "-")
+	raw, err := compare.CombinedOutput()
+	if err != nil {
+		return -1, fmt.Errorf("计算首帧 SSIM 失败：%w: %s", err, strings.TrimSpace(string(raw)))
+	}
+	match := ffmpegSSIMAllPattern.FindStringSubmatch(string(raw))
+	if len(match) < 2 {
+		return -1, fmt.Errorf("未解析到首帧 SSIM 数值")
+	}
+	return strconv.ParseFloat(match[1], 64)
+}
+
+func (media ffmpegVideoReviewMedia) detectHardCuts(ctx context.Context) ([]float64, error) {
+	command := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner",
+		"-i", media.videoPath, "-vf", "select=gt(scene\\,0.22),showinfo", "-f", "null", "-")
+	raw, err := command.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("检测中途硬切失败：%w: %s", err, strings.TrimSpace(string(raw)))
+	}
+	matches := ffmpegShowinfoPTSTimePat.FindAllStringSubmatch(string(raw), -1)
+	cuts := make([]float64, 0, len(matches))
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		seconds, parseErr := strconv.ParseFloat(match[1], 64)
+		if parseErr != nil {
+			continue
+		}
+		if seconds < 0.15 || (media.duration > 0.4 && seconds > media.duration-0.15) {
+			continue
+		}
+		cuts = append(cuts, seconds)
+	}
+	return cuts, nil
 }
 
 func (media ffmpegVideoReviewMedia) reviewSheet(ctx context.Context, name string, times []float64) (VideoReviewSheet, error) {

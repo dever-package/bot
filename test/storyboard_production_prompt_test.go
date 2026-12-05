@@ -1193,3 +1193,43 @@ func TestStoryboardNewSceneFrameKeepsCharactersFromPreviousScene(t *testing.T) {
 		t.Fatal("a same-scene cut edits the tail frame and must not be told to redraw the scene")
 	}
 }
+
+func TestStoryboardNativeAudioAndPhysicalGuard(t *testing.T) {
+	document := storyboardProductionTestDocument()
+	document["production_plan"] = map[string]any{"voice_mode": "native", "subtitle_mode": "off"}
+	shot := document["shots"].([]any)[0].(map[string]any)
+	shot["continuity_state"] = map[string]any{
+		"entry": "时间连续，场景转至靠窗木桌处；陆沉站在桌旁手持旧画册。",
+		"exit":  "画册平放桌面。",
+	}
+	shot["speech"] = []any{
+		map[string]any{
+			"id":           "d1",
+			"kind":         "dialogue",
+			"character_id": "char-1",
+			"speaker_mode": "visible",
+			"start_time":   0.5,
+			"text":         "上次你找的那本画集，我收到了。",
+		},
+	}
+
+	nativeShot, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{
+		ItemType:      "shot",
+		ItemID:        "shot-1",
+		ShotImageMode: "first_frame",
+		ReferenceMode: "frames",
+		NativeAudio:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(nativeShot.Prompt, "上次你找的那本画集") || strings.Contains(nativeShot.Prompt, "无声说话口型") {
+		t.Fatalf("expected native dialogue prompt without silent lip-flapping, got: %s", nativeShot.Prompt)
+	}
+	if strings.Contains(nativeShot.Prompt, "场景转至靠窗木桌处") {
+		t.Fatalf("first-frame video prompt must strip scene-cut prefix from entry: %s", nativeShot.Prompt)
+	}
+	if !strings.Contains(nativeShot.Prompt, "第 0 秒严格锁定首帧画面") || !strings.Contains(nativeShot.Prompt, "无穿模无悬空") {
+		t.Fatalf("expected first-frame lock and physical realism guards: %s", nativeShot.Prompt)
+	}
+}

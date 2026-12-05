@@ -1,4 +1,10 @@
-import { decodeStoryboardMaterial, parseCanvasDocument, type StoryboardMaterial, type StoryboardVisualMode } from "./space-storyboard";
+import {
+  decodeStoryboardMaterial,
+  parseCanvasDocument,
+  type StoryboardMaterial,
+  type StoryboardVisualMode,
+  type StoryboardVoiceMode,
+} from "./space-storyboard";
 import type { SpaceCanvasNode } from "./types";
 
 export type SettingDocument = {
@@ -8,6 +14,7 @@ export type SettingDocument = {
   visual_mode: StoryboardVisualMode;
   style_prompt: string;
   aspect_ratio: string;
+  voice_mode?: StoryboardVoiceMode;
   materials: StoryboardMaterial[];
 };
 
@@ -16,7 +23,10 @@ export function parseSettingOutput(value: unknown): SettingDocument | null {
     if (row.type !== "setting" || row.version !== 1 || !Array.isArray(row.materials)) return null;
     const materials = row.materials.map(decodeStoryboardMaterial);
     if (materials.some((item) => !item)) return null;
-    return { ...row, materials } as SettingDocument;
+    const voiceMode = row.voice_mode === "native" || row.voice_mode === "auto" || row.voice_mode === "off"
+      ? row.voice_mode
+      : undefined;
+    return { ...row, ...(voiceMode ? { voice_mode: voiceMode } : {}), materials } as SettingDocument;
   });
 }
 

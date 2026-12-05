@@ -108,6 +108,8 @@ export type StoryboardDerivedGroupContext = {
   framePlanVersion?: number;
   // 已由故事设定组提供形象的素材，分镜不再派生自己的素材节点。
   settingItemKeys?: ReadonlySet<string>;
+  // 被其他章节分镜的 chapter_boundary 引用的尾帧镜头 ID，必须保留其尾图节点。
+  requiredEndShotIds?: ReadonlySet<string>;
 };
 
 export function storyboardSettingItemKey(type: string, id: string) {
@@ -216,7 +218,10 @@ function storyboardFrameSource(shotId: string, role: StoryboardFrameRole): Story
   return { type: "shot_image", id: storyboardShotFrameItemID(shotId, role) };
 }
 
-function storyboardPlannedShotImageItems(storyboard: StoryboardDocument) {
+function storyboardPlannedShotImageItems(
+  storyboard: StoryboardDocument,
+  context?: StoryboardDerivedGroupContext,
+) {
   const frames = storyboard.shots.flatMap((shot, index) => {
     const chapterContinues = index === 0 && storyboard.chapter_boundary?.connection === "continue";
     const { start } = storyboardVideoFrameBindings(storyboard.shots, index, chapterContinues);
@@ -244,13 +249,15 @@ function storyboardPlannedShotImageItems(storyboard: StoryboardDocument) {
       (storyboard.shots[index + 1]?.match_previous && storyboard.shots[index + 1]?.handoff?.match_action),
   ).map((shot) => shot.id));
   const required = new Set(frames.filter((frame) =>
-    frame.frameRole === "start" || usedEnds.has(frame.shotId),
+    frame.frameRole === "start" ||
+      usedEnds.has(frame.shotId) ||
+      Boolean(context?.requiredEndShotIds?.has(frame.shotId)),
   ).map((frame) => frame.id));
   for (const frame of [...frames].reverse()) {
     if (!required.has(frame.id)) continue;
     for (const source of frame.dependencyItems) required.add(source.id);
   }
-  return frames.map((frame) => required.has(frame.id) ? frame : { ...frame, optional: true });
+  return frames.filter((frame) => required.has(frame.id));
 }
 
 function materialGroupSpec(
@@ -541,7 +548,18 @@ function storyboardVideoPrompt(
             return `${speech.start_time}秒，${speaker}（${speech.kind === "narration" || speech.speaker_mode === "offscreen" ? "画外" : "出镜"}）：${speech.text}${voice ? `；声线：${voice}` : ""}`;
           }),
         ]
-      : []),
+      : storyboardProductionIncludesVoice(storyboard)
+        ? [
+            "声音方式：独立配音（仅保留环境底声与动作音效，严禁生成人声对白）",
+            ...shot.speech
+              .filter((speech) => speech.text.trim() && speech.kind === "dialogue" && speech.speaker_mode !== "offscreen")
+              .map((speech) => {
+                const actor = storyboard.materials.find((material) => material.id === speech.character_id);
+                const speaker = actor?.name || speech.offscreen_speaker || speech.character_id;
+                return `${speech.start_time}秒，${speaker}自然做无声说话口型（不发人声）`;
+              }),
+          ]
+        : []),
   ]);
 }
 
@@ -563,11 +581,58 @@ function storyboardMaterialReferences(
   ]);
 }
 
+const STORYBOARD_VIDEO_IMAGE_REFERENCE_PRIORITY: Record<string, number> = {
+  shot: 10,
+  product: 20,
+  brand_logo: 25,
+  character: 30,
+  prop: 40,
+  scene: 50,
+  visual_style: 60,
+  brand_style: 70,
+};
+
+function storyboardVideoImageReferencePriority(
+  reference: CanvasStoryboardReference,
+) {
+  return STORYBOARD_VIDEO_IMAGE_REFERENCE_PRIORITY[reference.purpose] ?? 80;
+}
+
 function storyboardShotVideoReferences(
   storyboard: StoryboardDocument,
   shot: StoryboardShot,
 ) {
+  const shotImageReferences = storyboard.references
+    .filter(
+      (reference) =>
+        reference.kind === "image" &&
+        shot.reference_keys.includes(reference.key),
+    )
+    .sort(
+      (left, right) =>
+        storyboardVideoImageReferencePriority(left) -
+        storyboardVideoImageReferencePriority(right),
+    );
+  const materialOrder: Record<StoryboardMaterialType, number> = {
+    character: 1,
+    prop: 2,
+    scene: 3,
+  };
+  const shotMaterials = [...storyboardShotMaterials(storyboard, shot)].sort(
+    (left, right) =>
+      (materialOrder[left.type] ?? 9) - (materialOrder[right.type] ?? 9),
+  );
+  const materialImageReferences = shotMaterials.flatMap((material) =>
+    storyboard.references.filter(
+      (reference) =>
+        reference.kind === "image" &&
+        material.reference_keys.includes(reference.key),
+    ),
+  );
   return uniqueStoryboardReferences([
+    ...shotImageReferences,
+    ...materialImageReferences,
+    ...storyboardGlobalReferences(storyboard, "image"),
     ...storyboard.references.filter(
       (reference) =>
         reference.kind === "video" &&

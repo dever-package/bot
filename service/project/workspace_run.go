@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -230,7 +231,7 @@ func (s WorkspaceService) runCanvasWithProject(ctx context.Context, req CanvasRu
 			return nil, err
 		}
 	}
-	if plan.Start.Type == "group" || req.ExecutionScope == canvasExecutionScopeStoryboardFrame {
+	if plan.Start.Type == "group" || isCanvasStoryboardScopedExecution(req.ExecutionScope) {
 		if err := validateCanvasGroupExecutionDependencies(req, plan); err != nil {
 			return nil, err
 		}
@@ -337,7 +338,7 @@ func (s WorkspaceService) executeCanvasRunAsync(ctx context.Context, req CanvasR
 }
 
 func (s WorkspaceService) executeCanvasRunnableNodes(ctx context.Context, req CanvasRunRequest, run *teammodel.Run, plan canvasExecutionPlan, runnableNodes []canvasRunNode, flowRunID uint64, nodeRuns map[string]uint64, existingResults []canvasNodeResult) (map[string]any, error) {
-	if plan.Start.Type == "group" || req.ExecutionScope == canvasExecutionScopeStoryboardFrame {
+	if plan.Start.Type == "group" || isCanvasStoryboardScopedExecution(req.ExecutionScope) {
 		return s.executeCanvasGroupRunnableNodes(ctx, req, run, plan, runnableNodes, flowRunID, nodeRuns, existingResults)
 	}
 	if len(runnableNodes) == 0 {
@@ -732,6 +733,7 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	if err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
+	previousOutput = stripCanvasStoryboardDerivedContext(node, req.Canvas, previousOutput)
 	input := mergeCanvasPromptInputWithReferences(req.Input, previousOutput, node.ComposerPrompt, mediaReferences)
 	if continuation != nil {
 		input["storyboard_continuation"] = continuation
@@ -2638,6 +2640,102 @@ func mergeCanvasMediaURLs(plural any, singular any, incoming []string, mediaType
 		result = append(result, value)
 	}
 	return result
+}
+
+func stripCanvasStoryboardDerivedContext(node canvasRunNode, canvas map[string]any, previousOutput any) any {
+	if energonmodel.NormalizeOutputType(node.OutputType) != energonmodel.OutputTypeStoryboard || previousOutput == nil || node.ID == "" {
+		return previousOutput
+	}
+	derivedIDs := canvasStoryboardOwnDerivedNodeIDs(node.ID, canvas)
+	if len(derivedIDs) == 0 {
+		return previousOutput
+	}
+	return stripCanvasContextNodeIDs(previousOutput, derivedIDs)
+}
+
+func canvasStoryboardOwnDerivedNodeIDs(boardNodeID string, canvas map[string]any) map[string]bool {
+	derived := map[string]bool{}
+	for _, raw := range sliceValue(canvas["nodes"]) {
+		row := mapValue(raw)
+		if row == nil {
+			continue
+		}
+		item := mapValue(firstPresent(row["storyboard_item"], row["storyboardItem"]))
+		if item == nil {
+			continue
+		}
+		ownerID := firstText(item["source_node_id"], item["sourceNodeId"])
+		if ownerID != boardNodeID {
+			continue
+		}
+		if id := textValue(row["id"]); id != "" {
+			derived[id] = true
+		}
+		if groupID := firstText(row["group_id"], row["groupId"]); groupID != "" {
+			derived[groupID] = true
+		}
+	}
+	for _, edge := range upstreamCanvasEdges(boardNodeID, canvas) {
+		if edge.Purpose != canvasEdgePurposeStructure {
+			continue
+		}
+		source := canvasNodeByID(edge.From, canvas)
+		if textValue(source["type"]) == "group" && textValue(mapValue(source["group"])["origin"]) == "script" {
+			derived[edge.From] = true
+		}
+	}
+	return derived
+}
+
+func stripCanvasContextNodeIDs(value any, excluded map[string]bool) any {
+	row := mapValue(value)
+	if row == nil {
+		return value
+	}
+	sources := sliceValue(row["sources"])
+	if len(sources) == 0 {
+		return value
+	}
+	kept := make([]any, 0, len(sources))
+	removed := false
+	for _, item := range sources {
+		sourceRow := mapValue(item)
+		if sourceRow == nil {
+			kept = append(kept, item)
+			continue
+		}
+		sourceID := firstText(sourceRow["node_id"], sourceRow["nodeId"])
+		if sourceID != "" && excluded[sourceID] {
+			removed = true
+			continue
+		}
+		if nested := sliceValue(sourceRow["sources"]); len(nested) > 0 {
+			cleaned := stripCanvasContextNodeIDs(sourceRow, excluded)
+			if cleaned == nil {
+				removed = true
+				continue
+			}
+			if !reflect.DeepEqual(cleaned, sourceRow) {
+				removed = true
+			}
+			kept = append(kept, cleaned)
+			continue
+		}
+		kept = append(kept, item)
+	}
+	if !removed {
+		return value
+	}
+	next := cloneInput(row)
+	if len(kept) == 0 {
+		delete(next, "sources")
+		if canvasContextText(next["text"]) == "" {
+			return nil
+		}
+		return next
+	}
+	next["sources"] = kept
+	return next
 }
 
 func manualCanvasInputContext(input map[string]any) any {

@@ -621,7 +621,7 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 			map[string]any{"id": "room", "type": "scene", "name": "房间", "prompt": "木桌位于窗边，侧光照亮桌面"},
 			map[string]any{"id": "box", "type": "prop", "name": "木盒", "prompt": prop},
 		},
-		"scene_timeline": map[string]any{"allow_camera_cuts": false, "opening_state": entry, "beats": []any{
+		"scene_timeline": map[string]any{"allow_camera_cuts": false, "staging_check": "盒盖打开后须扶稳，另一只手才能松开。", "opening_state": entry, "beats": []any{
 			map[string]any{"cues": []any{map[string]any{"done_at": 2, "action": action}, map[string]any{"done_at": 5, "action": "盒盖逐渐立起，右手扶稳"}}, "end_state": exit, "reset_state": "", "speech": []any{}},
 			map[string]any{"cues": []any{map[string]any{"done_at": 7, "action": "左手离开盒底"}, map[string]any{"done_at": 9, "action": "左手落到桌面，右手继续托住盒盖"}}, "end_state": nextExit, "reset_state": "", "speech": []any{}},
 		}},

@@ -58,7 +58,7 @@ test("同机位续拍只传已规划的摄影路线，先给视频节点人物�
 test("共享姿态在每份派生提示词内只写一次", () => {
   const pose = "拳套停在两人之间";
   const document = storyboard([
-    { id: "one", continuity_state: { entry: "对练站定", exit: pose }, handoff: { outgoing: pose } },
+    { id: "one", shot_image_mode: "first_last", continuity_state: { entry: "对练站定", exit: pose }, handoff: { outgoing: pose } },
     { id: "two", continue_previous: true, continuity_state: { entry: pose, exit: "放下拳套" }, handoff: { incoming: pose } },
   ]);
   const end = shotImages(document).find(frame => frame.shotId === "one" && frame.frameRole === "end");
@@ -72,7 +72,7 @@ test("共享尾图随切点动作变化，独立首图不变", () => {
   const planned = (motion) => shotImages(storyboard([
     { id: "one", material_ids: ["girl", "shop"], handoff: { outgoing_motion: motion } },
     { id: "two", material_ids: ["girl", "shop"], continue_previous: true },
-  ])).filter((frame) => frame.shotId === "one");
+  ], "shot_images")).filter((frame) => frame.shotId === "one");
   const before = planned("笔尖贴纸停住");
   const after = planned("笔尖贴纸向右划");
   assert.deepEqual(after.filter((frame, index) => frame.prompt !== before[index].prompt).map((frame) => frame.frameRole), ["end"]);
@@ -190,7 +190,8 @@ test("同场换机位取上一段规划图，独立空镜和换场另生首图",
   const cut = images.find((item) => item.id === "start:s3");
   assert.deepEqual(plain(cut.dependencyItems), [{ type: "shot_image", id: "end:s2" }]);
   assert.deepEqual(plain(cut.referenceItems), [{ type: "shot_image", id: "end:s2" }, { type: "character", id: "owner" }, { type: "scene", id: "shop" }]);
-  assert.deepEqual(plain(images.filter((item) => item.optional).map((item) => item.id)), ["end:s3", "end:s4", "end:s5"]);
+  assert.ok(images.every((item) => !item.optional));
+  assert.deepEqual(plain(images.map((item) => item.id)), ["start:s1", "end:s1", "end:s2", "start:s3", "start:s4", "start:s5"]);
   for (const [id, scene] of [["s4", "shop"], ["s5", "street"]]) {
     const image = images.find((item) => item.id === "start:" + id);
     assert.deepEqual(plain(image.dependencyItems), []);
@@ -223,7 +224,8 @@ test("同一摄影路线换景别或穿过门口时，保存后仍共用接点�
   assert.equal(saved.shots[2].handoff.sound_lead_ms, 800);
   assert.equal(saved.shots[2].start_framing, "侧面近景，手打开门");
   assert.equal(saved.shots[2].end_framing, "街上跟拍中景");
-  assert.deepEqual(plain(shotImages(saved).map((item) => item.id)), ["start:room", "end:room", "end:detail", "end:street"]);
+  assert.deepEqual(plain(shotImages(saved).map((item) => item.id)), ["start:room"]);
+  assert.deepEqual(plain(shotImages({ ...saved, production_plan: { ...saved.production_plan, output_target: "shot_images" } }).map((item) => item.id)), ["start:room", "end:room", "end:detail", "end:street"]);
   const videos = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(saved);
   assert.deepEqual(plain(videos.slice(1).map((item) => item.referenceItems.map((ref) => ref.id))), [[], []]);
   assert.deepEqual(plain(videos.map((item) => item.dependencyItems)), [[], [{ type: "shot", id: "room" }], [{ type: "shot", id: "detail" }]]);
@@ -534,4 +536,55 @@ test("发送制作请求保留跨章共享首图引用，不在执行快照中�
   await api.runSpaceCanvas({ projectId: 4, canvasId: 1, assetCateId: 0, startNodeId: "video", canvas: { id: 1, name: "测试", nodes: [video], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
   assert.deepEqual(plain(sent.canvas.nodes[0].storyboard_item.reference_node_ids), ["previous-image", "current-image"]);
   assert.deepEqual(plain(video.storyboardItem.referenceNodeIds), ["previous-image", "current-image"], "执行不得改写当前画布");
+});
+
+test("镜头视频节点按优先级透传上传参考图并去重，同时保留参考视频", () => {
+  const base = storyboard([
+    { id: "s1", material_ids: ["owner", "book", "shop"] },
+  ]);
+  const doc = parseStoryboardOutput({
+    ...base,
+    shots: base.shots.map((shot) => ({
+      ...shot,
+      reference_keys: ["ref-style", "ref-shot", "ref-product", "ref-logo", "ref-video"],
+    })),
+    materials: base.materials.map((m) =>
+      m.id === "owner" ? { ...m, reference_keys: ["ref-char", "ref-product"] }
+        : m.id === "book" ? { ...m, reference_keys: ["ref-prop"] }
+        : m.id === "shop" ? { ...m, reference_keys: ["ref-scene"] }
+        : m,
+    ),
+    references: [
+      { key: "ref-style", asset_id: 101, kind: "image", purpose: "visual_style", label: "风格", notes: "" },
+      { key: "ref-brand", asset_id: 102, kind: "image", purpose: "brand_style", label: "品牌风格", notes: "" },
+      { key: "ref-scene", asset_id: 103, kind: "image", purpose: "scene", label: "场景", notes: "" },
+      { key: "ref-prop", asset_id: 104, kind: "image", purpose: "prop", label: "道具", notes: "" },
+      { key: "ref-char", asset_id: 105, kind: "image", purpose: "character", label: "角色", notes: "" },
+      { key: "ref-logo", asset_id: 106, kind: "image", purpose: "brand_logo", label: "Logo", notes: "" },
+      { key: "ref-product", asset_id: 107, kind: "image", purpose: "product", label: "产品", notes: "" },
+      { key: "ref-shot", asset_id: 108, kind: "image", purpose: "shot", label: "镜头构图", notes: "" },
+      { key: "ref-video", asset_id: 109, kind: "video", purpose: "motion_style", label: "参考动作", notes: "" },
+    ],
+  });
+  const videos = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(doc);
+  assert.deepEqual(
+    plain(videos[0].externalReferences.map((ref) => ref.key)),
+    ["ref-shot", "ref-product", "ref-logo", "ref-style", "ref-char", "ref-prop", "ref-scene", "ref-brand", "ref-video"],
+  );
+});
+
+test("隐藏镜头参考图未生成时，设定已就绪不拦截镜头视频，设定缺失提示可见设定名", () => {
+  const { storyboardRunBlockedReason } = load(path.join(root, "space-group-runtime.ts"));
+  const actor = { id: "actor-1", title: "老周", storyboardItem: { sourceNodeId: "board", itemType: "character", itemId: "owner" } };
+  const frame = { id: "frame-1", title: "镜头 1 首帧", storyboardItem: { sourceNodeId: "board", itemType: "shot_image", itemId: "start:s1", referenceNodeIds: ["actor-1"] } };
+  const shot = { id: "shot-1", title: "镜头 1", storyboardItem: { sourceNodeId: "board", itemType: "shot", itemId: "s1", referenceNodeIds: ["frame-1"] } };
+  const nodesByID = new Map([[actor.id, actor], [frame.id, frame], [shot.id, shot]]);
+  assert.equal(
+    storyboardRunBlockedReason({ targets: [shot], nodesByID, hasResult: (node) => node.id === actor.id }),
+    "",
+  );
+  assert.equal(
+    storyboardRunBlockedReason({ targets: [shot], nodesByID, hasResult: () => false }),
+    "请先生成前置素材“老周”",
+  );
 });

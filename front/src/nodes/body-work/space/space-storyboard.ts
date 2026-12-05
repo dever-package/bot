@@ -95,7 +95,13 @@ export const STORYBOARD_OUTPUT_TARGETS = [
 export type StoryboardOutputTarget = (typeof STORYBOARD_OUTPUT_TARGETS)[number];
 
 export type StoryboardProductionMode = "auto" | "off";
-export type StoryboardVoiceMode = StoryboardProductionMode | "native";
+export const STORYBOARD_VOICE_MODES = ["native", "auto", "off"] as const;
+export type StoryboardVoiceMode = (typeof STORYBOARD_VOICE_MODES)[number];
+export const STORYBOARD_VOICE_MODE_LABELS: Record<StoryboardVoiceMode, string> = {
+  native: "视频原声",
+  auto: "独立配音",
+  off: "无配音",
+};
 
 export type StoryboardProductionPlan = {
   output_target: StoryboardOutputTarget;
@@ -721,9 +727,28 @@ export function storyboardConfirmationProductionPlan(
     storyboard.production_plan,
     storyboard.work_type,
   );
+  if (storyboardUsesSoundtrackOnlyAudio(storyboard)) {
+    return {
+      ...plan,
+      output_target: "final_video",
+      voice_mode: "off",
+      subtitle_mode: "off",
+    };
+  }
+  const hasSpeech = storyboardSpeechCount(storyboard) > 0;
+  const hasSubtitles = storyboardSubtitleCount(storyboard) > 0;
+  const voiceMode: StoryboardVoiceMode =
+    plan.voice_mode === "native"
+      ? "native"
+      : hasSpeech && plan.voice_mode === "auto"
+        ? "auto"
+        : "off";
   return {
     ...plan,
     output_target: "final_video",
+    voice_mode: voiceMode,
+    subtitle_mode:
+      hasSubtitles && plan.subtitle_mode === "auto" ? "auto" : "off",
   };
 }
 

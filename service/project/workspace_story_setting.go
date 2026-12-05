@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	assetmodel "github.com/dever-package/bot/model/asset"
 	botmodel "github.com/dever-package/bot/model/energon"
@@ -193,6 +194,9 @@ func applyCanvasStorySettingInput(ctx context.Context, projectID uint64, input m
 				return err
 			}
 			documents[storyID] = document
+			if voiceMode := strings.ToLower(textValue(document["voice_mode"])); voiceMode == storyboardProductionNative || voiceMode == storyboardProductionAuto || voiceMode == storyboardProductionOff {
+				input["storyboard_setting_voice_mode"] = voiceMode
+			}
 		}
 		definition, err := canvasStorySettingDefinition(document, item)
 		if err != nil {

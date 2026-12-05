@@ -129,14 +129,19 @@ function storyboardContinuationValidationContext(
     (storyboardItem?.itemType !== "shot" &&
       storyboardItem?.itemType !== "shot_image") ||
     !storyboardItem.continuityAnchor ||
-    dependencyNodeIds.size !== 1
+    dependencyNodeIds.size === 0
   ) {
     return { content, items };
   }
   const tailFrameItems = items.filter(
     (item) =>
-      item.source === "current" && dependencyNodeIds.has(String(item.id || "")),
+      item.source === "current" &&
+      item.kind === "video" &&
+      dependencyNodeIds.has(String(item.id || "")),
   );
+  if (tailFrameItems.length !== 1) {
+    return { content, items };
+  }
   const tailFrameAssetIds = new Set(
     tailFrameItems
       .map((item) => Number(item.refId || 0))
@@ -1472,6 +1477,38 @@ export function CanvasNodeSettings({ node, onReplaceImage }: {
       />
         {onReplaceImage && <button type="button" className="ws-prompt-tool nodrag nopan"
           onClick={onReplaceImage}>选择或上传替换图片</button>}
+        {node.storyboardFrameControls && node.storyboardFrameControls.length > 0 && (
+          <div className="ws-shot-frame-strip nodrag nopan">
+            {node.storyboardFrameControls.map((frame) => (
+              <div key={frame.nodeId} className="ws-shot-frame-item">
+                {frame.imageUrl ? (
+                  <img src={frame.imageUrl} alt={frame.title} className="ws-shot-frame-thumb" />
+                ) : (
+                  <span className="ws-shot-frame-thumb is-empty">待生成</span>
+                )}
+                <span className="ws-shot-frame-title">{frame.title}</span>
+                <div className="ws-shot-frame-actions">
+                  <button
+                    type="button"
+                    className="ws-prompt-tool"
+                    disabled={frame.running || nodeRunning}
+                    onClick={frame.onRegenerate}
+                  >
+                    {frame.running ? "生成中..." : "重画首帧"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ws-prompt-tool"
+                    disabled={frame.running || nodeRunning}
+                    onClick={frame.onReplace}
+                  >
+                    替换
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         {powerFormLoading && !nodeRunning && !powerForm ? (
           <div className="ws-prompt-loading">
             <Loader2 size={16} className="ws-spin" />

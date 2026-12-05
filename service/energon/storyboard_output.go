@@ -37,6 +37,12 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 		prompt += "\n本次只按已保存的 storyboard_screenplay.screenplay.parts 逐场生成镜头，description 是已保存的剧本唯一依据。source_passages 只供追溯，不重新改编，不扩拍后章。保留场次、对白及动作顺序。storyboard_previous 仅作第一镜的边界参考：reset 换场；match 继承人物与道具状态但按当前镜头重新构图；continue 沿同一摄影路线，等待上一章视频后取其实际末帧续拍。首镜的内部 match_previous/continue_previous 仍为 false，跨章边界由系统绑定。"
 		prompt += "\n保留 storyboard_screenplay.production_request 中适用于本集的时长、声音和字幕要求。每场的 target_duration 是该场全部镜头的时长预算，不是单镜时长。按对白和事件拆成足够多的镜头，完整覆盖整场的动作、对白和结尾，不要只给开场一个短镜。"
 	}
+	if settingVoiceMode := strings.ToLower(requiredString(contractContext.RequestInput, "storyboard_setting_voice_mode")); !isMV && (settingVoiceMode == "native" || settingVoiceMode == "auto" || settingVoiceMode == "off") {
+		prompt += fmt.Sprintf("\n当前分镜关联的共用设定默认配音方式为 %s：除非本条输入明确要求切换其他配音方式，否则 production_plan.voice_mode 填 %s。", settingVoiceMode, settingVoiceMode)
+		if settingVoiceMode == "auto" {
+			prompt += "独立配音模式下，新建角色的 voice 留空字符串，不要编写自然语言声线描述。"
+		}
+	}
 	schema := storyboardOutputSchema(durationContract)
 	properties := schema["properties"].(map[string]any)
 	shotSchema := properties["shots"].(map[string]any)["items"].(map[string]any)
@@ -87,7 +93,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 	description := "提交最终分镜脚本。先确定 target_shot_count，并在任何 shots 内容之前输出该字段；必须完整填写系统定义的字段，不得改变字段名或结构。"
 	if durationContract.SceneTimeline {
 		addStoryboardSceneTimelineSchema(schema, shotSchema)
-		description = "先提交 scene_timeline 对象，必须含 opening_state 和 beats。每拍在 cues 按自然时间列出动作阶段和同时发生的表演，再按生成时长分段。再提交 target_shot_count 与 shots；shots 用全场累计秒数 cut_at_second 取段，不能以逐镜描述代替时间线。"
+		description = "先提交 scene_timeline 对象，必须含 initial_props、opening_state 和 beats。开场已在画内的道具须在 initial_props(in_frame) 登记；每拍在 cues 按自然时间列出动作阶段和同时发生的表演，台词留足说完余量。再提交 target_shot_count 与 shots；shots 用全场累计秒数 cut_at_second 取段，不能以逐镜描述代替时间线。"
 	}
 	if durationContract.ShotPerformance {
 		fields := mapField(shotSchema, "properties")
@@ -396,6 +402,11 @@ func normalizeStoryboardOutput(
 	if err != nil {
 		return nil, err
 	}
+	if durationContract.SceneTimeline && requestInput[botmodel.StoryboardMaterialsInputKey] == nil {
+		if err := validateStoryboardMaterialSeparation(materials); err != nil {
+			return nil, err
+		}
+	}
 	shots, err := normalizeStoryboardShots(input["shots"], materialTypes, materialIDLookup, durationContract)
 	if err != nil {
 		return nil, err
@@ -488,11 +499,22 @@ func normalizeStoryboardOutput(
 			"output_target": "final_video", "shot_visual_strategy": "auto",
 			"voice_mode": plan["voice_mode"], "subtitle_mode": plan["subtitle_mode"],
 		}
+		if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); settingVoiceMode == "native" || settingVoiceMode == "auto" || settingVoiceMode == "off" {
+			modelVoiceMode := strings.ToLower(requiredString(plan, "voice_mode"))
+			if !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, modelVoiceMode, settingVoiceMode) {
+				productionPlan["voice_mode"] = settingVoiceMode
+			}
+		}
 		if durationContract.WorkType == botmodel.StoryboardWorkTypeMV {
 			productionPlan["voice_mode"] = "off"
 			productionPlan["subtitle_mode"] = "off"
 		}
 		result["production_plan"] = productionPlan
+	} else if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); durationContract.WorkType != botmodel.StoryboardWorkTypeMV && (settingVoiceMode == "native" || settingVoiceMode == "auto" || settingVoiceMode == "off") {
+		result["production_plan"] = map[string]any{
+			"output_target": "final_video", "shot_visual_strategy": "auto",
+			"voice_mode": settingVoiceMode, "subtitle_mode": "off",
+		}
 	}
 	return result, nil
 }
@@ -551,6 +573,9 @@ func normalizeStoryboardSettingMaterials(materials []any, input any) (map[string
 			return nil, fmt.Errorf("共用设定身份与名称或类型不一致：%s", id)
 		}
 		material["prompt"] = requiredString(definition, "prompt")
+		if voice := requiredString(definition, "voice"); kind == "character" && voice != "" {
+			material["voice"] = voice
+		}
 	}
 	return style, nil
 }
@@ -1042,6 +1067,8 @@ func normalizeStoryboardSpeech(
 		startTime, ok := numberValue(row["start_time"])
 		if !ok || startTime < 0 {
 			startTime = 0
+		} else {
+			startTime = math.Round(startTime*1000) / 1000
 		}
 		subtitleEnabled, ok := row["subtitle_enabled"].(bool)
 		if !ok {
@@ -1169,6 +1196,88 @@ func normalizeStoryboardMaterials(value any) ([]any, map[string]string, map[stri
 		})
 	}
 	return result, materialTypes, materialIDLookup, nil
+}
+
+func validateStoryboardMaterialSeparation(materials []any) error {
+	var propNames []string
+	for _, raw := range materials {
+		material, _ := raw.(map[string]any)
+		if requiredString(material, "type") != "prop" {
+			continue
+		}
+		if name := requiredString(material, "name"); len([]rune(name)) >= 2 {
+			propNames = append(propNames, name)
+		}
+	}
+	if len(propNames) == 0 {
+		return nil
+	}
+	for _, raw := range materials {
+		material, _ := raw.(map[string]any)
+		if requiredString(material, "type") != "character" {
+			continue
+		}
+		prompt := requiredString(material, "prompt")
+		for _, propName := range propNames {
+			if characterPromptEmbedsProp(prompt, propName) {
+				return fmt.Errorf("角色「%s」的稳定外观设定中不得写入独立道具「%s」，请将持物与放置关系写进场景时间线和镜头状态", requiredString(material, "name"), propName)
+			}
+		}
+	}
+	return nil
+}
+
+func characterPromptEmbedsProp(prompt, propName string) bool {
+	if prompt == "" || propName == "" {
+		return false
+	}
+	const modifierSuffixes = "色系调棕白黑红蓝绿黄灰紫粉金银纹格风感味香妆发瞳肤"
+	searchFrom := 0
+	for {
+		idx := strings.Index(prompt[searchFrom:], propName)
+		if idx < 0 {
+			return false
+		}
+		after := searchFrom + idx + len(propName)
+		if after >= len(prompt) {
+			return true
+		}
+		nextRune, _ := utf8DecodeFirstRune(prompt[after:])
+		if !strings.ContainsRune(modifierSuffixes, nextRune) {
+			return true
+		}
+		searchFrom = after
+	}
+}
+
+func utf8DecodeFirstRune(s string) (rune, int) {
+	for _, r := range s {
+		return r, len(string(r))
+	}
+	return 0, 0
+}
+
+func storyboardPromptExplicitlyRequestsVoiceMode(requestInput map[string]any, modelVoiceMode, settingVoiceMode string) bool {
+	if modelVoiceMode == "" || modelVoiceMode == settingVoiceMode {
+		return false
+	}
+	text := strings.ToLower(strings.Join([]string{
+		requiredString(requestInput, "prompt"),
+		requiredString(mapField(requestInput, storyboardScreenplayInputKey), "production_request"),
+	}, "\n"))
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	switch modelVoiceMode {
+	case "auto":
+		return strings.Contains(text, "独立配音") || strings.Contains(text, "另行配音") || strings.Contains(text, "单独配音") || strings.Contains(text, "后配音")
+	case "native":
+		return strings.Contains(text, "视频原声") || strings.Contains(text, "同期声") || strings.Contains(text, "原声对白")
+	case "off":
+		return strings.Contains(text, "无配音") || strings.Contains(text, "不要配音") || strings.Contains(text, "不配音") || strings.Contains(text, "静音")
+	default:
+		return false
+	}
 }
 
 func normalizeStoryboardReferenceKeys(value any) []any {

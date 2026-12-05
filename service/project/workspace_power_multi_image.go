@@ -9,7 +9,9 @@ import (
 	energonmodel "github.com/dever-package/bot/model/energon"
 	teammodel "github.com/dever-package/bot/model/team"
 	assetservice "github.com/dever-package/bot/service/asset"
+	energonservice "github.com/dever-package/bot/service/energon"
 	energoninput "github.com/dever-package/bot/service/energon/input"
+	botprocessor "github.com/dever-package/bot/service/energon/processor"
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
 	teamservice "github.com/dever-package/bot/service/team"
 )
@@ -73,7 +75,22 @@ func (s WorkspaceService) runCanvasPowerRequests(
 		if workspaceRunCanceled(ctx, run.ID) {
 			return result, nil
 		}
-		return result, validateCanvasStoryboardImageResult(node, result)
+		if err := validateCanvasStoryboardImageResult(node, result); err != nil {
+			return result, err
+		}
+		return s.reviewAndCorrectCanvasStoryboardShotVideo(
+			ctx,
+			projectID,
+			req,
+			run,
+			node,
+			nodeRunID,
+			requestID,
+			input,
+			params,
+			batches[0],
+			result,
+		)
 	}
 
 	outputs := make([]botprotocol.Output, 0, len(batches))
@@ -458,4 +475,218 @@ func canvasIndexedChildRequestID(base string, index int) string {
 		return base + suffix
 	}
 	return base[:64-len(suffix)] + suffix
+}
+
+func canvasSuffixedRequestID(base, suffix string) string {
+	if len(base)+len(suffix) <= 64 {
+		return base + suffix
+	}
+	return base[:max(1, 64-len(suffix))] + suffix
+}
+
+func (s WorkspaceService) reviewAndCorrectCanvasStoryboardShotVideo(
+	ctx context.Context,
+	projectID uint64,
+	req CanvasRunRequest,
+	run *teammodel.Run,
+	node canvasRunNode,
+	nodeRunID uint64,
+	requestID string,
+	input map[string]any,
+	params map[string]any,
+	references []energoninput.MediaReference,
+	result map[string]any,
+) (map[string]any, error) {
+	if canvasStoryboardItemType(node) != "shot" || canvasRunStatus(result) != teammodel.RunStatusSuccess {
+		return result, nil
+	}
+	videoURLs := botprotocol.ExtractPrimaryMediaURLs(botprotocol.ExtractOutput(result), botprotocol.MediaTypeVideo)
+	if len(videoURLs) == 0 {
+		return result, nil
+	}
+	firstFrameURL, hasAudioRef := canvasShotReviewReferenceHints(references)
+	plan := firstText(params["prompt"], input["prompt"], node.ComposerPrompt)
+	billing := botprotocol.BillingContext{
+		TeamID:    run.TeamID,
+		ProjectID: run.ProjectID,
+		Scene:     "storyboard_video_review",
+	}
+	gateway := energonservice.NewGatewayService()
+	firstReport, reviewErr := gateway.ReviewStoryboardVideoWithReport(
+		ctx,
+		canvasSuffixedRequestID(requestID, "-rv1"),
+		plan,
+		firstFrameURL,
+		videoURLs[0],
+		hasAudioRef,
+		billing,
+	)
+	if reviewErr != nil {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("skipped", firstReport.Continuity, nil)), nil
+	}
+	if firstReport.Failure == nil {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("pass", firstReport.Continuity, nil)), nil
+	}
+	failure := firstReport.Failure
+	if workspaceRunCanceled(ctx, run.ID) {
+		return result, nil
+	}
+
+	correction := fmt.Sprintf(
+		"\n【画面纠偏重生成】上一版在约 %.1f 秒出现违背事实或连续性缺陷：%s。请严格以输入首帧（图1）的实际画面、人物姿态和道具状态为第 0 秒起点直接生成视频（若文字描述与图1存在细微差异，一律以图1实际可见画面为准，不要停下来反问或请求确认），全程一镜到底、保持固定机位不切景，修正上述缺陷，确保首帧锁定、物理常识真实、道具数量恒定且人物肢体五官自然。",
+		failure.Seconds,
+		failure.Evidence,
+	)
+	retryInput := cloneInput(input)
+	if prompt := textValue(retryInput["prompt"]); prompt != "" {
+		retryInput["prompt"] = prompt + correction
+	}
+	retryParams := cloneInput(params)
+	if prompt := textValue(retryParams["prompt"]); prompt != "" {
+		retryParams["prompt"] = prompt + correction
+	} else {
+		retryParams["prompt"] = plan + correction
+	}
+
+	retried, retryErr := s.runCanvasPowerRequest(
+		ctx,
+		projectID,
+		req,
+		run,
+		node,
+		nodeRunID,
+		canvasSuffixedRequestID(requestID, "-fix1"),
+		retryInput,
+		retryParams,
+		references,
+		nil,
+	)
+	if retryErr != nil || canvasRunStatus(retried) != teammodel.RunStatusSuccess || workspaceRunCanceled(ctx, run.ID) {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
+			"video_review_retried": true,
+			"video_review_warning": failure.Error(),
+		})), nil
+	}
+	retryVideoURLs := botprotocol.ExtractPrimaryMediaURLs(botprotocol.ExtractOutput(retried), botprotocol.MediaTypeVideo)
+	if len(retryVideoURLs) == 0 {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
+			"video_review_retried": true,
+			"video_review_warning": failure.Error(),
+		})), nil
+	}
+	secondReport, secondErr := gateway.ReviewStoryboardVideoWithReport(
+		ctx,
+		canvasSuffixedRequestID(requestID, "-rv2"),
+		plan,
+		firstFrameURL,
+		retryVideoURLs[0],
+		hasAudioRef,
+		billing,
+	)
+	if secondErr == nil && secondReport.Failure == nil {
+		return annotateCanvasVideoReviewMeta(retried, canvasVideoReviewMeta("pass", secondReport.Continuity, map[string]any{
+			"video_review_retried":        true,
+			"video_review_previous_issue": failure.Error(),
+		})), nil
+	}
+	if secondReport.Failure != nil {
+		if canvasPreferRetriedShotAttempt(firstReport.Continuity, secondReport.Continuity) {
+			return annotateCanvasVideoReviewMeta(retried, canvasVideoReviewMeta("warning", secondReport.Continuity, map[string]any{
+				"video_review_retried":        true,
+				"video_review_previous_issue": failure.Error(),
+				"video_review_warning":        secondReport.Failure.Error(),
+			})), nil
+		}
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
+			"video_review_retried":        true,
+			"video_review_kept_original":  true,
+			"video_review_warning":        failure.Error(),
+			"video_review_retry_rejected": secondReport.Failure.Error(),
+		})), nil
+	}
+	if !canvasPreferRetriedShotAttempt(firstReport.Continuity, secondReport.Continuity) {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
+			"video_review_retried":       true,
+			"video_review_kept_original": true,
+			"video_review_warning":       failure.Error(),
+		})), nil
+	}
+	return annotateCanvasVideoReviewMeta(retried, canvasVideoReviewMeta("skipped", secondReport.Continuity, map[string]any{
+		"video_review_retried":        true,
+		"video_review_previous_issue": failure.Error(),
+	})), nil
+}
+
+func canvasPreferRetriedShotAttempt(first, retried botprocessor.VideoContinuityMetrics) bool {
+	if len(retried.HardCutTimes) != len(first.HardCutTimes) {
+		return len(retried.HardCutTimes) < len(first.HardCutTimes)
+	}
+	if first.FirstFrameSSIM >= 0 && retried.FirstFrameSSIM >= 0 {
+		if retried.FirstFrameSSIM+0.03 < first.FirstFrameSSIM {
+			return false
+		}
+		if retried.FirstFrameSSIM > first.FirstFrameSSIM+0.03 {
+			return true
+		}
+	}
+	return true
+}
+
+func canvasVideoReviewMeta(status string, metrics botprocessor.VideoContinuityMetrics, extra map[string]any) map[string]any {
+	meta := map[string]any{
+		"video_review_status":    status,
+		"video_review_hard_cuts": len(metrics.HardCutTimes),
+	}
+	if metrics.FirstFrameSSIM >= 0 {
+		meta["video_review_first_frame_ssim"] = metrics.FirstFrameSSIM
+	}
+	for key, value := range extra {
+		meta[key] = value
+	}
+	return meta
+}
+
+func canvasShotReviewReferenceHints(references []energoninput.MediaReference) (string, bool) {
+	firstFrameURL := ""
+	hasAudioRef := false
+	for _, ref := range references {
+		kind := canvasMediaReferenceKind(ref)
+		if kind == botprotocol.MediaTypeAudio && strings.TrimSpace(ref.URL) != "" {
+			hasAudioRef = true
+		}
+		if kind == botprotocol.MediaTypeImage && strings.TrimSpace(ref.URL) != "" {
+			if canvasFrameUsage(ref.Usage) == "first" {
+				firstFrameURL = strings.TrimSpace(ref.URL)
+			} else if firstFrameURL == "" {
+				firstFrameURL = strings.TrimSpace(ref.URL)
+			}
+		}
+	}
+	return firstFrameURL, hasAudioRef
+}
+
+func annotateCanvasVideoReviewMeta(result map[string]any, fields map[string]any) map[string]any {
+	if result == nil || len(fields) == 0 {
+		return result
+	}
+	copied := cloneInput(result)
+	writeMeta := func(target map[string]any) {
+		if target == nil {
+			return
+		}
+		meta := cloneInput(mapValue(target["meta"]))
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		for key, value := range fields {
+			meta[key] = value
+		}
+		target["meta"] = meta
+	}
+	if out := mapValue(copied["output"]); out != nil {
+		outCopy := cloneInput(out)
+		writeMeta(outCopy)
+		copied["output"] = outCopy
+	}
+	return copied
 }

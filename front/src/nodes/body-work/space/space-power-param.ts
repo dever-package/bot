@@ -37,9 +37,18 @@ export function restoreCanvasComposerParamValues(
 export function storyboardSourceParamValues(
   params: PowerParam[], values: Record<string, unknown>, item: CanvasStoryboardItemConfig | undefined, savedMode: unknown,
 ) {
-  if (item?.itemType !== "shot" || item.shotImageMode !== "first_last") return values;
+  if (item?.itemType !== "shot") return values;
   const options = params.find((param) => param.key === "referenceMode")?.options || [];
-  if (resolvePowerParamOption(options, savedMode) || resolvePowerParamOption(options, "frames")) return values;
+  if (resolvePowerParamOption(options, savedMode)) return values;
+  const references = resolvePowerParamOption(options, "references");
+  if (references && (item.externalReferenceAssetIds?.length ?? 0) > 0) {
+    return { ...values, referenceMode: powerParamOptionValue(references) };
+  }
+  if (item.shotImageMode !== "first_last") return values;
+  if (resolvePowerParamOption(options, "frames")) return values;
+  if (references && item.sharedStartShotId) {
+    return { ...values, referenceMode: powerParamOptionValue(references) };
+  }
   const transition = resolvePowerParamOption(options, "transition");
   return transition ? { ...values, referenceMode: powerParamOptionValue(transition) } : values;
 }

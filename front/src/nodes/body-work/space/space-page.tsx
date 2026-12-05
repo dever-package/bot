@@ -356,10 +356,10 @@ import {
 import {
   isStoryboardConfirmed,
   parseStoryboardOutput,
-  type StoryboardDocument,
+  storyboardConfirmationProductionPlan,
   type StoryboardEditorFocus,
-  type StoryboardProductionPlan,
   type StoryboardMaterial,
+  type StoryboardVoiceMode,
 } from "./space-storyboard";
 import {
   firstDefinedValue as firstDefined,
@@ -432,7 +432,6 @@ import {
   SpaceCanvasManagerDialog,
   StoryboardGridCanvasView,
   SpaceAssistant,
-  StoryboardConfirmDialog,
   StoryboardNodeContent,
   StorySettingNodeContent,
   WritingPreview,
@@ -874,16 +873,11 @@ export function WorkSpacePage({
     },
     [],
   );
-  const [storyboardToConfirm, setStoryboardToConfirm] = useState<{
+  const [pendingStoryboardAutoRun, setPendingStoryboardAutoRun] = useState<{
     canvasId: number;
     nodeId: string;
-    assetId: number;
-    versionId: number;
-    expectedUpdatedAt: string;
-    document: StoryboardDocument;
-    onConfirmed?: (asset: ProjectAsset) => void;
   } | null>(null);
-  const [confirmingStoryboard, setConfirmingStoryboard] = useState(false);
+  const confirmingStoryboardsRef = useRef(new Set<string>());
   const confirmingScreenplays = useRef(new Set<string>());
   const [referenceAssetDetail, setReferenceAssetDetail] =
     useState<ReferenceAssetDetailTarget | null>(null);
@@ -1789,7 +1783,11 @@ export function WorkSpacePage({
   }, [updateOpenNodeDetails]);
 
   const openStoryboardConfirmation = useStableCallback(
-    (nodeId: string, onConfirmed?: (asset: ProjectAsset) => void, detailAsset?: ProjectAsset) => {
+    async (
+      nodeId: string,
+      onConfirmed?: (asset: ProjectAsset) => void,
+      detailAsset?: ProjectAsset,
+    ) => {
       const canvasId = activeCanvas.id;
       const source = canvasModel.nodes.find((node) => node.id === nodeId);
       const asset = detailAsset ?? source?.asset;
@@ -1800,53 +1798,107 @@ export function WorkSpacePage({
         const key = canvasId + ":" + nodeId;
         if (confirmingScreenplays.current.has(key)) return;
         confirmingScreenplays.current.add(key);
-        void (async () => {
+        try {
           if (activeCanvasIdRef.current === canvasId) await runBackendSingleNode(source);
-        })().catch((error) => setOperationError(errorMessage(error,"剧本生成分镜失败")))
-          .finally(() => confirmingScreenplays.current.delete(key));
+        } catch (error) {
+          setOperationError(errorMessage(error, "剧本生成分镜失败"));
+        } finally {
+          confirmingScreenplays.current.delete(key);
+        }
         return;
       }
       const expectedUpdatedAt = version?.updated_at || version?.created_at;
       if (!document || !asset?.id || !version?.id || version.id !== asset.version_id || !expectedUpdatedAt) {
-        setOperationError("未读取到已保存的分镜版本，请刷新后再确认");
+        const msg = "未读取到已保存的分镜版本，请刷新后再确认";
+        setOperationError(msg);
+        if (detailAsset) throw new Error(msg);
         return;
       }
+      if (isStoryboardConfirmed(document)) {
+        return;
+      }
+      const confirmKey = `${canvasId}:${nodeId}`;
+      if (confirmingStoryboardsRef.current.has(confirmKey)) {
+        return;
+      }
+      confirmingStoryboardsRef.current.add(confirmKey);
       setOperationError("");
-      setStoryboardToConfirm({
-        canvasId, nodeId, assetId: asset.id, versionId: version.id, expectedUpdatedAt, document, onConfirmed,
-      });
+      try {
+        const productionPlan = storyboardConfirmationProductionPlan(document);
+        if (productionPlan.voice_mode === "auto") {
+          const voiceOptions = await loadSpeechVoiceOptions().catch(() => []);
+          const validVoices = new Set(
+            voiceOptions.map((option) => option.value).filter(Boolean),
+          );
+          const speakingIds = new Set<string>();
+          let hasNarration = false;
+          for (const shot of document.shots) {
+            for (const speech of shot.speech) {
+              if (!speech.text.trim()) continue;
+              if (speech.kind === "narration") {
+                hasNarration = true;
+              } else if (speech.character_id) {
+                speakingIds.add(speech.character_id);
+              }
+            }
+          }
+          if (hasNarration) {
+            const narratorVoice = document.narrator_voice.trim();
+            if (
+              !narratorVoice ||
+              (validVoices.size > 0 && !validVoices.has(narratorVoice))
+            ) {
+              throw new Error(
+                "旁白尚未选择有效配音音色，请在画面设置中选择旁白音色后再确认",
+              );
+            }
+          }
+          for (const material of document.materials) {
+            if (material.type !== "character" || !speakingIds.has(material.id)) {
+              continue;
+            }
+            const voice = material.voice.trim();
+            if (!voice || (validVoices.size > 0 && !validVoices.has(voice))) {
+              throw new Error(
+                `角色“${material.name}”尚未选择有效配音音色，请在画面设置中改选具体配音音色后再确认`,
+              );
+            }
+          }
+        }
+        const confirmedAsset = await confirmSpaceStoryboard({
+          projectId,
+          assetId: asset.id,
+          versionId: version.id,
+          expectedUpdatedAt,
+          productionPlan,
+        });
+        saveCanvasStoryboardScript(canvasId, nodeId, confirmedAsset);
+        onConfirmed?.(confirmedAsset);
+        if (activeCanvasIdRef.current === canvasId) {
+          const nextCanvas = canvasStatesRef.current[String(canvasId)];
+          const frameReady = Boolean(
+            nextCanvas &&
+              storyboardFrameScopes(nextCanvas.nodes, () => false).some(
+                (frame) => frame.sourceNodeId === nodeId,
+              ),
+          );
+          if (frameReady) {
+            void runStoryboardFrame(nodeId);
+          } else {
+            setPendingStoryboardAutoRun({ canvasId, nodeId });
+          }
+        }
+      } catch (error) {
+        const msg = errorMessage(error, "确认分镜失败");
+        setOperationError(msg);
+        if (detailAsset) {
+          throw new Error(msg);
+        }
+      } finally {
+        confirmingStoryboardsRef.current.delete(confirmKey);
+      }
     },
   );
-  const activeStoryboardConfirmation =
-    storyboardToConfirm?.canvasId === activeCanvas.id
-      ? storyboardToConfirm
-      : null;
-
-  async function confirmStoryboardFromCanvas(plan: StoryboardProductionPlan) {
-    if (confirmingStoryboard || !activeStoryboardConfirmation) {
-      return false;
-    }
-    const { canvasId, nodeId, assetId, versionId, expectedUpdatedAt, onConfirmed } = activeStoryboardConfirmation;
-    setConfirmingStoryboard(true);
-    try {
-      const asset = await confirmSpaceStoryboard({
-        projectId,
-        assetId,
-        versionId,
-        expectedUpdatedAt,
-        productionPlan: plan,
-      });
-      saveCanvasStoryboardScript(canvasId, nodeId, asset);
-      onConfirmed?.(asset);
-      setStoryboardToConfirm((current) => current === activeStoryboardConfirmation ? null : current);
-      return true;
-    } catch (error) {
-      setOperationError(errorMessage(error, "确认分镜失败"));
-      return false;
-    } finally {
-      setConfirmingStoryboard(false);
-    }
-  }
 
   const patchNodeFeedbackRecords = useCallback(
     (
@@ -2439,6 +2491,24 @@ export function WorkSpacePage({
     ],
   );
 
+  useEffect(() => {
+    if (!pendingStoryboardAutoRun) {
+      return;
+    }
+    if (pendingStoryboardAutoRun.canvasId !== activeCanvas.id) {
+      return;
+    }
+    const frameReady = storyboardFrameScopes(activeCanvas.nodes, () => false).some(
+      (frame) => frame.sourceNodeId === pendingStoryboardAutoRun.nodeId,
+    );
+    if (!frameReady) {
+      return;
+    }
+    const { nodeId } = pendingStoryboardAutoRun;
+    setPendingStoryboardAutoRun(null);
+    void runStoryboardFrame(nodeId);
+  }, [activeCanvas.id, activeCanvas.nodes, pendingStoryboardAutoRun, runStoryboardFrame]);
+
   const runBackendSingleNode = useCallback<BackendNodeRunner>(
     async (node, options) => {
       if (!space || !activeCate) {
@@ -2774,7 +2844,7 @@ export function WorkSpacePage({
     setPendingReferenceNode(null);
     setNodeDetail(null);
     setNestedNodeDetail(null);
-    setStoryboardToConfirm(null);
+    setPendingStoryboardAutoRun(null);
     setReferenceAssetDetail(null);
     setStoryboardDetailFocus(undefined);
     setImportPickerOpen(false);
@@ -4389,6 +4459,32 @@ export function WorkSpacePage({
     await flushCanvasSave(canvasStatesRef.current[String(canvasId)]);
   }
 
+  async function editSettingVoiceMode(
+    nodeId: string,
+    voiceMode: StoryboardVoiceMode,
+  ) {
+    const canvasId = activeCanvasIdRef.current;
+    const canvas = canvasStatesRef.current[String(canvasId)];
+    const node = canvas.nodes.find((node) => node.id === nodeId)!;
+    const document = settingNodeDocument(node);
+    if (!document) throw new Error("请先生成设定");
+    const asset = await saveSpaceAssetEditVersion({
+      projectId,
+      assetId: Number(node.resultRef?.asset_id || node.asset?.id),
+      versionId: Number(node.resultRef?.version_id || node.asset?.version_id),
+      requestId: crypto.randomUUID(),
+      saveMode: "create_version",
+      content: { ...document, voice_mode: voiceMode },
+    });
+    upsertSpaceAsset(asset);
+    updateCanvasNodeResult(canvasId, nodeId, {
+      asset,
+      resultRef: { asset_id: asset.id, version_id: asset.version_id },
+      resultOutput: asset.version?.content,
+    });
+    await flushCanvasSave(canvasStatesRef.current[String(canvasId)]);
+  }
+
   // 角色音色取自分镜配音组将使用的语音能力，选项与配音节点里的音色参数一致。
   async function loadSpeechVoiceOptions(): Promise<PowerParamOption[]> {
     const power = firstAvailablePower(powers, "audio", "speech");
@@ -4619,6 +4715,7 @@ export function WorkSpacePage({
         onCreateStorySetting={createStorySetting}
         onCreateStoryboards={createStoryboards}
         onSettingMaterials={editSettingMaterials}
+        onSettingVoiceMode={editSettingVoiceMode}
         onLoadVoiceOptions={loadSpeechVoiceOptions}
         onReplaceSettingImage={openImportPickerByNodeId}
         onRunStoryboardFrame={runStoryboardFrame}
@@ -4933,24 +5030,6 @@ export function WorkSpacePage({
         />
       ) : null}
 
-      {activeStoryboardConfirmation &&
-      !isStoryboardConfirmed(activeStoryboardConfirmation.document) ? (
-        <Suspense
-          fallback={<CanvasModuleLoading label="正在加载分镜确认" overlay />}
-        >
-          <StoryboardConfirmDialog
-            errorFeedback={<SpaceOperationError
-              message={operationError}
-              onDismiss={() => setOperationError("")}
-            />}
-            storyboard={activeStoryboardConfirmation.document}
-            submitting={confirmingStoryboard}
-            onClose={() => setStoryboardToConfirm(null)}
-            onConfirm={confirmStoryboardFromCanvas}
-          />
-        </Suspense>
-      ) : null}
-
       {nodeMenu ? (
         <Suspense
           fallback={<CanvasModuleLoading label="正在加载节点菜单" overlay />}
@@ -5053,6 +5132,7 @@ export function WorkSpacePage({
             onConfirmStoryboard={(asset, onConfirmed) =>
               openStoryboardConfirmation(nodeDetail.id, onConfirmed, asset)
             }
+            onLoadVoiceOptions={loadSpeechVoiceOptions}
             onClose={() => closeNodeDetail(Boolean(detailIndex))}
           />
         </NodeDetailLoadBoundary>
@@ -5340,6 +5420,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
   onCreateStorySetting,
   onCreateStoryboards,
   onSettingMaterials,
+  onSettingVoiceMode,
   onLoadVoiceOptions,
   onReplaceSettingImage,
   onRunStoryboardFrame,
@@ -5403,6 +5484,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
   onCreateStorySetting: (nodeId: string) => Promise<void>;
   onCreateStoryboards: (nodeId: string, unitIds?: string[]) => Promise<void>;
   onSettingMaterials: (nodeId: string, materials: StoryboardMaterial[]) => Promise<void>;
+  onSettingVoiceMode: (nodeId: string, voiceMode: StoryboardVoiceMode) => Promise<void>;
   onLoadVoiceOptions: () => Promise<PowerParamOption[]>;
   onReplaceSettingImage: (nodeId: string) => void;
   onRunStoryboardFrame: StoryboardFrameRunner;
@@ -5670,6 +5752,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
   );
   const nodeActionsRef = useRef({
     onSettingMaterials,
+    onSettingVoiceMode,
     onLoadVoiceOptions,
     onReplaceSettingImage,
     onNodeResult,
@@ -5694,6 +5777,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
   useLayoutEffect(() => {
     nodeActionsRef.current = {
       onSettingMaterials,
+      onSettingVoiceMode,
       onLoadVoiceOptions,
       onReplaceSettingImage,
       onNodeResult,
@@ -5717,6 +5801,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
     };
   }, [
     onSettingMaterials,
+    onSettingVoiceMode,
     onLoadVoiceOptions,
     onReplaceSettingImage,
     onAssetCreated,
@@ -5740,6 +5825,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
   const stableNodeActions = useMemo(
     () => ({
       onSettingMaterials: (nodeId: string, materials: StoryboardMaterial[]) => nodeActionsRef.current.onSettingMaterials(nodeId, materials),
+      onSettingVoiceMode: (nodeId: string, voiceMode: StoryboardVoiceMode) => nodeActionsRef.current.onSettingVoiceMode(nodeId, voiceMode),
       onLoadVoiceOptions: () => nodeActionsRef.current.onLoadVoiceOptions(),
       onReplaceSettingImage: (nodeId: string) => nodeActionsRef.current.onReplaceSettingImage(nodeId),
       onNodeResult: (nodeId: string, patch: Partial<SpaceCanvasNode>) =>
@@ -6068,6 +6154,19 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
         canvasRenderIndex.inputContextByNodeId.get(node.id) || null;
       const runBlockedReason =
         canvasRenderIndex.runBlockedReasonByNodeId.get(node.id) || "";
+      const storyboardFrameNodes =
+        node.storyboardItem?.itemType === "shot" &&
+        node.storyboardItem.referenceNodeIds?.length
+          ? node.storyboardItem.referenceNodeIds
+              .map((frameId) => canvasRenderIndex.nodeById.get(frameId))
+              .filter(
+                (frameNode): frameNode is SpaceCanvasNode =>
+                  Boolean(frameNode) &&
+                  frameNode.storyboardItem?.itemType === "shot_image" &&
+                  frameNode.storyboardItem.sourceNodeId ===
+                    node.storyboardItem?.sourceNodeId,
+              )
+          : EMPTY_CANVAS_NODES;
       return reuse(
         embedded ? "embedded" : "node",
         node.id,
@@ -6083,6 +6182,8 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
           canvasRunStopping,
           groupMembers,
           ...groupMembers.map((member) => runningNodes[member.id]),
+          ...storyboardFrameNodes,
+          ...storyboardFrameNodes.map((frameNode) => runningNodes[frameNode.id]),
           nodeCanvasReferenceItems,
           nodeConnectedMediaReferences,
           interactive,
@@ -6093,6 +6194,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
           stableNodeActions,
           inputContext,
           stopNodeCanvasRunAction,
+          runStoryboardResultNodeAction,
           onCreateStorySetting,
           onCreateStoryboards,
           settingUpdateReason,
@@ -6127,6 +6229,26 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
           interactive,
           structureLocked,
           storyboardSourceNode,
+          ...(storyboardFrameNodes.length > 0
+            ? {
+                storyboardFrameControls: storyboardFrameNodes.map((frameNode) => {
+                  const frameRun = runningNodes[frameNode.id];
+                  return {
+                    nodeId: frameNode.id,
+                    title: frameNode.title || "镜头首帧",
+                    imageUrl:
+                      contentOutputMediaURLs(frameNode.resultOutput, "image")[0] ||
+                      "",
+                    running:
+                      frameRun?.status === "running" ||
+                      frameRun?.status === "waiting",
+                    onRegenerate: () => runStoryboardResultNodeAction(frameNode.id),
+                    onReplace: () =>
+                      stableNodeActions.onReplaceSettingImage(frameNode.id),
+                  };
+                }),
+              }
+            : {}),
           runBlockedReason,
           showNodeSettings,
           ...(embedded ? { embedded: true } : {}),
@@ -9802,11 +9924,21 @@ function storyboardFrameOverviewGroups({
   const sharedGroups = new Set(
     [...storyboardSettingNodes([...nodeById.values()], edges, frame.sourceNodeId).values()].map((node) => node.groupId!),
   );
+  const hasShotVideoGroup = frame.memberNodeIds.some((nodeId) => {
+    const node = nodeById.get(nodeId);
+    return (
+      node?.type === "group" &&
+      node.group?.origin === "script" &&
+      node.group.syncKey === "shots"
+    );
+  });
   const groups = [...new Set([...frame.memberNodeIds, ...sharedGroups])]
     .map((nodeId) => nodeById.get(nodeId))
     .filter(
       (node): node is SpaceCanvasNode =>
-        node?.type === "group" && node.group?.origin === "script" &&
+        node?.type === "group" &&
+        node.group?.origin === "script" &&
+        !(hasShotVideoGroup && node.group.syncKey === "shot_images") &&
         (sharedGroups.size === 0 || !["characters", "scenes", "props"].includes(node.group.syncKey || "") || sharedGroups.has(node.id)),
     )
     .map((group) => {

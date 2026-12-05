@@ -159,6 +159,7 @@ function StandardNodeDetailDialog({
   onRunNode,
   onAssetUpdated,
   onConfirmStoryboard,
+  onLoadVoiceOptions,
   onClose,
   layer,
 }: {
@@ -178,7 +179,8 @@ function StandardNodeDetailDialog({
   onConnectedMediaEdgeRemove?: (edgeId: string) => void;
   onRunNode?: (node: SpaceCanvasNode) => Promise<void>;
   onAssetUpdated?: (asset: ProjectAsset) => void;
-  onConfirmStoryboard?: (asset: ProjectAsset, onConfirmed: (asset: ProjectAsset) => void) => void;
+  onConfirmStoryboard?: (asset: ProjectAsset, onConfirmed: (asset: ProjectAsset) => void) => void | Promise<void>;
+  onLoadVoiceOptions?: () => Promise<import("../types").PowerParamOption[]>;
   onClose: () => void;
   layer?: DetailDialogLayer;
 }) {
@@ -565,6 +567,7 @@ function StandardNodeDetailDialog({
       return;
     }
     setStoryboardWorkflowAction("confirming");
+    setOperationError("");
     try {
       if (await draft.flush()) {
         const detailRequest = detailRequestRef.current;
@@ -576,7 +579,7 @@ function StandardNodeDetailDialog({
           setOperationError("分镜版本已变化，请刷新核对后再确认");
           return;
         }
-        onConfirmStoryboard(displayedAsset, (confirmedAsset) => {
+        await onConfirmStoryboard(displayedAsset, (confirmedAsset) => {
           // 确认期间详情可能已关闭或切换，画布仍由父层同步。
           if (
             detailRequest !== detailRequestRef.current ||
@@ -589,6 +592,12 @@ function StandardNodeDetailDialog({
           applyMutatedAsset(confirmedAsset, false);
         });
       }
+    } catch (error) {
+      setOperationError(
+        error instanceof Error && error.message.trim()
+          ? error.message
+          : "确认分镜失败",
+      );
     } finally {
       setStoryboardWorkflowAction("");
     }
@@ -1128,6 +1137,7 @@ function StandardNodeDetailDialog({
                     onCreateStoryboardRevision={isCurrentVersion && !storyboardWorkspace?.running ? createStoryboardRevision : undefined}
                     onGenerateStoryboardShot={!storyboardWorkspace?.running ? generateStoryboardShot : undefined}
                     onSaveStoryboardShotEdit={saveStoryboardShotEdit}
+                    onLoadVoiceOptions={onLoadVoiceOptions}
                     storyboardPromptVersion={assetId && selectedVersionId ? {
                       projectId, assetId, versionId: selectedVersionId,
                     } : undefined}

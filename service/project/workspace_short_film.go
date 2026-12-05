@@ -213,23 +213,9 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		}
 		duration := shot["duration"]
 		capture := firstPresent(shot["capture_duration"], duration)
-		videoMetadata := map[string]any{
-			"shot_id": shotID, "shot_image_mode": mode, "reference_node_ids": frames,
-			"shared_start_shot_id": shared, "required_duration_values": []any{capture},
-		}
+		videoDependencies := []any{}
 		if continues {
-			videoMetadata["dependency_node_ids"] = []any{previousVideoID}
-		}
-		videoDraft := map[string]any{"param_values": map[string]any{
-			"aspectRatio": aspectRatio, "duration": capture,
-		}}
-		attachShortFilmVisualReferences(videoDraft, videoMetadata, references, canvasStringList(shot["reference_keys"]), "video", true)
-		previousVideoID = add(videoPower, "shot", shotID, title, videoMetadata, videoDraft)
-		clip := map[string]any{"id": shotID, "title": title, "duration": duration, "original_volume": 0}
-		if voiceMode == storyboardProductionNative {
-			clip["original_volume"] = 1
-		} else if voiceMode == storyboardProductionAuto {
-			clip["original_volume"] = 0.35
+			videoDependencies = append(videoDependencies, previousVideoID)
 		}
 		speechTracks, subtitleTracks := []any{}, []any{}
 		for _, raw := range sliceValue(shot["speech"]) {
@@ -240,8 +226,13 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 					return nil, fmt.Errorf("分镜要求另行配音，请配置语音合成能力")
 				}
 				voice := firstText(voices[textValue(line["character_id"])], document["narrator_voice"])
-				add(speechPower, "speech", lineID, title+" 配音",
-					map[string]any{"shot_id": shotID, "start_time": line["start_time"]},
+				speechNodeID := add(speechPower, "speech", lineID, title+" 配音",
+					map[string]any{
+						"shot_id":      shotID,
+						"start_time":   line["start_time"],
+						"speech_kind":  line["kind"],
+						"speaker_mode": line["speaker_mode"],
+					},
 					map[string]any{"param_values": map[string]any{"voice": voice}})
 				if line["kind"] == "narration" {
 					audioTracks = append(audioTracks, map[string]any{
@@ -249,6 +240,9 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 						"start_time": elapsed + canvasFloat64Value(line["start_time"]),
 					})
 				} else {
+					if textValue(line["speaker_mode"]) != "offscreen" {
+						videoDependencies = append(videoDependencies, speechNodeID)
+					}
 					speechTracks = append(speechTracks, map[string]any{
 						"id": lineID, "kind": "dialogue", "text": line["text"], "fit": "strict",
 						"character_id": line["character_id"], "start_time": line["start_time"],
@@ -261,6 +255,24 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 					"text": firstText(line["subtitle_text"], line["text"]), "start_time": line["start_time"],
 				})
 			}
+		}
+		videoMetadata := map[string]any{
+			"shot_id": shotID, "shot_image_mode": mode, "reference_node_ids": frames,
+			"shared_start_shot_id": shared, "required_duration_values": []any{capture},
+		}
+		if len(videoDependencies) > 0 {
+			videoMetadata["dependency_node_ids"] = videoDependencies
+		}
+		videoDraft := map[string]any{"param_values": map[string]any{
+			"aspectRatio": aspectRatio, "duration": capture,
+		}}
+		attachShortFilmVisualReferences(videoDraft, videoMetadata, references, canvasStringList(shot["reference_keys"]), "video", true)
+		previousVideoID = add(videoPower, "shot", shotID, title, videoMetadata, videoDraft)
+		clip := map[string]any{"id": shotID, "title": title, "duration": duration, "original_volume": 0}
+		if voiceMode == storyboardProductionNative {
+			clip["original_volume"] = 1
+		} else if voiceMode == storyboardProductionAuto {
+			clip["original_volume"] = 0.35
 		}
 		if subtitles {
 			for _, raw := range sliceValue(shot["captions"]) {

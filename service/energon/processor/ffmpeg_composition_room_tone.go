@@ -90,6 +90,7 @@ func prepareFFmpegCompositionRoomTone(ctx context.Context, clips []ffmpegPrepare
 		fromNext := transition.RoomToneFromNextMS >= 100 && transition.RoomToneFromNextMS <= 900
 		fromPrevious := transition.CarryRoomTone && transition.SoundLeadMS >= 100 && transition.SoundLeadMS <= 900
 		if (!fromNext && !transition.CarryRoomTone) || transition.Type != botprotocol.VideoTransitionNone ||
+			previous.AmbientBed.enabled || next.AmbientBed.enabled || previous.SuppressOriginalVocals || next.SuppressOriginalVocals ||
 			previous.Clip.SourceStart != 0 || next.Clip.SourceStart != 0 ||
 			previous.OriginalAudioInputIndex != previous.VisualVideoInputIndex || next.OriginalAudioInputIndex != next.VisualVideoInputIndex ||
 			!previous.HasOriginalAudio || !next.HasOriginalAudio || previous.Clip.OriginalVolume <= 0 || next.Clip.OriginalVolume <= 0 {

@@ -98,7 +98,19 @@ func BuildStoryboardProductionPrompt(
 				points.incomingMotion = requiredString(previousHandoff, "outgoing_motion")
 				points.incomingCamera = requiredString(previousHandoff, "camera_through")
 				if shot["continue_previous"] == true {
-					points.previousMaterials = storyboardStringItems(previous["material_ids"])
+					seenPrev := map[string]bool{}
+					for prevIdx := index - 1; prevIdx >= 0; prevIdx-- {
+						prevShot := shots[prevIdx].(map[string]any)
+						for _, mid := range storyboardStringItems(prevShot["material_ids"]) {
+							if !seenPrev[mid] {
+								seenPrev[mid] = true
+								points.previousMaterials = append(points.previousMaterials, mid)
+							}
+						}
+						if prevShot["continue_previous"] != true {
+							break
+						}
+					}
 				}
 			}
 			if index+1 < len(shots) {
@@ -231,6 +243,7 @@ type storyboardProductionContext struct {
 	stylePrompt   string
 	aspectRatio   string
 	narratorVoice string
+	voiceMode     string
 	materials     map[string]map[string]any
 	references    map[string]map[string]any
 }
@@ -265,6 +278,7 @@ func storyboardProductionContextFromDocument(document map[string]any) storyboard
 		stylePrompt:   requiredString(document, "style_prompt"),
 		aspectRatio:   aspectRatio,
 		narratorVoice: requiredString(document, "narrator_voice"),
+		voiceMode:     strings.ToLower(requiredString(mapField(document, "production_plan"), "voice_mode")),
 		materials:     materials,
 		references:    references,
 	}
@@ -398,6 +412,9 @@ func storyboardShotImageProductionPrompt(
 		"只表现本帧状态与静态构图，不把动作过程同时画入一张图",
 		"只生成一个完整画面，不出现字幕、对白文字、水印或界面元素",
 	)
+	if storyboardProductionHasMaterial(context, shot, "prop") {
+		parts = append(parts, "每个道具按既定数量与当前状态呈现，不复制或凭空多出同类物件")
+	}
 	if hasCharacters {
 		parts = append(parts, storyboardProductionFaceRule(), "人物身份、服装、姿态与持物按本帧状态呈现，不因素材设定改变构图或提前执行动作")
 	}
@@ -457,7 +474,11 @@ func storyboardShotVideoProductionPrompt(
 	state := mapField(shot, "continuity_state")
 	entry := requiredString(state, "entry")
 	if !continues && (!hasStart || editablePrompt == "" && !points.matchAction) {
-		parts = append(parts, storyboardProductionClause("起拍状态", entry))
+		videoEntry := entry
+		if hasStart {
+			videoEntry = stripStoryboardSceneCutPrefix(videoEntry)
+		}
+		parts = append(parts, storyboardProductionClause("起拍状态", videoEntry))
 	}
 	parts = append(parts, storyboardContinuityActions(state))
 	if editablePrompt == "" && !points.matchAction && !continues {
@@ -507,12 +528,12 @@ func storyboardShotVideoProductionPrompt(
 		"一镜到底，不另切机位；保持场内轴线，人物视线与持物随既定动作变化。",
 	)
 	if hasStart {
-		parts = append(parts, "视觉风格、主体外观、材质与光线承接首帧；只按本镜要求发生变化；画外声音不引入新的画面主体。")
+		parts = append(parts, "第 0 秒严格锁定首帧画面与人物站位，严禁开场瞬间切景、跳帧或重绘构图；视觉风格、主体外观、材质与光线承接首帧，只按本镜要求发生变化；严禁凭空新增、复制或无故抹除首帧中已有的物件，首帧中未参与本镜动作的背景或已放好物件保持静止原状不动，未安排放手的持物保持在手中；严格遵守现实物理与人体常识，肢体五官结构自然无畸变，手与道具接触准确无穿模无悬空，门窗与物体仅随真实外力运动，无倒放或瞬移；画外声音不引入新的画面主体。")
 	} else {
 		parts = append(parts, storyboardProductionVisualStyle(context))
 	}
 	parts = append(parts,
-		storyboardProductionMaterialClause(context, shot, hasStart, points.previousMaterials),
+		storyboardProductionMaterialClause(context, shot, hasStart, points.previousMaterials, action, end, editablePrompt),
 		storyboardProductionReferenceClause(context, storyboardStringItems(shot["reference_keys"])),
 	)
 	if !hasStart {
@@ -528,11 +549,13 @@ func storyboardShotVideoProductionPrompt(
 	}
 	if nativeAudio && context.workType != botmodel.StoryboardWorkTypeMV {
 		parts = append(parts, storyboardNativeAudioPrompt(context, shot))
+	} else if context.voiceMode == "auto" && context.workType != botmodel.StoryboardWorkTypeMV {
+		parts = append(parts, storyboardSeparateDubbingAudioPrompt(context, shot))
 	} else {
 		parts = append(parts, "不生成可辨识对白、旁白或背景音乐；仅保留明确安排的表演声，完全静音要求优先。")
 	}
 	if points.sound != "" {
-		parts = append(parts, storyboardProductionClause("同场现场声", points.sound), "声源与混响一致，不在段首段尾另加开场、收尾或淡出。")
+		parts = append(parts, storyboardProductionClause("同场现场声", points.sound), "仅保持上述持续底声与混响一致；一次性动作声只在当前节拍对应动作发生时出现，不重放上一段已完成动作的声音，声源与混响一致，不在段首段尾另加开场、收尾或淡出。")
 	}
 	if context.workType == botmodel.StoryboardWorkTypeMV {
 		parts = append(parts, "歌曲由后期主音轨承载；画面角色不因歌曲含有人声而张嘴或对口型，只有明确安排出镜演唱时才演唱。")
@@ -567,7 +590,7 @@ func storyboardNativeAudioPrompt(context storyboardProductionContext, shot map[s
 		if voice != "" {
 			mode += "；声音设定：" + voice
 		}
-		parts = append(parts, fmt.Sprintf("台词起点 %v 秒，%s（%s）：%q", line["start_time"], speaker, mode, text))
+		parts = append(parts, fmt.Sprintf("台词起点 %s 秒，%s（%s）：%q", formatStoryboardSeconds(line["start_time"]), speaker, mode, text))
 	}
 	if len(parts) == 1 {
 		parts = append(parts, "本镜没有台词或旁白，不做说话口型。")
@@ -575,6 +598,73 @@ func storyboardNativeAudioPrompt(context storyboardProductionContext, shot map[s
 		parts[0] += "以下是完整台词，按起点原词说完，不跨镜断句。"
 	}
 	return strings.Join(parts, "\n")
+}
+
+func storyboardSeparateDubbingAudioPrompt(context storyboardProductionContext, shot map[string]any) string {
+	parts := []string{
+		"声音方式：独立配音（严禁视频原声出现任何人声）。不生成可辨识对白、旁白或背景音乐；本镜仅保留纯环境底声与动作物理音效，严禁生成任何说话声、呢喃或气声，避免与后期独立配音重叠重影。",
+	}
+	speech, _ := storyboardValueItems(shot["speech"])
+	var visibleCues []string
+	for _, raw := range speech {
+		line, _ := raw.(map[string]any)
+		text := requiredString(line, "text")
+		if text == "" || requiredString(line, "kind") == "narration" || requiredString(line, "speaker_mode") == "offscreen" {
+			continue
+		}
+		actor := context.materials[requiredString(line, "character_id")]
+		speaker := firstStoryboardText(requiredString(actor, "name"), requiredString(line, "offscreen_speaker"), requiredString(line, "character_id"))
+		visibleCues = append(visibleCues, fmt.Sprintf("第 %s 秒起，%s自然开口做无声说话口型（不发人声）", formatStoryboardSeconds(line["start_time"]), speaker))
+	}
+	if len(visibleCues) == 0 {
+		parts = append(parts, "本镜无出镜台词，人物保持闭口自然表演，不发出人声。")
+	} else {
+		parts = append(parts, "出镜角色仅在以下时刻做无声自然口型配合后期配音，严禁发出任何真实人声："+strings.Join(visibleCues, "；"))
+	}
+	return strings.Join(parts, "\n")
+}
+
+// stripStoryboardSceneCutPrefix removes transition wording such as "场景转至..."
+// from a first-frame video entry description so video models do not cut away from frame 0.
+func stripStoryboardSceneCutPrefix(entry string) string {
+	text := strings.TrimSpace(entry)
+	if text == "" {
+		return ""
+	}
+	clauses := strings.FieldsFunc(text, func(r rune) bool {
+		return r == '；' || r == ';'
+	})
+	kept := make([]string, 0, len(clauses))
+	for index, raw := range clauses {
+		clause := strings.TrimSpace(raw)
+		if clause == "" {
+			continue
+		}
+		if index == 0 && (strings.Contains(clause, "场景转至") ||
+			strings.Contains(clause, "场景切至") ||
+			strings.Contains(clause, "画面转至") ||
+			strings.Contains(clause, "画面切至") ||
+			strings.Contains(clause, "镜头切至") ||
+			strings.Contains(clause, "镜头转至")) {
+			continue
+		}
+		kept = append(kept, clause)
+	}
+	if len(kept) == 0 {
+		return text
+	}
+	return strings.Join(kept, "；")
+}
+
+func formatStoryboardSeconds(value any) string {
+	if seconds, ok := numberValue(value); ok {
+		rounded := float64(int64(seconds*100+0.5)) / 100
+		if seconds < 0 {
+			rounded = float64(int64(seconds*100-0.5)) / 100
+		}
+		return strconv.FormatFloat(rounded, 'f', -1, 64)
+	}
+	return fmt.Sprintf("%v", value)
 }
 
 func storyboardEditableProductionParts(editablePrompt string, generatedParts ...string) []string {
@@ -623,17 +713,24 @@ func storyboardPerformanceRemainder(action string, shot map[string]any) string {
 	return storyboardPerformanceLine(endTime, float64(duration), "承接最后一拍的结果，以自然速度延续已安排的反应、对白或运动；除已排动作外，手和物件保持原有接触关系，不另起操作。")
 }
 
-func storyboardProductionMaterialClause(context storyboardProductionContext, shot map[string]any, boundEndpoints bool, previousMaterials []string) string {
+func storyboardProductionMaterialClause(context storyboardProductionContext, shot map[string]any, boundEndpoints bool, previousMaterials []string, activeContext ...string) string {
+	continues := boundEndpoints && shot["continue_previous"] == true
+	activeHaystack := strings.Join(activeContext, "\n")
 	descriptions := make([]string, 0)
 	for _, id := range storyboardStringItems(shot["material_ids"]) {
 		material := context.materials[id]
 		if material == nil {
 			continue
 		}
-		if boundEndpoints && requiredString(material, "type") == "scene" {
+		matType := requiredString(material, "type")
+		if boundEndpoints && matType == "scene" {
 			continue
 		}
-		label := fmt.Sprintf("%s“%s”", storyboardProductionMaterialLabel(requiredString(material, "type")), requiredString(material, "name"))
+		name := requiredString(material, "name")
+		if continues && matType == "prop" && slices.Contains(previousMaterials, id) && strings.TrimSpace(activeHaystack) != "" && !storyboardPropActiveInShot(name, activeHaystack) {
+			continue
+		}
+		label := fmt.Sprintf("%s“%s”", storyboardProductionMaterialLabel(matType), name)
 		if prompt := requiredString(material, "prompt"); prompt != "" && !(boundEndpoints && slices.Contains(previousMaterials, id)) {
 			label += "：" + prompt
 		}
@@ -646,6 +743,21 @@ func storyboardProductionMaterialClause(context storyboardProductionContext, sho
 		return "主体以本镜构图为准，不得从其他镜头擅自带入主体"
 	}
 	return "本镜素材设定（只约束稳定外观；姿态、道具状态和内容以本拍为准；出画范围以当前构图为准，不要求全部入画）：" + strings.Join(descriptions, "；") + "；未列出的主体不得擅自出现"
+}
+
+func storyboardPropActiveInShot(propName, haystack string) bool {
+	target := strings.TrimSpace(propName)
+	if target == "" {
+		return false
+	}
+	if strings.Contains(haystack, target) {
+		return true
+	}
+	runes := []rune(target)
+	if len(runes) >= 3 && strings.Contains(haystack, string(runes[len(runes)-2:])) {
+		return true
+	}
+	return false
 }
 
 func storyboardProductionReferenceClause(context storyboardProductionContext, keys []string) string {
@@ -710,9 +822,9 @@ func storyboardProductionVideoInputRule(shot map[string]any, mode, referenceMode
 		switch mode {
 		case botmodel.StoryboardShotImageFirstFrame:
 			if shot["continue_previous"] == true {
-				return "第一张是上一段视频实际末帧，参考其当前姿态与构图沿原动作接演；没有固定尾图。"
+				return "第一张是上一段视频实际末帧，严格承接其当前姿态、机位与构图沿原动作接演；其余图片仅参考角色、道具、产品与外观细节，没有固定尾图。"
 			}
-			return "第一张图片参考本镜起始画面，其余图片只参考外观；按已排动作接演。"
+			return "第一张图片参考本镜起始画面，严格按其构图与人物状态起拍；其余图片仅参考角色、道具、产品与外观细节，按已排动作接演。"
 		case botmodel.StoryboardShotImageLastFrame:
 			return "输入图片参考本镜结束状态，按节拍演到该状态。"
 		default:

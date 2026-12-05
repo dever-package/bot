@@ -447,9 +447,10 @@ func TestStoryboardReferencePromptVideoPlanRequiresBothNativeSlots(t *testing.T)
 	if err := inherited.consider(7, []energoninput.PowerParam{{Key: "referenceMode", Type: "option"}, images}, "first_last", true); err == nil {
 		t.Fatal("an explicit frame mode on a source exposing the selector must still require frame inputs")
 	}
-	if err := selected.consider(6, []energoninput.PowerParam{images}, "first_last", true); err == nil {
-		t.Fatal("selecting a source does not authorize silently changing continuity semantics", err)
+	if err := selected.consider(6, []energoninput.PowerParam{images}, "first_last", true); err != nil || selected.openingUsage != "images" || selected.imageLimit != 2 {
+		t.Fatalf("selected reference-capable source must support continuous shots: %+v / %v", selected, err)
 	}
+	selected = canvasStoryboardVideoPlan{selectedSource: true}
 	if err := selected.consider(6, []energoninput.PowerParam{images}, "first_last", false); err != nil || selected.openingUsage != "images" {
 		t.Fatalf("independent shot lost reference-image support: %v / %v", selected, err)
 	}
@@ -461,8 +462,8 @@ func TestStoryboardReferencePromptVideoPlanRequiresBothNativeSlots(t *testing.T)
 		t.Fatalf("execution lost its planned source constraint: %#v, %v", resumed.StoryboardVideoPlan, err)
 	}
 	var closing canvasStoryboardVideoPlan
-	if err := closing.consider(1, []energoninput.PowerParam{images}, "first_frame", true); err == nil {
-		t.Fatal("single-frame continuity also forbids implicit reference guidance", err)
+	if err := closing.consider(1, []energoninput.PowerParam{images}, "first_frame", true); err != nil || closing.openingUsage != "images" {
+		t.Fatalf("single-frame continuity must support reference-capable sources: %+v / %v", closing, err)
 	}
 	closing = canvasStoryboardVideoPlan{}
 	if err := closing.consider(2, []energoninput.PowerParam{first}, "first_frame", true); err != nil || closing.openingUsage != "firstFrame" {
@@ -487,7 +488,7 @@ func TestStoryboardReferencePromptNativeTransition(t *testing.T) {
 		{"references preserve shared images", "references", "references", true, true, true, false},
 		{"independent references stay images", "references", "references", true, true, false, false},
 		{"opening only", "", "references", true, false, false, false},
-		{"shared opening only", "", "references", true, false, true, true},
+		{"shared opening only", "", "references", true, false, true, false},
 		{"requested transition with just an opening", "transition", "references", false, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -658,6 +659,20 @@ func TestStoryboardReferencePromptContinuousSourcePrefersNativeFrames(t *testing
 				}
 			}
 		}
+	}
+	multiRefParams := []energoninput.PowerParam{
+		{Key: "referenceMode", Type: "option"},
+		{Key: "firstFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "frames"},
+		{Key: "lastFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "frames"},
+		{Key: "images", Type: "files", MaxFiles: 10, AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "references"},
+	}
+	extraPlan := canvasStoryboardVideoPlan{selectedSource: true, hasExtraImageRefs: true}
+	if err := extraPlan.consider(9, multiRefParams, "first_frame", true); err != nil || extraPlan.referenceMode != "references" || extraPlan.openingUsage != "images" || extraPlan.imageLimit != 10 {
+		t.Fatalf("extra uploaded references should route to references when source supports multi-image: %+v / %v", extraPlan, err)
+	}
+	lockedFrames := canvasStoryboardVideoPlan{selectedSource: true, hasExtraImageRefs: true, requestedMode: "frames"}
+	if err := lockedFrames.consider(9, multiRefParams, "first_frame", true); err != nil || lockedFrames.referenceMode != "frames" || lockedFrames.openingUsage != "firstFrame" {
+		t.Fatalf("explicit frames selection must override extra-reference auto switch: %+v / %v", lockedFrames, err)
 	}
 }
 
@@ -1206,5 +1221,138 @@ func TestStoryboardReferencePromptContinuationUsesCurrentVideoReceipt(t *testing
 	ref, ok := canvasNodeCurrentAssetReference(parent.ID, results, canvas)
 	if !ok || ref.ReferenceID != 9 || ref.VersionID != 11 {
 		t.Fatalf("used the stale canvas video instead of this run: %+v", ref)
+	}
+}
+
+func TestStoryboardReferencePromptMultiImageRouting(t *testing.T) {
+	refs := []energoninput.MediaReference{
+		{Kind: "image", URL: "/ref-1.jpg", Usage: "images"},
+		{Kind: "image", URL: "/start.jpg", Usage: "firstFrame", StrictUsage: true, Required: true},
+		{Kind: "image", URL: "/start.jpg", Usage: "images"},
+		{Kind: "image", URL: "/ref-2.jpg", Usage: "images"},
+		{Kind: "image", URL: "/ref-3.jpg", Usage: "images"},
+		{Kind: "image", URL: "/ref-4.jpg", Usage: "images"},
+		{Kind: "video", URL: "/motion.mp4", Usage: "video"},
+	}
+
+	framesNode := canvasRunNode{
+		StoryboardItem:      map[string]any{"item_type": "shot", "shot_image_mode": "first_frame"},
+		StoryboardVideoPlan: canvasStoryboardVideoPlan{openingUsage: canvasMediaUsageFirstFrame},
+	}
+	frameBound, err := prepareCanvasStoryboardVideoReferences(framesNode, refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frameURLs []string
+	for _, item := range frameBound {
+		frameURLs = append(frameURLs, item.Kind+":"+item.Usage+":"+item.URL)
+	}
+	if !reflect.DeepEqual(frameURLs, []string{"image:firstFrame:/start.jpg", "video:video:/motion.mp4"}) {
+		t.Fatalf("frames model must strip extra non-frame uploaded images: %v", frameURLs)
+	}
+
+	refNode := canvasRunNode{
+		StoryboardItem:      map[string]any{"item_type": "shot", "shot_image_mode": "first_frame"},
+		StoryboardVideoPlan: canvasStoryboardVideoPlan{openingUsage: canvasMediaUsageReference, referenceMode: "references", imageLimit: 4},
+	}
+	refBound, err := prepareCanvasStoryboardVideoReferences(refNode, refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refURLs []string
+	for _, item := range refBound {
+		refURLs = append(refURLs, item.Kind+":"+item.Usage+":"+item.URL)
+	}
+	want := []string{
+		"image:images:/start.jpg",
+		"image:images:/ref-1.jpg",
+		"image:images:/ref-2.jpg",
+		"image:images:/ref-3.jpg",
+		"video:video:/motion.mp4",
+	}
+	if !reflect.DeepEqual(refURLs, want) {
+		t.Fatalf("references model must keep opening first, deduplicate, and cap to imageLimit: got %v, want %v", refURLs, want)
+	}
+}
+
+func TestStoryboardReferencePromptRegenerateStripsOwnDerivedContext(t *testing.T) {
+	board := canvasRunNode{ID: "board-1", OutputType: "storyboard"}
+	canvas := map[string]any{
+		"nodes": []any{
+			map[string]any{"id": "board-1", "type": "power", "output_type": "storyboard"},
+			map[string]any{"id": "grp-chars", "type": "group", "group": map[string]any{"origin": "script"}},
+			map[string]any{"id": "char-1", "type": "power", "group_id": "grp-chars", "storyboard_item": map[string]any{"source_node_id": "board-1", "item_type": "character", "item_id": "c1"}},
+			map[string]any{"id": "user-upload", "type": "asset"},
+		},
+		"edges": []any{
+			map[string]any{"from": "grp-chars", "to": "board-1", "purpose": canvasEdgePurposeStructure},
+			map[string]any{"from": "user-upload", "to": "board-1", "purpose": canvasEdgePurposeDependency},
+		},
+	}
+	prev := map[string]any{
+		"sources": []any{
+			map[string]any{"node_id": "grp-chars", "sources": []any{map[string]any{"node_id": "char-1", "images": []any{"/derived.png"}}}},
+			map[string]any{"node_id": "user-upload", "images": []any{"/user-ref.jpg"}},
+		},
+	}
+	cleaned := mapValue(stripCanvasStoryboardDerivedContext(board, canvas, prev))
+	sources := sliceValue(cleaned["sources"])
+	if len(sources) != 1 || textValue(mapValue(sources[0])["node_id"]) != "user-upload" {
+		t.Fatalf("storyboard regenerate must strip own derived material nodes while preserving user uploads: %#v", cleaned)
+	}
+}
+
+func TestStoryboardReferencePromptHiddenFrameAutoSchedule(t *testing.T) {
+	makeCanvas := func(actorReady, frameReady bool) map[string]any {
+		actor := map[string]any{
+			"id": "actor-1", "type": "power", "title": "林夏",
+			"power":           map[string]any{"id": 1, "kind": "image"},
+			"storyboard_item": map[string]any{"source_node_id": "board-1", "item_type": "character", "item_id": "c1"},
+		}
+		if actorReady {
+			actor["result_output"] = map[string]any{"images": []any{"https://example.invalid/actor.png"}}
+		}
+		frame := map[string]any{
+			"id": "frame-1", "type": "power", "title": "镜头 1 首帧",
+			"power":           map[string]any{"id": 1, "kind": "image"},
+			"storyboard_item": map[string]any{"source_node_id": "board-1", "item_type": "shot_image", "item_id": "start:s1", "shot_image_mode": "first_frame", "reference_node_ids": []any{"actor-1"}},
+		}
+		if frameReady {
+			frame["result_output"] = map[string]any{"images": []any{"https://example.invalid/frame.png"}}
+		}
+		return map[string]any{
+			"nodes": []any{
+				map[string]any{"id": "board-1", "type": "power", "output_type": "storyboard"},
+				actor,
+				frame,
+				map[string]any{"id": "grp-shots", "type": "group", "group": map[string]any{"origin": "script", "sync_key": "shots"}},
+				map[string]any{
+					"id": "shot-1", "type": "power", "title": "镜头 1", "group_id": "grp-shots",
+					"power":           map[string]any{"id": 2, "kind": "video"},
+					"storyboard_item": map[string]any{"source_node_id": "board-1", "item_type": "shot", "item_id": "s1", "reference_node_ids": []any{"frame-1"}},
+				},
+			},
+			"edges": []any{},
+		}
+	}
+
+	// Missing visible actor material must report the visible actor title, not the hidden shot_image.
+	_, err := (WorkspaceService{}).prepareCanvasStoryboardHiddenFramePrerequisites(context.Background(), 0, CanvasRunRequest{
+		StartNodeID: "shot-1",
+		SingleNode:  true,
+		Canvas:      makeCanvas(false, false),
+	})
+	if err == nil || !strings.Contains(err.Error(), "林夏") {
+		t.Fatalf("expected missing visible material error for 林夏, got: %v", err)
+	}
+
+	// Ready actor + already-present frame-1 must keep request untouched (fast path).
+	fast, err := (WorkspaceService{}).prepareCanvasStoryboardHiddenFramePrerequisites(context.Background(), 0, CanvasRunRequest{
+		StartNodeID: "shot-1",
+		SingleNode:  true,
+		Canvas:      makeCanvas(true, true),
+	})
+	if err != nil || fast.StartNodeID != "shot-1" || !fast.SingleNode || fast.ExecutionScope != "" {
+		t.Fatalf("ready hidden frame must take fast path: %+v / %v", fast, err)
 	}
 }

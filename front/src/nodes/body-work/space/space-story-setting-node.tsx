@@ -3,7 +3,13 @@ import { AlertCircle, ChevronDown, Loader2, Maximize2, Play, Square, Users } fro
 import { settingNodeDocument } from "./space-setting-model";
 import { StoryboardMaterialDialog } from "./space-storyboard-material-dialog";
 import { STORYBOARD_MATERIAL_LABELS } from "./space-storyboard-material";
-import { createStoryboardMaterial, type StoryboardMaterial } from "./space-storyboard";
+import {
+  createStoryboardMaterial,
+  STORYBOARD_VOICE_MODE_LABELS,
+  STORYBOARD_VOICE_MODES,
+  type StoryboardMaterial,
+  type StoryboardVoiceMode,
+} from "./space-storyboard";
 import type {
   StoryboardWorkspaceData,
   StoryboardWorkspaceGroupData,
@@ -50,6 +56,19 @@ export function StorySettingNodeContent({ workspace, readonly, node, onOpenDetai
     }
   };
 
+  const saveVoiceMode = async (voiceMode: StoryboardVoiceMode) => {
+    if (!document) return;
+    setSaving(true);
+    setError("");
+    try {
+      await node.onSettingVoiceMode(node.id, voiceMode);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "保存默认配音方式失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const status = running
     ? { text: workspace?.currentNodeTitle ? `正在生成 ${workspace.currentNodeTitle}…` : "正在生成形象…", tone: "running" }
     : error
@@ -69,6 +88,26 @@ export function StorySettingNodeContent({ workspace, readonly, node, onOpenDetai
           ) : null}
         </span>
         <span className="ws-story-setting-actions">
+          {document ? (
+            <label
+              className="ws-story-setting-voice nodrag nopan"
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <span>配音</span>
+              <select
+                aria-label="默认配音方式"
+                value={document.voice_mode || "native"}
+                disabled={readonly || running || saving}
+                onChange={(event) => void saveVoiceMode(event.target.value as StoryboardVoiceMode)}
+              >
+                {STORYBOARD_VOICE_MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {STORYBOARD_VOICE_MODE_LABELS[mode]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           {workspace ? (
             <StorySettingRunAction workspace={workspace} groups={groups} pending={pending} readonly={readonly} />
           ) : null}

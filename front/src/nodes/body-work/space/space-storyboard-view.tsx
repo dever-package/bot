@@ -16,6 +16,8 @@ import {
   STORYBOARD_ASPECT_RATIOS,
   STORYBOARD_VISUAL_MODES,
   STORYBOARD_VISUAL_MODE_LABELS,
+  STORYBOARD_VOICE_MODES,
+  STORYBOARD_VOICE_MODE_LABELS,
   createStoryboardMaterial,
   createStoryboardShot,
   isStoryboardConfirmed,
@@ -30,6 +32,7 @@ import {
   type StoryboardMaterialType,
   type StoryboardEditorFocus,
   type StoryboardShot,
+  type StoryboardVoiceMode,
 } from "./space-storyboard";
 import {
   moveOrderedItemById,
@@ -42,6 +45,7 @@ import {
 } from "./space-reference-content";
 import type {
   ComposerAssetItem,
+  PowerParamOption,
   SpaceCanvasNode,
   StoryboardReferencePurposeSpec,
   StoryboardWorkTypeSpec,
@@ -78,6 +82,7 @@ export function StoryboardView({
   onCreateRevision,
   onGenerateShot,
   onSaveShotEdit,
+  loadVoiceOptions,
   promptVersion,
   productionGroups,
   workflowAction = "",
@@ -106,6 +111,7 @@ export function StoryboardView({
     instruction: string,
   ) => Promise<void>;
   onSaveShotEdit?: (storyboard: StoryboardDocument) => Promise<void>;
+  loadVoiceOptions?: () => Promise<PowerParamOption[]>;
   promptVersion?: StoryboardPromptVersion;
   productionGroups?: StoryboardWorkspaceGroupData[];
   workflowAction?: StoryboardWorkflowAction;
@@ -184,6 +190,47 @@ export function StoryboardView({
       ),
     [draft.shots],
   );
+  const speakingCharacters = useMemo(() => {
+    const ids = new Set<string>();
+    for (const shot of draft.shots) {
+      for (const speech of shot.speech) {
+        if (speech.kind === "dialogue" && speech.text.trim() && speech.character_id) {
+          ids.add(speech.character_id);
+        }
+      }
+    }
+    return draft.materials.filter(
+      (material) => material.type === "character" && ids.has(material.id),
+    );
+  }, [draft.materials, draft.shots]);
+  const [voiceOptions, setVoiceOptions] = useState<PowerParamOption[] | null>(null);
+  const [voiceOptionsError, setVoiceOptionsError] = useState("");
+  const needsVoiceOptions =
+    Boolean(loadVoiceOptions) &&
+    (draft.production_plan.voice_mode === "auto" ||
+      hasNarration ||
+      Boolean(draft.narrator_voice));
+
+  useEffect(() => {
+    if (!needsVoiceOptions || !loadVoiceOptions || voiceOptions !== null) return;
+    let active = true;
+    loadVoiceOptions()
+      .then((options) => {
+        if (active) {
+          setVoiceOptions(options);
+          setVoiceOptionsError("");
+        }
+      })
+      .catch((cause) => {
+        if (active) {
+          setVoiceOptions([]);
+          setVoiceOptionsError(cause instanceof Error ? cause.message : "读取音色失败");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadVoiceOptions, needsVoiceOptions, voiceOptions]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -585,7 +632,7 @@ export function StoryboardView({
 
         <section className="ws-storyboard-basic-settings">
           {renderWorkspace && <h3 className="ws-storyboard-visual-settings-title">画面设置</h3>}
-          {sharedSetting && <p>画风、画幅及人物形象由画布上的“设定”统一管理，各章共用。</p>}
+          {sharedSetting && <p>画风、画幅及人物形象由画布上的“设定”统一管理；配音方式与当前分镜角色音色可按需单独覆盖。</p>}
           <div className="ws-storyboard-global-settings">
             <label>
               <strong>
@@ -643,24 +690,220 @@ export function StoryboardView({
                 <span>{draft.aspect_ratio}</span>
               )}
             </label>
+            <label>
+              <strong>
+                <SpaceTooltip
+                  label={
+                    draft.work_type === "mv"
+                      ? "MV 分镜由主歌曲音轨承载，不单独配音"
+                      : sharedSetting
+                        ? "默认继承共用设定，可按当前分镜单独覆盖。独立配音会在保留视频环境底声的同时由语音能力单独生成对白。"
+                        : "视频原声直接由视频模型生成同期对白；独立配音仅保留视频背景与环境底声，由语音能力单独生成清晰对白。"
+                  }
+                >
+                  <span>配音方式</span>
+                </SpaceTooltip>
+              </strong>
+              {canEdit && draft.work_type !== "mv" ? (
+                <select
+                  className="nodrag nopan"
+                  aria-label="配音方式"
+                  value={draft.production_plan.voice_mode}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    const nextMode = event.target.value as StoryboardVoiceMode;
+                    const validSet =
+                      voiceOptions && voiceOptions.length > 0
+                        ? new Set(voiceOptions.map((option) => option.value))
+                        : null;
+                    updateDraft((current) => ({
+                      ...current,
+                      ...(nextMode === "auto" &&
+                      validSet &&
+                      current.narrator_voice &&
+                      !validSet.has(current.narrator_voice)
+                        ? { narrator_voice: "" }
+                        : {}),
+                      ...(nextMode === "auto" && validSet
+                        ? {
+                            materials: current.materials.map((item) =>
+                              item.type === "character" &&
+                              item.voice &&
+                              !validSet.has(item.voice)
+                                ? { ...item, voice: "" }
+                                : item,
+                            ),
+                          }
+                        : {}),
+                      production_plan: {
+                        ...current.production_plan,
+                        voice_mode: nextMode,
+                      },
+                    }));
+                  }}
+                >
+                  {STORYBOARD_VOICE_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {STORYBOARD_VOICE_MODE_LABELS[mode]}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span>
+                  {STORYBOARD_VOICE_MODE_LABELS[draft.production_plan.voice_mode]}
+                </span>
+              )}
+            </label>
+            {draft.production_plan.voice_mode === "auto"
+              ? speakingCharacters.map((character) => {
+                  const matchedOption = voiceOptions?.find(
+                    (option) => option.value === character.voice,
+                  );
+                  const currentLabel = matchedOption
+                    ? matchedOption.group
+                      ? `${matchedOption.group} · ${matchedOption.name}`
+                      : matchedOption.name
+                    : character.voice || "未配置";
+                  return (
+                    <label key={character.id}>
+                      <strong>
+                        {sharedSetting ? (
+                          <SpaceTooltip label="默认继承共用设定角色音色；在此调整仅覆盖当前分镜，不影响其他章节">
+                            <span>{character.name} · 音色</span>
+                          </SpaceTooltip>
+                        ) : (
+                          `${character.name} · 音色`
+                        )}
+                      </strong>
+                      {canEdit ? (
+                        loadVoiceOptions ? (
+                          voiceOptions && voiceOptions.length > 0 ? (
+                            <select
+                              className="nodrag nopan"
+                              aria-label={`${character.name}配音音色`}
+                              value={character.voice}
+                              disabled={disabled}
+                              onChange={(event) =>
+                                updateDraft((current) => ({
+                                  ...current,
+                                  materials: current.materials.map((item) =>
+                                    item.id === character.id
+                                      ? { ...item, voice: event.target.value }
+                                      : item,
+                                  ),
+                                }))
+                              }
+                            >
+                              <option value="">请选择音色</option>
+                              {character.voice && !matchedOption ? (
+                                <option value={character.voice}>
+                                  当前值（请改为配音音色）：{character.voice}
+                                </option>
+                              ) : null}
+                              {voiceOptions.map((option) => (
+                                <option key={option.id || option.value} value={option.value}>
+                                  {option.group ? `${option.group} · ${option.name}` : option.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <select className="nodrag nopan" value={character.voice} disabled>
+                              <option value={character.voice}>
+                                {voiceOptionsError
+                                  ? "读取音色失败"
+                                  : voiceOptions
+                                    ? character.voice || "无可用音色"
+                                    : "正在读取音色…"}
+                              </option>
+                            </select>
+                          )
+                        ) : (
+                          <input
+                            className="nodrag nopan"
+                            value={character.voice}
+                            placeholder="独立配音时必填"
+                            disabled={disabled}
+                            onChange={(event) =>
+                              updateDraft((current) => ({
+                                ...current,
+                                materials: current.materials.map((item) =>
+                                  item.id === character.id
+                                    ? { ...item, voice: event.target.value }
+                                    : item,
+                                ),
+                              }))
+                            }
+                          />
+                        )
+                      ) : (
+                        <span>{currentLabel}</span>
+                      )}
+                    </label>
+                  );
+                })
+              : null}
             {hasNarration || Boolean(draft.narrator_voice) ? (
               <label className="ws-storyboard-setting-wide">
                 <strong>旁白音色</strong>
                 {canEdit ? (
-                  <input
-                    className="nodrag nopan"
-                    value={draft.narrator_voice}
-                    placeholder="自动配音时必填"
-                    disabled={disabled}
-                    onChange={(event) =>
-                      updateDraft((current) => ({
-                        ...current,
-                        narrator_voice: event.target.value,
-                      }))
-                    }
-                  />
+                  loadVoiceOptions ? (
+                    voiceOptions && voiceOptions.length > 0 ? (
+                      <select
+                        className="nodrag nopan"
+                        aria-label="旁白音色"
+                        value={draft.narrator_voice}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          updateDraft((current) => ({
+                            ...current,
+                            narrator_voice: event.target.value,
+                          }))
+                        }
+                      >
+                        <option value="">暂不指定</option>
+                        {draft.narrator_voice &&
+                        !voiceOptions.some((option) => option.value === draft.narrator_voice) ? (
+                          <option value={draft.narrator_voice}>
+                            当前值：{draft.narrator_voice}
+                          </option>
+                        ) : null}
+                        {voiceOptions.map((option) => (
+                          <option key={option.id || option.value} value={option.value}>
+                            {option.group ? `${option.group} · ${option.name}` : option.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <select className="nodrag nopan" value={draft.narrator_voice} disabled>
+                        <option value={draft.narrator_voice}>
+                          {voiceOptionsError
+                            ? "读取音色失败"
+                            : voiceOptions
+                              ? draft.narrator_voice || "暂不指定"
+                              : "正在读取音色…"}
+                        </option>
+                      </select>
+                    )
+                  ) : (
+                    <input
+                      className="nodrag nopan"
+                      value={draft.narrator_voice}
+                      placeholder="自动配音时必填"
+                      disabled={disabled}
+                      onChange={(event) =>
+                        updateDraft((current) => ({
+                          ...current,
+                          narrator_voice: event.target.value,
+                        }))
+                      }
+                    />
+                  )
                 ) : (
-                  <span>{draft.narrator_voice || "未配置"}</span>
+                  <span>
+                    {voiceOptions?.find((option) => option.value === draft.narrator_voice)?.name ||
+                      draft.narrator_voice ||
+                      "未配置"}
+                  </span>
                 )}
               </label>
             ) : null}
@@ -813,6 +1056,7 @@ export function StoryboardView({
           creating={Boolean(creatingMaterial)}
           readonly={!canEdit || Boolean(sharedSetting)}
           usage={activeMaterialUsage}
+          loadVoiceOptions={loadVoiceOptions}
           existingNames={draft.materials
             .filter((material) => material.id !== activeMaterial.id)
             .map((material) => material.name)}

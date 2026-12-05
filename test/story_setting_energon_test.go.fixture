@@ -47,7 +47,7 @@ func TestStorySettingOutputIdentityAndStyle(t *testing.T) {
 				"visual_mode": "photoreal", "style_prompt": "真人", "aspect_ratio": "16:9", "narrator_voice": "",
 				"storyline": map[string]any{"setup": "旅人站在椅旁", "development": "拉开椅子", "payoff": "坐下"}, "production_plan": map[string]any{"voice_mode": "off", "subtitle_mode": "off"},
 				"materials": []any{actor, map[string]any{"id": "cup", "type": "prop", "name": "杯子", "prompt": "白色瓷杯"}},
-				"scene_timeline": map[string]any{"allow_camera_cuts": false, "continuous_camera_route": "", "opening_state": "旅人站在椅旁", "beats": []any{map[string]any{
+				"scene_timeline": map[string]any{"allow_camera_cuts": false, "continuous_camera_route": "", "staging_check": "椅子在旅人身边，拉开后才能坐下。", "opening_state": "旅人站在椅旁", "beats": []any{map[string]any{
 					"end_state": "旅人坐在椅上", "motion_at_end": "", "reset_state": "", "speech": []any{},
 					"cues": []any{map[string]any{"done_at": 2, "action": "旅人拉开椅子"}, map[string]any{"done_at": 5, "action": "旅人屈膝坐下"}},
 				}}},

@@ -14,13 +14,18 @@ import (
 
 const (
 	canvasExecutionScopeStoryboardFrame  = "storyboard_frame"
+	canvasExecutionScopeStoryboardShot   = "storyboard_shot"
 	canvasStoryboardFrameStartNodePrefix = "storyboard-frame-start:"
 )
+
+func isCanvasStoryboardScopedExecution(scope string) bool {
+	return scope == canvasExecutionScopeStoryboardFrame || scope == canvasExecutionScopeStoryboardShot
+}
 
 func (s WorkspaceService) prepareCanvasExecutionScope(ctx context.Context, projectID uint64, req CanvasRunRequest) (CanvasRunRequest, error) {
 	scope := strings.ToLower(strings.TrimSpace(req.ExecutionScope))
 	if scope == "" {
-		return req, nil
+		return s.prepareCanvasStoryboardHiddenFramePrerequisites(ctx, projectID, req)
 	}
 	if scope == canvasExecutionScopeShortFilm {
 		req.ExecutionScope = scope
@@ -31,6 +36,184 @@ func (s WorkspaceService) prepareCanvasExecutionScope(ctx context.Context, proje
 	}
 	req.ExecutionScope = scope
 	return s.prepareCanvasStoryboardFrameRun(ctx, projectID, req)
+}
+
+// 镜头参考图组隐藏后，单独执行镜头视频组或单个镜头视频时，自动把同分镜下缺失/失效的
+// shot_image 前置帧纳入本次执行图，按依赖顺序先出帧再跑视频。
+func (s WorkspaceService) prepareCanvasStoryboardHiddenFramePrerequisites(ctx context.Context, projectID uint64, req CanvasRunRequest) (CanvasRunRequest, error) {
+	if !req.SingleNode {
+		return req, nil
+	}
+	nodes, _, err := parseCanvasRunGraph(req.Canvas)
+	if err != nil {
+		return req, nil
+	}
+	nodesByID := canvasRunNodeMap(nodes)
+	startNodeID := strings.TrimSpace(req.StartNodeID)
+	startNode, exists := nodesByID[startNodeID]
+	if !exists {
+		return req, nil
+	}
+
+	var targets []canvasRunNode
+	switch {
+	case startNode.Type == "power" && canvasStoryboardItemType(startNode) == "shot":
+		targets = []canvasRunNode{startNode}
+	case startNode.Type == "group" && startNode.GroupOrigin == "script":
+		groupRaw := canvasNodeByID(startNode.ID, req.Canvas)
+		syncKey := firstText(valueAtPath(groupRaw, "group", "sync_key"), valueAtPath(groupRaw, "group", "syncKey"))
+		if syncKey != "shots" {
+			return req, nil
+		}
+		allowed := map[string]bool{}
+		for _, id := range req.TargetNodeIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				allowed[trimmed] = true
+			}
+		}
+		for _, node := range nodes {
+			if node.GroupID != startNode.ID || !isRunnableCanvasNode(node) {
+				continue
+			}
+			if len(allowed) > 0 && !allowed[node.ID] {
+				continue
+			}
+			targets = append(targets, node)
+		}
+	default:
+		return req, nil
+	}
+	if len(targets) == 0 {
+		return req, nil
+	}
+
+	sourceNodeID := canvasStoryboardSourceNodeID(targets[0])
+	if sourceNodeID == "" {
+		return req, nil
+	}
+	if _, exists := nodesByID[sourceNodeID]; !exists {
+		return req, nil
+	}
+
+	// 收集目标镜头依赖链上的所有同分镜 shot_image 节点。
+	hiddenFrames := make([]canvasRunNode, 0)
+	seenFrames := map[string]bool{}
+	var collectFrames func(node canvasRunNode)
+	collectFrames = func(node canvasRunNode) {
+		for _, srcID := range canvasStoryboardFrameSourceIDs(node, req.Canvas) {
+			if seenFrames[srcID] {
+				continue
+			}
+			src, ok := nodesByID[srcID]
+			if !ok {
+				continue
+			}
+			if canvasStoryboardItemType(src) == "shot_image" && canvasStoryboardSourceNodeID(src) == sourceNodeID {
+				seenFrames[srcID] = true
+				collectFrames(src)
+				hiddenFrames = append(hiddenFrames, src)
+			}
+		}
+	}
+	for _, target := range targets {
+		collectFrames(target)
+	}
+	if len(hiddenFrames) == 0 {
+		return req, nil
+	}
+
+	resultSources := make([]canvasRunNode, 0, len(hiddenFrames)+len(targets))
+	seenSources := map[string]bool{}
+	addResultSource := func(n canvasRunNode) {
+		if n.ID == "" || seenSources[n.ID] {
+			return
+		}
+		seenSources[n.ID] = true
+		resultSources = append(resultSources, n)
+	}
+	for _, frame := range hiddenFrames {
+		addResultSource(frame)
+		for _, srcID := range canvasStoryboardFrameSourceIDs(frame, req.Canvas) {
+			if src, ok := nodesByID[srcID]; ok {
+				addResultSource(src)
+			}
+		}
+	}
+	for _, target := range targets {
+		addResultSource(target)
+		for _, srcID := range canvasStoryboardFrameSourceIDs(target, req.Canvas) {
+			if src, ok := nodesByID[srcID]; ok {
+				addResultSource(src)
+			}
+		}
+	}
+	currentResults := canvasStoryboardCurrentResultIndex(ctx, projectID, resultSources, req.Canvas)
+
+	selected := map[string]bool{}
+	missingFrameCount := 0
+	for _, frame := range hiddenFrames {
+		if !currentResults[frame.ID] {
+			selected[frame.ID] = true
+			missingFrameCount++
+		}
+	}
+	if missingFrameCount == 0 {
+		return req, nil
+	}
+	for _, target := range targets {
+		selected[target.ID] = true
+	}
+
+	required := make([]canvasRunNode, 0, len(hiddenFrames)+len(targets))
+	for _, frame := range hiddenFrames {
+		if selected[frame.ID] {
+			required = append(required, frame)
+		}
+	}
+	required = append(required, targets...)
+
+	for _, node := range required {
+		if !isRunnableCanvasNode(node) {
+			return req, fmt.Errorf("“%s”未配置可用能力", canvasRunNodeTitle(node))
+		}
+		for _, srcID := range canvasStoryboardFrameSourceIDs(node, req.Canvas) {
+			src, ok := nodesByID[srcID]
+			if !ok {
+				return req, fmt.Errorf("“%s”的前置素材节点不存在", canvasRunNodeTitle(node))
+			}
+			if !selected[srcID] && !currentResults[srcID] {
+				return req, fmt.Errorf("请先生成前置素材“%s”", canvasRunNodeTitle(src))
+			}
+		}
+	}
+
+	preparedNodes, err := s.preflightCanvasStoryboardFrame(ctx, projectID, req, required, nodesByID, selected)
+	if err != nil {
+		return req, err
+	}
+	runtimeCanvas, err := canvasStoryboardFrameRuntimeCanvas(
+		req.Canvas,
+		sourceNodeID,
+		required,
+		selected,
+		"",
+		preparedNodes,
+	)
+	if err != nil {
+		return req, err
+	}
+	req.ExecutionScope = canvasExecutionScopeStoryboardShot
+	req.DisplayStartNodeID = startNodeID
+	req.StartNodeID = canvasStoryboardFrameStartNodeID(sourceNodeID)
+	req.SingleNode = false
+	req.TargetNodeIDs = make([]string, 0, len(required))
+	for _, node := range required {
+		if selected[node.ID] {
+			req.TargetNodeIDs = append(req.TargetNodeIDs, node.ID)
+		}
+	}
+	req.Canvas = runtimeCanvas
+	return req, nil
 }
 
 func (s WorkspaceService) prepareCanvasStoryboardFrameRun(ctx context.Context, projectID uint64, req CanvasRunRequest) (CanvasRunRequest, error) {
@@ -756,7 +939,7 @@ func canvasRunnableNodeDependencyIDs(
 	node canvasRunNode,
 ) []string {
 	if plan.Start.GroupOrigin != "script" &&
-		(req.ExecutionScope != canvasExecutionScopeStoryboardFrame || node.OutputType == energonmodel.OutputTypeVideoCompose) {
+		(!isCanvasStoryboardScopedExecution(req.ExecutionScope) || node.OutputType == energonmodel.OutputTypeVideoCompose) {
 		return plan.Incoming[node.ID]
 	}
 	// Include both scheduling dependencies and explicit media references.

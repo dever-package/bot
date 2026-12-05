@@ -526,3 +526,304 @@ func TestStoryboardContinuityCompositionPreservesFramesAndAudioAtFiveSeconds(t *
 		t.Fatalf("a short clip was silently padded: %v", err)
 	}
 }
+
+func TestStoryboardContinuitySeparateDubbingDucksOriginalAmbienceDuringSpeech(t *testing.T) {
+	ctx := context.Background()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	work := t.TempDir()
+	run := func(args ...string) []byte {
+		t.Helper()
+		raw, err := exec.CommandContext(ctx, ffmpeg, append([]string{"-hide_banner", "-loglevel", "error"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ffmpeg: %v: %s", err, raw)
+		}
+		return raw
+	}
+	videoPath := filepath.Join(work, "ambience.mp4")
+	speechPath := filepath.Join(work, "dub.wav")
+	// Constant 220Hz tone as ambient bed in video, and silent speech clip at [1.5s, 3.0s] so we can measure ducking directly on the mixed output!
+	run("-f", "lavfi", "-i", "testsrc2=s=96x160:r=24:d=5", "-f", "lavfi", "-i", "sine=f=220:r=48000:d=5", "-c:v", "libx264", "-threads", "1", "-c:a", "aac", "-y", videoPath)
+	run("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1.5", "-y", speechPath)
+
+	composition := ffmpegComposition{
+		StoryboardVoiceTiming: true,
+		Settings:              ffmpegCompositionSettings{Resolution: "auto", FPS: 24},
+		Clips: []ffmpegCompositionClip{{
+			VisualVideo:    videoPath,
+			OriginalAudio:  videoPath,
+			OriginalVolume: 0.35,
+			Duration:       5,
+			SpeechTracks:   []ffmpegCompositionSpeech{{ID: "s1", Audio: speechPath, StartTime: 1.5, Volume: 1, Fit: "strict"}},
+		}},
+	}
+	output := filepath.Join(work, "ducked.mp4")
+	args, _, err := buildFFmpegLocalCompositionArgs(ctx, work, output, ffprobe, composition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(args, " "), "[aducked0]") {
+		t.Fatalf("expected speech ducking filter [aducked0] in args: %v", args)
+	}
+	run(args...)
+
+	rmsAt := func(ss, dur string) float64 {
+		pcm := run("-i", output, "-ss", ss, "-t", dur, "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:1")
+		sum, count := 0.0, 0
+		for offset := 0; offset+4 <= len(pcm); offset += 4 {
+			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[offset:])))
+			sum += v * v
+			count++
+		}
+		if count == 0 {
+			return 0
+		}
+		return math.Sqrt(sum / float64(count))
+	}
+	beforeRMS := rmsAt("0.3", "0.6")
+	duringRMS := rmsAt("1.8", "0.8")
+	afterRMS := rmsAt("3.6", "0.6")
+	if beforeRMS < 0.02 || afterRMS < 0.02 {
+		t.Fatalf("expected ambient bed outside speech to stay audible, got before=%.4f after=%.4f", beforeRMS, afterRMS)
+	}
+	if duringRMS >= beforeRMS*0.35 || duringRMS <= beforeRMS*0.15 {
+		t.Fatalf("expected ambient bed to duck smoothly (~25%%) during speech without muting completely, got before=%.4f during=%.4f after=%.4f", beforeRMS, duringRMS, afterRMS)
+	}
+
+	// Verify global narration track ALSO ducks original video ambient bed
+	narrationOutput := filepath.Join(work, "narration_ducked.mp4")
+	narrationComp := ffmpegComposition{
+		StoryboardVoiceTiming: true,
+		Settings:              ffmpegCompositionSettings{Resolution: "auto", FPS: 24},
+		Clips: []ffmpegCompositionClip{{
+			ID:             "shot1",
+			VisualVideo:    videoPath,
+			OriginalAudio:  videoPath,
+			OriginalVolume: 0.35,
+			Duration:       5,
+		}},
+		AudioTracks: []ffmpegCompositionGlobalAudio{{
+			ID:        "nar1",
+			Audio:     speechPath,
+			Kind:      "narration",
+			StartTime: 1.5,
+			ShotID:    "shot1",
+			ShotStart: 1.5,
+			Volume:    1,
+			Fit:       "strict",
+		}},
+	}
+	narArgs, _, err := buildFFmpegLocalCompositionArgs(ctx, work, narrationOutput, ffprobe, narrationComp)
+	if err != nil {
+		t.Fatalf("narration ducking args failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(narArgs, " "), "[audio_narration_ducked]") {
+		t.Fatalf("expected [audio_narration_ducked] in global narration args: %v", narArgs)
+	}
+	run(narArgs...)
+	rmsFile := func(filePath, ss, dur string) float64 {
+		pcm := run("-i", filePath, "-ss", ss, "-t", dur, "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:1")
+		sum, count := 0.0, 0
+		for offset := 0; offset+4 <= len(pcm); offset += 4 {
+			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[offset:])))
+			sum += v * v
+			count++
+		}
+		if count == 0 {
+			return 0
+		}
+		return math.Sqrt(sum / float64(count))
+	}
+	narBefore := rmsFile(narrationOutput, "0.3", "0.6")
+	narDuring := rmsFile(narrationOutput, "1.8", "0.8")
+	if narBefore < 0.02 || narDuring >= narBefore*0.35 {
+		t.Fatalf("expected ambient bed to duck during global narration, got before=%.4f during=%.4f", narBefore, narDuring)
+	}
+
+	// Verify multi-shot stitched dubbing fits slightly overflowing TTS lines via lead-pull / gentle atempo
+	// WITHOUT freezing frames (-c:v copy preserved) and WITHOUT failing composition!
+	longSpeech1 := filepath.Join(work, "long_dub1.wav")
+	longSpeech2 := filepath.Join(work, "long_dub2.wav")
+	run("-f", "lavfi", "-i", "sine=f=660:r=48000:d=4.2", "-y", longSpeech1) // 1.3 + 4.2 = 5.5s > 5s (fits by pulling start earlier!)
+	run("-f", "lavfi", "-i", "sine=f=880:r=48000:d=5.3", "-y", longSpeech2) // 0.4 + 5.3 = 5.7s > 5s (fits by lead pull + ~1.07x atempo!)
+	stitchedOut := filepath.Join(work, "stitched_long_dub.mp4")
+	stitchedComp := ffmpegComposition{
+		StoryboardVoiceTiming: true,
+		Settings:              ffmpegCompositionSettings{Resolution: "auto", FPS: 24},
+		Clips: []ffmpegCompositionClip{
+			{
+				ID:             "shot1",
+				VisualVideo:    videoPath,
+				OriginalAudio:  videoPath,
+				OriginalVolume: 0.35,
+				Duration:       5,
+				SpeechTracks:   []ffmpegCompositionSpeech{{ID: "l1", Audio: longSpeech1, StartTime: 1.3, Volume: 1, Fit: "strict"}},
+			},
+			{
+				ID:             "shot2",
+				VisualVideo:    videoPath,
+				OriginalAudio:  videoPath,
+				OriginalVolume: 0.35,
+				Duration:       5,
+				SpeechTracks:   []ffmpegCompositionSpeech{{ID: "l2", Audio: longSpeech2, StartTime: 0.4, Volume: 1, Fit: "strict"}},
+			},
+		},
+	}
+	stitchedArgs, stitchedMode, err := buildFFmpegLocalCompositionArgs(ctx, work, stitchedOut, ffprobe, stitchedComp)
+	if err != nil {
+		t.Fatalf("stitched long dubbing failed: %v", err)
+	}
+	if stitchedMode != ffmpegCompositionModeCopyVideoMixAudio {
+		t.Fatalf("expected lossless video copy mode %s for stitched dubbing, got %s", ffmpegCompositionModeCopyVideoMixAudio, stitchedMode)
+	}
+	if !strings.Contains(strings.Join(stitchedArgs, " "), "atempo=") {
+		t.Fatalf("expected gentle atempo filter on 5.3s speech in 5.0s shot: %v", stitchedArgs)
+	}
+	run(stitchedArgs...)
+	stitchedProbe, err := probeFFmpegMedia(ctx, ffprobe, stitchedOut)
+	if err != nil || math.Abs(stitchedProbe.Duration-10.0) > 0.08 {
+		t.Fatalf("expected exact 10.0s stitched duration without freeze frames, got %+v (%v)", stitchedProbe, err)
+	}
+}
+
+func TestStoryboardContinuitySeparateDubbingEliminatesOriginalVocals(t *testing.T) {
+	ctx := context.Background()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	work := t.TempDir()
+	run := func(args ...string) []byte {
+		t.Helper()
+		raw, err := exec.CommandContext(ctx, ffmpeg, append([]string{"-hide_banner", "-loglevel", "error"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ffmpeg: %v: %s", err, raw)
+		}
+		return raw
+	}
+
+	rainShot := filepath.Join(work, "rain_shot.mp4")
+	dubbedVocalShot := filepath.Join(work, "dubbed_vocal_shot.mp4")
+	nodubBurstShot := filepath.Join(work, "nodub_burst_shot.mp4")
+	silentDub := filepath.Join(work, "silent_dub.wav")
+
+	// Shot 1: clean steady pink-noise rain (~ -32 dBFS)
+	run("-f", "lavfi", "-i", "testsrc2=s=160x96:r=24:d=5",
+		"-f", "lavfi", "-i", "anoisesrc=color=pink:r=48000:a=0.04:d=5:seed=7",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", "-c:a", "aac", "-y", rainShot)
+	// Shot 2: loud syllabic 750Hz + 1500Hz AI human speech bursts across [0..5s] on top of faint rain
+	run("-f", "lavfi", "-i", "testsrc2=s=160x96:r=24:d=5",
+		"-f", "lavfi", "-i", "aevalsrc=(0.45*sin(2*PI*750*t)+0.30*sin(2*PI*1500*t))*gt(sin(2*PI*3.2*t)\\,0)+0.015*sin(2*PI*110*t):s=48000:d=5",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", "-c:a", "aac", "-y", dubbedVocalShot)
+	// Shot 3: non-dialogue shot with clean rain [0..3.6s] + hallucinated 850Hz vocal burst [3.8..4.5s]
+	run("-f", "lavfi", "-i", "testsrc2=s=160x96:r=24:d=5",
+		"-f", "lavfi", "-i", "anoisesrc=color=pink:r=48000:a=0.04:d=5:seed=11",
+		"-f", "lavfi", "-i", "aevalsrc=0.42*sin(2*PI*850*t)*between(t\\,3.8\\,4.5):s=48000:d=5",
+		"-filter_complex", "[1:a][2:a]amix=inputs=2:normalize=0[aout]",
+		"-map", "0:v", "-map", "[aout]",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", "-c:a", "aac", "-y", nodubBurstShot)
+	run("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1.6", "-y", silentDub)
+
+	toneAmp := func(path, ss, dur string, freq float64) float64 {
+		pcm := run("-ss", ss, "-i", path, "-t", dur, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1")
+		var sSum, cSum float64
+		count := 0
+		for off := 0; off+4 <= len(pcm); off += 4 {
+			sample := float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[off:])))
+			phase := 2 * math.Pi * freq * float64(count) / 16000.0
+			sSum += sample * math.Sin(phase)
+			cSum += sample * math.Cos(phase)
+			count++
+		}
+		if count == 0 {
+			return 0
+		}
+		return 2 * math.Hypot(sSum, cSum) / float64(count)
+	}
+	rmsSlice := func(path, ss, dur string) float64 {
+		pcm := run("-ss", ss, "-i", path, "-t", dur, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1")
+		var sum float64
+		count := 0
+		for off := 0; off+4 <= len(pcm); off += 4 {
+			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[off:])))
+			sum += v * v
+			count++
+		}
+		if count == 0 {
+			return 0
+		}
+		return math.Sqrt(sum / float64(count))
+	}
+
+	multiOut := filepath.Join(work, "clean_multi.mp4")
+	multiComp := ffmpegComposition{
+		StoryboardVoiceTiming: true,
+		Settings:              ffmpegCompositionSettings{Resolution: "auto", FPS: 24},
+		Clips: []ffmpegCompositionClip{
+			{ID: "s1", VisualVideo: rainShot, OriginalAudio: rainShot, OriginalVolume: 0.35, Duration: 5},
+			{
+				ID: "s2", VisualVideo: dubbedVocalShot, OriginalAudio: dubbedVocalShot, OriginalVolume: 0.35, Duration: 5,
+				SpeechTracks: []ffmpegCompositionSpeech{{ID: "d1", Audio: silentDub, StartTime: 1.5, Volume: 1, Fit: "strict"}},
+			},
+			{ID: "s3", VisualVideo: nodubBurstShot, OriginalAudio: nodubBurstShot, OriginalVolume: 0.35, Duration: 5},
+		},
+	}
+	multiArgs, multiMode, err := buildFFmpegLocalCompositionArgs(ctx, work, multiOut, ffprobe, multiComp)
+	if err != nil {
+		t.Fatalf("clean multi composition failed: %v", err)
+	}
+	if multiMode != ffmpegCompositionModeCopyVideoMixAudio {
+		t.Fatalf("expected lossless copy_video_mix_audio, got %s", multiMode)
+	}
+	if !strings.Contains(strings.Join(multiArgs, " "), "ambfwd1") {
+		t.Fatalf("expected dubbed shot s2 to use clean ambient bed [ambfwd1], got: %v", multiArgs)
+	}
+	run(multiArgs...)
+
+	// Shot 2 (5.0s..10.0s): 750Hz AI vocals must be completely eliminated both outside TTS (5.2..6.2s, 8.6..9.6s) and during TTS (6.8..7.8s), while gentle rain bed stays present!
+	if preVocal := toneAmp(multiOut, "5.2", "1.0", 750); preVocal > 0.002 {
+		t.Fatalf("expected 0 original 750Hz vocal leakage before TTS in s2, got %.5f", preVocal)
+	}
+	if postVocal := toneAmp(multiOut, "8.6", "1.0", 750); postVocal > 0.002 {
+		t.Fatalf("expected 0 original 750Hz vocal leakage after TTS in s2, got %.5f", postVocal)
+	}
+	if ambRMS := rmsSlice(multiOut, "5.3", "0.8"); ambRMS < 0.0015 {
+		t.Fatalf("expected continuous background rain ambience in s2, got rms=%.5f", ambRMS)
+	}
+	// Shot 3 (10.0s..15.0s): 850Hz hallucinated burst at [13.8..14.5s] must also be eliminated!
+	if burstVocal := toneAmp(multiOut, "13.85", "0.55", 850); burstVocal > 0.002 {
+		t.Fatalf("expected hallucinated 850Hz vocal burst in non-dubbed shot s3 to be eliminated, got %.5f", burstVocal)
+	}
+
+	// Single-clip nonstop-speech fallback (no clean speech-free window anywhere)
+	singleOut := filepath.Join(work, "fallback_single.mp4")
+	singleComp := ffmpegComposition{
+		StoryboardVoiceTiming: true,
+		Settings:              ffmpegCompositionSettings{Resolution: "auto", FPS: 24},
+		Clips: []ffmpegCompositionClip{{
+			ID: "only", VisualVideo: dubbedVocalShot, OriginalAudio: dubbedVocalShot, OriginalVolume: 0.35, Duration: 5,
+			SpeechTracks: []ffmpegCompositionSpeech{{ID: "d1", Audio: silentDub, StartTime: 1.5, Volume: 1, Fit: "strict"}},
+		}},
+	}
+	singleArgs, _, err := buildFFmpegLocalCompositionArgs(ctx, work, singleOut, ffprobe, singleComp)
+	if err != nil {
+		t.Fatalf("fallback single composition failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(singleArgs, " "), "equalizer=f=1050") {
+		t.Fatalf("expected vocal-band suppression fallback filter on nonstop speech clip, got: %v", singleArgs)
+	}
+	run(singleArgs...)
+	if fallbackVocal := toneAmp(singleOut, "3.6", "1.0", 750); fallbackVocal > 0.015 {
+		t.Fatalf("expected fallback vocal filter to heavily suppress 750Hz speech, got %.5f", fallbackVocal)
+	}
+}

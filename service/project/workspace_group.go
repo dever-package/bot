@@ -132,7 +132,7 @@ func normalizeCanvasGroupTargetNodeIDs(
 	if len(req.TargetNodeIDs) == 0 {
 		return nil, nil
 	}
-	frameScope := req.ExecutionScope == canvasExecutionScopeStoryboardFrame && startNode.ID == canvasStoryboardFrameStartNodeID(req.DisplayStartNodeID)
+	frameScope := isCanvasStoryboardScopedExecution(req.ExecutionScope) && strings.HasPrefix(startNode.ID, canvasStoryboardFrameStartNodePrefix)
 	if !frameScope && (!req.SingleNode || startNode.Type != "group") {
 		return nil, fmt.Errorf("目标节点仅支持单独运行分组时使用")
 	}
@@ -523,7 +523,7 @@ func (s WorkspaceService) executeCanvasGroupNodeBatch(
 			if stopPayload != nil {
 				break
 			}
-			if req.ExecutionScope == canvasExecutionScopeStoryboardFrame {
+			if isCanvasStoryboardScopedExecution(req.ExecutionScope) {
 				ready = interleaveCanvasStoryboardReadyNodes(ready)
 			}
 			// Results are append-only; each node sees the completed prefix at dispatch.

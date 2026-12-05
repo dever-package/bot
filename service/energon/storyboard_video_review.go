@@ -16,23 +16,66 @@ type StoryboardVideoReviewFailure struct {
 	Evidence string
 }
 
+type StoryboardVideoReviewReport struct {
+	Continuity botprocessor.VideoContinuityMetrics
+	Failure    *StoryboardVideoReviewFailure
+}
+
 func (failure *StoryboardVideoReviewFailure) Error() string {
 	return fmt.Sprintf("镜头连续性未通过（约 %.2f 秒）：%s", failure.Seconds, failure.Evidence)
 }
 
-const storyboardVideoReviewRole = "你核验的是已生成的短剧镜头，不是分镜稿或参考图。按时点查看所有实际画面。对照起止状态、场内位置、动作顺序和可见结果，检查重复起势、漏演或无过渡换位。动作明显拖过计划阶段时，指出具体动作和对应画格，容许一次采样间隔的偏差；剧情指定的停顿和慢动作照常通过。把人物步态与摄影机速度分开判断，不把正常出画或遮挡判作错误。只核验画面。pass 表示观察到关键表演且未见问题，fail 给出所在页、格及可见变化，证据不足返回 unobservable。"
+const (
+	storyboardFirstFrameMinSSIM = 0.72
+	storyboardVideoReviewRole   = "你核验的是已生成的短剧镜头，不是分镜稿或参考图。按时点逐格检查所有实际画面，重点拦截明显违背现实物理/事实常识的诡异画面、首帧跳变、以及一镜到底中途硬切镜头：\n1. 物理与事实违背（直接 fail）：手/身体穿透门、桌面或道具（穿模）；道具凭空多出一份、无故消失、悬空、自行滑行或形态畸变；人物无行走过程瞬移、隔空触碰数步外的物体、穿门而过；人物多手多指、多头、五官融化扭曲、无故换脸/变装/互换身份；门窗或液体出现反重力/倒放；室内莫名下雨等明显违背物理事实的异常。\n2. 首帧锁定与中途硬切（直接 fail）：若提供了第 1 张输入首帧目标图，视频第 1 格出现开场瞬间切景、大幅跳帧、人物站位或关键道具与首帧严重不符时判 fail；视频中途出现无过渡的硬切镜、景别突变或机位瞬移时判 fail。\n3. 表演容错原则：只要镜头保持物理自然、一镜连续、人物道具连贯且核心剧情方向成立，不要因为轻微的自然小手势、视线/转身节奏稍慢或细微表演发挥而判 fail；只拦截真正破坏剧情理解或连续性的严重缺失（如完全未发生核心交互、非说话角色明显诡异张嘴）。\n只核验画面。pass 表示画面物理自然、一镜连续且无明显硬伤；fail 必须指出具体硬伤的页号、格号和可见证据；证据不足返回 unobservable。"
+)
 
-func (s GatewayService) ReviewStoryboardVideo(ctx context.Context, requestID, plan, videoURL string, requireSpeech bool, billing botprotocol.BillingContext) error {
+func (s GatewayService) ReviewStoryboardVideo(ctx context.Context, requestID, plan, firstFrameURL, videoURL string, requireSpeech bool, billing botprotocol.BillingContext) error {
+	report, err := s.ReviewStoryboardVideoWithReport(ctx, requestID, plan, firstFrameURL, videoURL, requireSpeech, billing)
+	if err != nil {
+		return err
+	}
+	if report.Failure != nil {
+		return report.Failure
+	}
+	return nil
+}
+
+func (s GatewayService) ReviewStoryboardVideoWithReport(ctx context.Context, requestID, plan, firstFrameURL, videoURL string, requireSpeech bool, billing botprotocol.BillingContext) (StoryboardVideoReviewReport, error) {
+	report := StoryboardVideoReviewReport{
+		Continuity: botprocessor.VideoContinuityMetrics{FirstFrameSSIM: -1},
+	}
 	power, err := ResolveDefaultGeneralTextPower(ctx)
 	if err != nil {
-		return fmt.Errorf("无法核验镜头：%w", err)
+		return report, fmt.Errorf("无法核验镜头：%w", err)
 	}
-	sheets, err := botprocessor.ExtractVideoReviewSheets(ctx, videoURL, requestID, requireSpeech)
+	inspection, err := botprocessor.InspectStoryboardVideo(ctx, videoURL, firstFrameURL, requestID, requireSpeech)
 	if err != nil {
-		return fmt.Errorf("无法完成镜头素材核验：%w", err)
+		return report, fmt.Errorf("无法完成镜头素材核验：%w", err)
 	}
-	images := make([]string, 0, len(sheets))
+	report.Continuity = inspection.Continuity
+	if len(inspection.Continuity.HardCutTimes) > 0 {
+		cutAt := inspection.Continuity.HardCutTimes[0]
+		report.Failure = &StoryboardVideoReviewFailure{
+			Seconds:  cutAt,
+			Evidence: fmt.Sprintf("视频在约 %.2f 秒发生中途硬切/景别突变，破坏一镜到底与机位锁定", cutAt),
+		}
+		return report, nil
+	}
+	if inspection.Continuity.FirstFrameSSIM >= 0 && inspection.Continuity.FirstFrameSSIM < storyboardFirstFrameMinSSIM {
+		report.Failure = &StoryboardVideoReviewFailure{
+			Seconds:  0,
+			Evidence: fmt.Sprintf("视频第 0 秒首帧与输入首帧目标图严重偏离（SSIM=%.3f），出现开场跳帧或重绘构图", inspection.Continuity.FirstFrameSSIM),
+		}
+		return report, nil
+	}
+	sheets := inspection.Sheets
+	images := make([]string, 0, len(sheets)+1)
 	var prompt strings.Builder
+	if firstFrameURL = strings.TrimSpace(firstFrameURL); firstFrameURL != "" {
+		images = append(images, firstFrameURL)
+		fmt.Fprintln(&prompt, "第 1 张图片是本镜输入首帧目标图（仅用于核对视频第 0 秒是否锁定人物、站位、道具与构图，不计入下面的页号）。")
+	}
 	fmt.Fprintln(&prompt, "下列图片是视频成品抽帧，不是目标图。每页按从左到右、从上到下每行三格读取；未列出时点的空格忽略。")
 	for index, sheet := range sheets {
 		images = append(images, sheet.URL)
@@ -48,8 +91,8 @@ func (s GatewayService) ReviewStoryboardVideo(ctx context.Context, requestID, pl
 		"type": "object",
 		"properties": map[string]any{
 			"status":   map[string]any{"type": "string", "enum": []string{"pass", "fail", "unobservable"}},
-			"evidence": map[string]any{"type": "string", "description": "用中文写画面中实际看到的动作或无法观察的原因，不照抄分镜"},
-			"sheet":    map[string]any{"type": "integer", "description": "失败所在页，非失败填 0"},
+			"evidence": map[string]any{"type": "string", "description": "用中文写画面中实际看到的动作、物理/事实异常或无法观察的原因，不照抄分镜"},
+			"sheet":    map[string]any{"type": "integer", "description": "失败所在视频抽帧页号（从 1 开始，不含输入首帧图），非失败填 0"},
 			"frame":    map[string]any{"type": "integer", "description": "失败所在格，非失败填 0"},
 		},
 		"required":             []string{"status", "evidence", "sheet", "frame"},
@@ -71,9 +114,16 @@ func (s GatewayService) ReviewStoryboardVideo(ctx context.Context, requestID, pl
 		},
 	}, InvokeOptions{})
 	if err != nil {
-		return fmt.Errorf("镜头核验调用失败：%w", err)
+		return report, fmt.Errorf("镜头核验调用失败：%w", err)
 	}
-	return validateStoryboardVideoReview(result.Output, sheets)
+	if err := validateStoryboardVideoReview(result.Output, sheets); err != nil {
+		if failure, ok := err.(*StoryboardVideoReviewFailure); ok {
+			report.Failure = failure
+			return report, nil
+		}
+		return report, err
+	}
+	return report, nil
 }
 
 func validateStoryboardVideoReview(output botprotocol.Output, sheets []botprocessor.VideoReviewSheet) error {

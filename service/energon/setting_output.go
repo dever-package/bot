@@ -2,6 +2,7 @@ package energon
 
 import (
 	"fmt"
+	"strings"
 
 	botmodel "github.com/dever-package/bot/model/energon"
 )
@@ -91,8 +92,16 @@ func NormalizeSettingDocument(output map[string]any) (map[string]any, error) {
 	if len(materials) == 0 || requiredString(output, "title") == "" || requiredString(output, "style_prompt") == "" || !botmodel.IsStoryboardVisualMode(mode) || ratio == "" {
 		return nil, fmt.Errorf("设定必须包含标题、画风、有效画幅和至少一个角色、场景或道具")
 	}
-	return map[string]any{
+	voiceMode := strings.ToLower(requiredString(output, "voice_mode"))
+	if voiceMode != "" && voiceMode != "native" && voiceMode != "auto" && voiceMode != "off" {
+		return nil, fmt.Errorf("无效的设定配音方式: %s", voiceMode)
+	}
+	result := map[string]any{
 		"type": botmodel.OutputTypeSetting, "version": 1, "title": requiredString(output, "title"),
 		"style_prompt": requiredString(output, "style_prompt"), "visual_mode": mode, "aspect_ratio": ratio, "materials": materials,
-	}, nil
+	}
+	if voiceMode != "" {
+		result["voice_mode"] = voiceMode
+	}
+	return result, nil
 }

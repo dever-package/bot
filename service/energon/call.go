@@ -105,7 +105,8 @@ func (s GatewayService) callNormalizeTarget(
 	if !bottask.IsPolling(adapter, nativeInput) {
 		_ = writeStatus(botprotocol.Output{"event": "status", "text": "生成服务处理中", "meta": map[string]any{"execution_phase": "generating"}})
 	}
-	resp, err := s.client.Do(ctx, nativeReq)
+	outboundReq := prepareOutboundNativeRequest(ctx, selected.Power.Kind, nativeReq)
+	resp, err := s.client.Do(ctx, outboundReq)
 	if err != nil {
 		if s.executionHandedOff(ctx, req.RequestID, err) {
 			return callResult{}, &bottask.ExecutionHandoff{Cause: err}
@@ -287,6 +288,18 @@ func (s GatewayService) prepareRemoteCall(
 		return prepared, "build_request", err
 	}
 	return prepared, "", nil
+}
+
+func prepareOutboundNativeRequest(ctx context.Context, kind string, req botprovider.Request) botprovider.Request {
+	if kind != "text" || len(req.Body) == 0 {
+		return req
+	}
+	inlined := botprotocol.InlineOpenAIMessageImages(ctx, req.Body)
+	if len(inlined) == 0 {
+		return req
+	}
+	req.Body = inlined
+	return req
 }
 
 func (s GatewayService) mediaPromptMappingTarget(ctx context.Context, req *botprotocol.ShemicRequest, selected selectedTarget) botinput.Target {
@@ -530,7 +543,8 @@ func (s GatewayService) callStreamTarget(
 
 	decoder, _ := adapter.(botprotocol.StreamOutputDecoder)
 	stream := nativeOutputStream{progress: structuredProgress, write: writeOutput, decoder: decoder}
-	resp, err := requestNativeStream(ctx, streamClient, nativeReq, &stream, req.WritingAction != "")
+	outboundReq := prepareOutboundNativeRequest(ctx, selected.Power.Kind, nativeReq)
+	resp, err := requestNativeStream(ctx, streamClient, outboundReq, &stream, req.WritingAction != "")
 	if stream.receivedContent {
 		receivedContent.Store(true)
 	}

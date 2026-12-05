@@ -87,6 +87,7 @@ export function NodeDetailEditor({
   onCreateStoryboardRevision,
   onGenerateStoryboardShot,
   onSaveStoryboardShotEdit,
+  onLoadVoiceOptions,
   storyboardPromptVersion,
   onChange,
 }: {
@@ -115,6 +116,7 @@ export function NodeDetailEditor({
     instruction: string,
   ) => Promise<void>;
   onSaveStoryboardShotEdit?: (content: NodeDetailEditableContent) => Promise<void>;
+  onLoadVoiceOptions?: () => Promise<import("../types").PowerParamOption[]>;
   storyboardPromptVersion?: StoryboardPromptVersion;
   onChange: (content: NodeDetailEditableContent) => void;
 }) {
@@ -189,6 +191,7 @@ export function NodeDetailEditor({
             onSaveShotEdit={onSaveStoryboardShotEdit && ((next) =>
               onSaveStoryboardShotEdit(nodeDetailContentWithValue(content, next))
             )}
+            loadVoiceOptions={onLoadVoiceOptions}
             promptVersion={storyboardPromptVersion}
             productionGroups={storyboardWorkspace?.groups}
             onChange={(nextStoryboard) =>

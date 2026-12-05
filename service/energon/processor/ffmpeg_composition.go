@@ -58,6 +58,7 @@ type ffmpegCompositionSpeech struct {
 	CharacterID string  `json:"character_id"`
 	Text        string  `json:"text"`
 	Volume      float64 `json:"volume"`
+	Tempo       float64 `json:"-"`
 }
 
 type ffmpegCompositionGlobalAudio struct {
@@ -75,6 +76,7 @@ type ffmpegCompositionGlobalAudio struct {
 	Duck        bool    `json:"duck"`
 	ShotID      string  `json:"storyboard_shot_id"`
 	ShotStart   float64 `json:"storyboard_shot_start"`
+	Tempo       float64 `json:"-"`
 }
 
 type ffmpegCompositionSubtitle struct {
@@ -113,21 +115,25 @@ type ffmpegPreparedClip struct {
 	SpeechTracks            []ffmpegPreparedSpeech
 	RoomTone                ffmpegPreparedRoomTone
 	TailRoomTone            ffmpegPreparedRoomTone
+	AmbientBed              ffmpegPreparedAmbientBed
+	SuppressOriginalVocals  bool
 	HeadAttenuationDB       float64
 	ReactionHead            float64
 	TailAttenuationDB       float64
 }
 
 type ffmpegPreparedSpeech struct {
-	Track      ffmpegCompositionSpeech
-	InputIndex int
-	Duration   float64
+	Track          ffmpegCompositionSpeech
+	InputIndex     int
+	Duration       float64
+	SourceDuration float64
 }
 
 type ffmpegPreparedGlobalAudio struct {
-	Track      ffmpegCompositionGlobalAudio
-	InputIndex int
-	Duration   float64
+	Track          ffmpegCompositionGlobalAudio
+	InputIndex     int
+	Duration       float64
+	SourceDuration float64
 }
 
 type ffmpegCompositionTimeline struct {
@@ -238,6 +244,9 @@ func buildFFmpegLocalCompositionArgs(
 		prepared = append(prepared, current)
 		nextInputIndex = nextIndex
 	}
+	if err := prepareFFmpegSeparateDubbingAmbience(ctx, composition, prepared); err != nil {
+		return nil, "", err
+	}
 	if err := prepareFFmpegCompositionRoomTone(ctx, prepared); err != nil {
 		return nil, "", err
 	}
@@ -246,6 +255,7 @@ func buildFFmpegLocalCompositionArgs(
 			previous, next := &prepared[index-1], &prepared[index]
 			transition := previous.Clip.TransitionToNext
 			if !transition.ReactionCut || !transition.CarryRoomTone || transition.Type != botprotocol.VideoTransitionNone || transition.SoundLeadMS != 0 ||
+				previous.AmbientBed.enabled || next.AmbientBed.enabled || previous.SuppressOriginalVocals || next.SuppressOriginalVocals ||
 				previous.VideoPadDuration != 0 || next.VideoPadDuration != 0 || previous.Clip.SourceStart != 0 || next.Clip.SourceStart != 0 || previous.Duration < 1 || next.Duration < 1 ||
 				!previous.HasOriginalAudio || !next.HasOriginalAudio || previous.OriginalAudioInputIndex != previous.VisualVideoInputIndex || next.OriginalAudioInputIndex != next.VisualVideoInputIndex ||
 				previous.Clip.OriginalVolume <= 0 || next.Clip.OriginalVolume <= 0 || len(previous.SpeechTracks)+len(next.SpeechTracks)+len(previous.Clip.SubtitleTracks)+len(next.Clip.SubtitleTracks) != 0 || previous.TailRoomTone.duration > 0 || next.RoomTone.duration > 0 {
@@ -331,6 +341,7 @@ func buildFFmpegLocalCompositionArgs(
 		audioLabel,
 		globalAudio,
 		timeline.TotalDuration,
+		hasFFmpegOriginalAmbientBed(prepared),
 	)
 	args := append(inputArgs,
 		"-filter_complex", strings.Join(filters, ";"),
@@ -604,9 +615,14 @@ func prepareFFmpegCompositionSpeech(
 	if !probe.HasAudio || probe.Duration <= 0 {
 		return ffmpegPreparedSpeech{}, "", fmt.Errorf("%s不是有效音频", label)
 	}
+	tempo := track.Tempo
+	if tempo <= 0 {
+		tempo = 1
+	}
+	effectiveProbeDuration := track.SourceStart + (probe.Duration-track.SourceStart)/tempo
 	duration, err := ffmpegCompositionAudioWindow(
 		label,
-		probe.Duration,
+		effectiveProbeDuration,
 		track.SourceStart,
 		clipDuration,
 		track.StartTime,
@@ -616,10 +632,12 @@ func prepareFFmpegCompositionSpeech(
 	if err != nil {
 		return ffmpegPreparedSpeech{}, "", err
 	}
+	sourceDuration := math.Min(probe.Duration-track.SourceStart, duration*tempo)
 	return ffmpegPreparedSpeech{
-		Track:      track,
-		InputIndex: inputIndex,
-		Duration:   duration,
+		Track:          track,
+		InputIndex:     inputIndex,
+		Duration:       duration,
+		SourceDuration: sourceDuration,
 	}, audioPath, nil
 }
 
@@ -689,9 +707,14 @@ func prepareFFmpegCompositionGlobalAudio(
 		if track.EndTime > 0 {
 			windowEnd = track.EndTime
 		}
+		tempo := track.Tempo
+		if tempo <= 0 || track.Loop {
+			tempo = 1
+		}
+		effectiveProbeDuration := track.SourceStart + (probe.Duration-track.SourceStart)/tempo
 		duration, err := ffmpegCompositionAudioWindow(
 			label,
-			probe.Duration,
+			effectiveProbeDuration,
 			track.SourceStart,
 			windowEnd,
 			track.StartTime,
@@ -701,10 +724,15 @@ func prepareFFmpegCompositionGlobalAudio(
 		if err != nil {
 			return nil, nil, inputIndex, err
 		}
+		sourceDuration := duration
+		if !track.Loop {
+			sourceDuration = math.Min(probe.Duration-track.SourceStart, duration*tempo)
+		}
 		prepared = append(prepared, ffmpegPreparedGlobalAudio{
-			Track:      track,
-			InputIndex: nextInputIndex,
-			Duration:   duration,
+			Track:          track,
+			InputIndex:     nextInputIndex,
+			Duration:       duration,
+			SourceDuration: sourceDuration,
 		})
 		if track.Loop {
 			// 每段配乐已有明确窗口；无限读取会使多段循环 MP3 在输出结束后无法退出。
@@ -926,10 +954,11 @@ func appendFFmpegCompositionClipAudioFilters(
 	clipOutput := baseOutput
 	var lead float64
 	if index+1 < len(clips) && clip.Clip.TransitionToNext.Type == botprotocol.VideoTransitionNone &&
-		clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
+		clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 && !clip.AmbientBed.enabled && !clip.SuppressOriginalVocals {
 		next := clips[index+1]
 		leadMS := clip.Clip.TransitionToNext.SoundLeadMS
 		if leadMS >= 100 && leadMS <= 900 && clip.TailRoomTone.duration == 0 && next.RoomTone.duration == 0 && next.Clip.SourceStart == 0 &&
+			!next.AmbientBed.enabled && !next.SuppressOriginalVocals &&
 			next.HasOriginalAudio && next.Clip.OriginalVolume > 0 {
 			lead = min(float64(leadMS)/1000, clip.Duration, next.Duration)
 			clipOutput = fmt.Sprintf("aout%d", index)
@@ -939,28 +968,34 @@ func appendFFmpegCompositionClipAudioFilters(
 	if clip.ReactionHead > 0 {
 		clipOutput = fmt.Sprintf("areactionbase%d", index)
 	}
-	baseFilter := fmt.Sprintf(
-		"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%s,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[%s]",
-		formatFFmpegSeconds(clip.Duration),
-		clipOutput,
-	)
-	if clip.OriginalAudioInputIndex >= 0 && clip.HasOriginalAudio {
-		gain := ""
-		if clip.HeadAttenuationDB > 0 || clip.TailAttenuationDB > 0 {
-			gain = fmt.Sprintf(",volume='pow(10,(-%f*max(0,1-t/%f)-%f*max(0,1-(%f-t)/%f))/20)':eval=frame", clip.HeadAttenuationDB, ambientEdgeSeconds, clip.TailAttenuationDB, clip.Duration, ambientEdgeSeconds)
-		}
-		baseFilter = fmt.Sprintf(
-			"[%d:a:0]atrim=start=%s:duration=%s,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%s%s,apad,atrim=duration=%s[%s]",
-			clip.OriginalAudioInputIndex,
-			formatFFmpegSeconds(clip.Clip.SourceStart),
-			formatFFmpegSeconds(clip.Duration),
-			formatFFmpegVolume(clip.Clip.OriginalVolume),
-			gain,
+	if clip.AmbientBed.enabled {
+		filters = appendFFmpegAmbientBedFilters(filters, clips, index, clipOutput)
+	} else if clip.SuppressOriginalVocals && clip.OriginalAudioInputIndex >= 0 && clip.HasOriginalAudio {
+		filters = append(filters, buildFFmpegVocalSuppressedBaseFilter(clip, clipOutput))
+	} else {
+		baseFilter := fmt.Sprintf(
+			"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%s,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[%s]",
 			formatFFmpegSeconds(clip.Duration),
 			clipOutput,
 		)
+		if clip.OriginalAudioInputIndex >= 0 && clip.HasOriginalAudio {
+			gain := ""
+			if clip.HeadAttenuationDB > 0 || clip.TailAttenuationDB > 0 {
+				gain = fmt.Sprintf(",volume='pow(10,(-%f*max(0,1-t/%f)-%f*max(0,1-(%f-t)/%f))/20)':eval=frame", clip.HeadAttenuationDB, ambientEdgeSeconds, clip.TailAttenuationDB, clip.Duration, ambientEdgeSeconds)
+			}
+			baseFilter = fmt.Sprintf(
+				"[%d:a:0]atrim=start=%s:duration=%s,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%s%s,apad,atrim=duration=%s[%s]",
+				clip.OriginalAudioInputIndex,
+				formatFFmpegSeconds(clip.Clip.SourceStart),
+				formatFFmpegSeconds(clip.Duration),
+				formatFFmpegVolume(clip.Clip.OriginalVolume),
+				gain,
+				formatFFmpegSeconds(clip.Duration),
+				clipOutput,
+			)
+		}
+		filters = append(filters, baseFilter)
 	}
-	filters = append(filters, baseFilter)
 	if clip.ReactionHead > 0 {
 		previous := clips[index-1]
 		filters = append(filters,
@@ -993,15 +1028,29 @@ func appendFFmpegCompositionClipAudioFilters(
 	if len(clip.SpeechTracks) == 0 {
 		return filters
 	}
+	if clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
+		duckedLabel := fmt.Sprintf("aducked%d", index)
+		filters = append(filters, buildFFmpegSpeechDuckingFilter(baseLabel, duckedLabel, clip.SpeechTracks))
+		baseLabel = duckedLabel
+	}
 	mixInputs := []string{"[" + baseLabel + "]"}
 	for speechIndex, speech := range clip.SpeechTracks {
 		speechLabel := fmt.Sprintf("speech%d_%d", index, speechIndex)
 		delayMS := int64(math.Round(speech.Track.StartTime * 1000))
+		sourceDur := speech.SourceDuration
+		if sourceDur <= 0 {
+			sourceDur = speech.Duration
+		}
+		tempoFilter := ""
+		if speech.Track.Tempo > 1.001 {
+			tempoFilter = "atempo=" + strconv.FormatFloat(speech.Track.Tempo, 'f', 4, 64) + ","
+		}
 		filters = append(filters, fmt.Sprintf(
-			"[%d:a:0]atrim=start=%s:duration=%s,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%s,adelay=%d|%d,apad,atrim=duration=%s[%s]",
+			"[%d:a:0]atrim=start=%s:duration=%s,asetpts=PTS-STARTPTS,%saresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%s,adelay=%d|%d,apad,atrim=duration=%s[%s]",
 			speech.InputIndex,
 			formatFFmpegSeconds(speech.Track.SourceStart),
-			formatFFmpegSeconds(speech.Duration),
+			formatFFmpegSeconds(sourceDur),
+			tempoFilter,
 			formatFFmpegVolume(speech.Track.Volume),
 			delayMS,
 			delayMS,
@@ -1019,14 +1068,81 @@ func appendFFmpegCompositionClipAudioFilters(
 	))
 }
 
+func hasFFmpegOriginalAmbientBed(clips []ffmpegPreparedClip) bool {
+	for _, clip := range clips {
+		if clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// buildFFmpegSpeechDuckingFilter keeps continuous ambient/background sound from the video clip
+// while smoothly ducking it during separate dubbing windows so any residual vocal leakage
+// cannot ghost over the dedicated speech track.
+func buildFFmpegSpeechDuckingFilter(inputLabel, outputLabel string, tracks []ffmpegPreparedSpeech) string {
+	windows := make([]ffmpegSpeechInterval, 0, len(tracks))
+	for _, speech := range tracks {
+		windows = append(windows, ffmpegSpeechInterval{
+			StartTime: speech.Track.StartTime,
+			Duration:  speech.Duration,
+		})
+	}
+	return buildFFmpegSpeechWindowsDuckingFilter(inputLabel, outputLabel, windows)
+}
+
+func buildFFmpegSpeechWindowsDuckingFilter(inputLabel, outputLabel string, windows []ffmpegSpeechInterval) string {
+	const (
+		attackSec  = 0.08
+		releaseSec = 0.12
+		duckDepth  = 0.75 // 1.0 outside speech -> 0.25 (-12 dB) during speech
+	)
+	envelopes := make([]string, 0, len(windows))
+	for _, window := range windows {
+		start := math.Max(0, window.StartTime)
+		end := start + math.Max(0.05, window.Duration)
+		var leadExpr string
+		if rampStart := start - attackSec; rampStart < 0 {
+			leadExpr = fmt.Sprintf("(t+%s)/%s", formatFFmpegSeconds(-rampStart), formatFFmpegSeconds(attackSec))
+		} else {
+			leadExpr = fmt.Sprintf("(t-%s)/%s", formatFFmpegSeconds(rampStart), formatFFmpegSeconds(attackSec))
+		}
+		envelopes = append(envelopes, fmt.Sprintf(
+			"min(1,max(0,min(%s,(%s-t)/%s)))",
+			leadExpr,
+			formatFFmpegSeconds(end+releaseSec),
+			formatFFmpegSeconds(releaseSec),
+		))
+	}
+	expr := fmt.Sprintf("1-%s*min(1,%s)", formatFFmpegVolume(duckDepth), strings.Join(envelopes, "+"))
+	return fmt.Sprintf("[%s]volume='%s':eval=frame[%s]", inputLabel, expr, outputLabel)
+}
+
 func appendFFmpegCompositionGlobalAudioFilters(
 	filters []string,
 	baseAudioLabel string,
 	tracks []ffmpegPreparedGlobalAudio,
 	totalDuration float64,
+	hasOriginalBed bool,
 ) ([]string, string) {
 	if len(tracks) == 0 {
 		return filters, baseAudioLabel
+	}
+	if hasOriginalBed {
+		var narrationWindows []ffmpegSpeechInterval
+		for _, prepared := range tracks {
+			if prepared.Track.Kind == "narration" && prepared.Track.Volume > 0 {
+				narrationWindows = append(narrationWindows, ffmpegSpeechInterval{
+					StartTime: prepared.Track.StartTime,
+					Duration:  prepared.Duration,
+				})
+			}
+		}
+		if len(narrationWindows) > 0 {
+			duckedBase := "audio_narration_ducked"
+			filters = append(filters, buildFFmpegSpeechWindowsDuckingFilter(baseAudioLabel, duckedBase, narrationWindows))
+			baseAudioLabel = duckedBase
+		}
 	}
 	duckCount := 0
 	for _, prepared := range tracks {
@@ -1048,17 +1164,26 @@ func appendFFmpegCompositionGlobalAudioFilters(
 		track := prepared.Track
 		trackLabel := fmt.Sprintf("global_audio%d", index)
 		delayMS := int64(math.Round(track.StartTime * 1000))
+		sourceDur := prepared.SourceDuration
+		if sourceDur <= 0 || track.Loop {
+			sourceDur = prepared.Duration
+		}
 		audioFilters := []string{
 			fmt.Sprintf(
 				"atrim=start=%s:duration=%s",
 				formatFFmpegSeconds(track.SourceStart),
-				formatFFmpegSeconds(prepared.Duration),
+				formatFFmpegSeconds(sourceDur),
 			),
 			"asetpts=PTS-STARTPTS",
+		}
+		if !track.Loop && track.Tempo > 1.001 {
+			audioFilters = append(audioFilters, "atempo="+strconv.FormatFloat(track.Tempo, 'f', 4, 64))
+		}
+		audioFilters = append(audioFilters,
 			"aresample=48000",
 			"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
-			"volume=" + formatFFmpegVolume(track.Volume),
-		}
+			"volume="+formatFFmpegVolume(track.Volume),
+		)
 		fadeDuration := math.Min(track.FadeOut, prepared.Duration)
 		fades := track.Kind == "music" || track.Kind == "ambience_lead"
 		if fadeIn := math.Min(track.FadeIn, prepared.Duration); fades && fadeIn > 0.02 {

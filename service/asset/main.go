@@ -1109,6 +1109,26 @@ func enrichMediaDocument(document map[string]any, kind string, raw any, urls ...
 		if len(generationMeta) > 0 {
 			document["meta"] = generationMeta
 		}
+	} else if kind == assetmodel.KindVideo {
+		meta := botprotocol.NormalizeMap(botprotocol.ExtractOutput(raw)["meta"])
+		videoMeta := map[string]any{}
+		for _, key := range []string{
+			"video_review_status",
+			"video_review_retried",
+			"video_review_warning",
+			"video_review_previous_issue",
+			"video_review_first_frame_ssim",
+			"video_review_hard_cuts",
+			"video_review_kept_original",
+			"video_review_retry_rejected",
+		} {
+			if value, exists := meta[key]; exists {
+				videoMeta[key] = value
+			}
+		}
+		if len(videoMeta) > 0 {
+			document["meta"] = videoMeta
+		}
 	}
 	if durationMS := botprotocol.ExtractMediaDurationMS(raw); durationMS > 0 {
 		document["duration_ms"] = durationMS

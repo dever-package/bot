@@ -13,7 +13,7 @@ import type {
   CanvasNodeResizeHandler,
   CanvasResultViewChangeHandler,
 } from "./space-resizer";
-import type { StoryboardEditorFocus, StoryboardMaterial } from "./space-storyboard";
+import type { StoryboardEditorFocus, StoryboardMaterial, StoryboardVoiceMode } from "./space-storyboard";
 import type { PowerParamOption } from "./types";
 import type {
   CanvasComposerDraft,
@@ -183,6 +183,7 @@ export type StoryboardWorkspaceData = {
 type WorkspaceNodeActions = {
   onReplaceSettingImage: (nodeId: string) => void;
   onSettingMaterials: (nodeId: string, materials: StoryboardMaterial[]) => Promise<void>;
+  onSettingVoiceMode: (nodeId: string, voiceMode: StoryboardVoiceMode) => Promise<void>;
   onLoadVoiceOptions: () => Promise<PowerParamOption[]>;
   onNodeResult: NodeResultSetter;
   onNodeDraftChange: NodeDraftSetter;
@@ -216,6 +217,15 @@ type WorkspaceNodeActions = {
   onResultViewResizeEnd: CanvasResultViewChangeHandler;
 };
 
+export type StoryboardShotFrameControl = {
+  nodeId: string;
+  title: string;
+  imageUrl: string;
+  running: boolean;
+  onRegenerate: () => void;
+  onReplace: () => void;
+};
+
 export type WorkspaceNodeData = SpaceCanvasNode &
   WorkspaceNodeActions & {
     sourceNode: SpaceCanvasNode;
@@ -239,6 +249,7 @@ export type WorkspaceNodeData = SpaceCanvasNode &
     structureLocked: boolean;
     storyboardSourceNode: SpaceCanvasNode | null;
     storyboardWorkspace?: StoryboardWorkspaceData;
+    storyboardFrameControls?: StoryboardShotFrameControl[];
     runBlockedReason: string;
     showNodeSettings: boolean;
     embedded?: boolean;

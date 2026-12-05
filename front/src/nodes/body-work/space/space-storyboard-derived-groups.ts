@@ -381,6 +381,10 @@ function refreshStoryboardDerivedGroups(input: {
   const context = {
     framePlanVersion: input.framePlanVersion,
     settingItemKeys: new Set(settingNodes.keys()),
+    requiredEndShotIds: storyboardCrossChapterRequiredEndShotIds(
+      nodes,
+      input.storyboardNode.id,
+    ),
   };
   const enabledSpecs = STORYBOARD_DERIVED_GROUP_SPECS.filter((spec) =>
     spec.enabled(input.storyboard, context),
@@ -475,6 +479,10 @@ export function syncStoryboardDerivedGroups(input: {
   const context = {
     framePlanVersion,
     settingItemKeys: new Set(settingNodes.keys()),
+    requiredEndShotIds: storyboardCrossChapterRequiredEndShotIds(
+      nodes,
+      input.storyboardNode.id,
+    ),
   };
   const enabledSpecs = STORYBOARD_DERIVED_GROUP_SPECS.filter((spec) =>
     spec.enabled(input.storyboard, context),
@@ -720,6 +728,25 @@ export function syncStoryboardDerivedGroups(input: {
     assetCate: input.assetCate,
     powers: input.powers,
   });
+}
+
+function storyboardCrossChapterRequiredEndShotIds(
+  nodes: SpaceCanvasNode[],
+  storyboardNodeId: string,
+) {
+  const required = new Set<string>();
+  for (const node of nodes) {
+    if (node.id === storyboardNodeId) continue;
+    const doc = parseStoryboardOutput([
+      node.asset?.version?.content,
+      node.resultOutput,
+    ]);
+    const boundary = doc?.chapter_boundary;
+    if (boundary?.node_id === storyboardNodeId && boundary.shot_id) {
+      required.add(boundary.shot_id);
+    }
+  }
+  return required;
 }
 
 function withStoryboardItemContext(

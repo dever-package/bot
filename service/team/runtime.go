@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	energonmodel "github.com/dever-package/bot/model/energon"
 	teammodel "github.com/dever-package/bot/model/team"
 	bottask "github.com/dever-package/bot/service/energon/task"
 	"github.com/dever-package/bot/service/stream"
@@ -890,7 +891,7 @@ func cloneInput(input map[string]any) map[string]any {
 func executionInput(input map[string]any) map[string]any {
 	result := map[string]any{}
 	for key, value := range input {
-		if strings.HasPrefix(key, "_") {
+		if strings.HasPrefix(key, "_") && key != energonmodel.StoryboardDurationOptionsInputKey {
 			continue
 		}
 		result[key] = value

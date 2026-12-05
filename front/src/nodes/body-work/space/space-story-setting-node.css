@@ -25,6 +25,24 @@
   gap: 8px;
 }
 
+.ws-story-setting-voice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+
+.ws-story-setting-voice select {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ws-border);
+  border-radius: 7px;
+  background: var(--ws-surface);
+  color: var(--ws-text);
+  font-size: 12px;
+}
+
 .ws-story-setting-title {
   display: inline-flex;
   align-items: center;

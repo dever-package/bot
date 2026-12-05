@@ -96,7 +96,7 @@ func TestScreenplayShotsUseSourceMaterials(t *testing.T) {
 	beat := map[string]any{"cues": []any{map[string]any{"done_at": 2, "action": "旅人听到响动，目光离开窗外"}, map[string]any{"done_at": 5, "action": "旅人转头看向室内"}}, "end_state": "面向房间", "reset_state": "", "speech": []any{}}
 	raw := map[string]any{
 		"target_shot_count": 1, "shots": []any{shot}, "visual_mode": "photoreal", "aspect_ratio": "16:9", "style_prompt": "自然光",
-		"scene_timeline": map[string]any{"allow_camera_cuts": false, "opening_state": "面向窗外", "beats": []any{beat}},
+		"scene_timeline": map[string]any{"allow_camera_cuts": false, "staging_check": "人物面向窗外，听见响动才转向室内。", "opening_state": "面向窗外", "beats": []any{beat}},
 	}
 	document, err := contract.Normalize(raw, input)
 	if err != nil {
@@ -208,7 +208,7 @@ func TestScreenplaySavedSceneConnectionsReachProduction(t *testing.T) {
 					"end_state": id + "动作结束", "reset_state": reset, "speech": []any{}})
 			}
 			raw := map[string]any{"target_shot_count": 4, "shots": shots, "materials": []any{},
-				"scene_timeline": map[string]any{"allow_camera_cuts": connection == "continue", "opening_state": "面向窗外", "beats": beats}}
+				"scene_timeline": map[string]any{"allow_camera_cuts": connection == "continue", "staging_check": "人物先伸手，再接住来信。", "opening_state": "面向窗外", "beats": beats}}
 			doc, err := contract.Normalize(raw, input)
 			if err != nil {
 				t.Fatal(err)
