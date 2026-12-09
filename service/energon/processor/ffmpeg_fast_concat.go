@@ -57,7 +57,7 @@ func canFFmpegFastConcat(clips []ffmpegPreparedClip, resolution string, fps int)
 		if len(clip.SpeechTracks) > 0 || len(clip.Clip.SubtitleTracks) > 0 {
 			return false
 		}
-		if clip.RoomTone.duration > 0 || clip.TailRoomTone.duration > 0 || clip.HeadAttenuationDB > 0 || clip.TailAttenuationDB > 0 {
+		if clip.FadeHead || clip.FadeTail || clip.Clip.TransitionToNext.MatchAmbientLevel || clip.RoomTone.duration > 0 || clip.TailRoomTone.duration > 0 || clip.HeadAttenuationDB > 0 || clip.TailAttenuationDB > 0 {
 			return false
 		}
 		if math.Abs(clip.Clip.OriginalVolume-1) > 0.001 {

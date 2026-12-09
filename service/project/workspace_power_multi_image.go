@@ -69,6 +69,22 @@ func (s WorkspaceService) runCanvasPowerRequests(
 			batches[0],
 			nil,
 		)
+		if recovered, recErr, handled := s.recoverCanvasStoryboardShotTextRejection(
+			ctx,
+			projectID,
+			req,
+			run,
+			node,
+			nodeRunID,
+			requestID,
+			input,
+			params,
+			batches[0],
+			result,
+			err,
+		); handled {
+			result, err = recovered, recErr
+		}
 		if err != nil {
 			return result, err
 		}
@@ -533,7 +549,7 @@ func (s WorkspaceService) reviewAndCorrectCanvasStoryboardShotVideo(
 	}
 
 	correction := fmt.Sprintf(
-		"\n【画面纠偏重生成】上一版在约 %.1f 秒出现违背事实或连续性缺陷：%s。请严格以输入首帧（图1）的实际画面、人物姿态和道具状态为第 0 秒起点直接生成视频（若文字描述与图1存在细微差异，一律以图1实际可见画面为准，不要停下来反问或请求确认），全程一镜到底、保持固定机位不切景，修正上述缺陷，确保首帧锁定、物理常识真实、道具数量恒定且人物肢体五官自然。",
+		"\n【画面纠偏重生成】上一版在约 %.1f 秒出现违背事实或连续性缺陷：%s。请严格以输入首帧（图1）的实际画面、人物姿态和道具状态为第 0 秒起点直接生成视频（若文字描述与图1存在细微差异，一律以图1实际可见画面为准，不要停下来反问或请求确认），全程一镜到底、保持本镜原定运镜或固定机位，不另切机位，修正上述缺陷，确保首帧锁定、物理常识真实、道具数量恒定且人物肢体五官自然。",
 		failure.Seconds,
 		failure.Evidence,
 	)
@@ -548,19 +564,31 @@ func (s WorkspaceService) reviewAndCorrectCanvasStoryboardShotVideo(
 		retryParams["prompt"] = plan + correction
 	}
 
-	retried, retryErr := s.runCanvasPowerRequest(
-		ctx,
-		projectID,
-		req,
-		run,
-		node,
-		nodeRunID,
-		canvasSuffixedRequestID(requestID, "-fix1"),
-		retryInput,
-		retryParams,
-		references,
-		nil,
+	var (
+		retried  map[string]any
+		retryErr error
 	)
+	for _, suffix := range []string{"-fix1", "-fix2"} {
+		if workspaceRunCanceled(ctx, run.ID) {
+			break
+		}
+		retried, retryErr = s.runCanvasPowerRequest(
+			ctx,
+			projectID,
+			req,
+			run,
+			node,
+			nodeRunID,
+			canvasSuffixedRequestID(requestID, suffix),
+			retryInput,
+			retryParams,
+			references,
+			nil,
+		)
+		if retryErr == nil && canvasRunStatus(retried) == teammodel.RunStatusSuccess {
+			break
+		}
+	}
 	if retryErr != nil || canvasRunStatus(retried) != teammodel.RunStatusSuccess || workspaceRunCanceled(ctx, run.ID) {
 		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
 			"video_review_retried": true,
@@ -689,4 +717,96 @@ func annotateCanvasVideoReviewMeta(result map[string]any, fields map[string]any)
 		copied["output"] = outCopy
 	}
 	return copied
+}
+
+func isStoryboardVideoTextRejectionError(errText string) bool {
+	trimmed := strings.TrimSpace(errText)
+	if trimmed == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"模型未生成媒体，仅返回文本",
+		"未生成媒体",
+		"仅返回文本",
+		"首帧对不上",
+	} {
+		if strings.Contains(trimmed, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s WorkspaceService) recoverCanvasStoryboardShotTextRejection(
+	ctx context.Context,
+	projectID uint64,
+	req CanvasRunRequest,
+	run *teammodel.Run,
+	node canvasRunNode,
+	nodeRunID uint64,
+	requestID string,
+	input map[string]any,
+	params map[string]any,
+	references []energoninput.MediaReference,
+	result map[string]any,
+	runErr error,
+) (map[string]any, error, bool) {
+	if canvasStoryboardItemType(node) != "shot" || workspaceRunCanceled(ctx, run.ID) {
+		return result, runErr, false
+	}
+	errText := ""
+	if runErr != nil {
+		errText = strings.TrimSpace(runErr.Error())
+	} else if canvasRunStatus(result) != teammodel.RunStatusSuccess {
+		errText = strings.TrimSpace(textValue(result["error"]))
+	}
+	if !isStoryboardVideoTextRejectionError(errText) {
+		return result, runErr, false
+	}
+	firstFrameURL, _ := canvasShotReviewReferenceHints(references)
+	originalPrompt := firstText(params["prompt"], input["prompt"], node.ComposerPrompt)
+	billing := botprotocol.BillingContext{
+		TeamID:    run.TeamID,
+		ProjectID: run.ProjectID,
+		Scene:     "storyboard_video_review",
+	}
+	adaptedPrompt, adaptErr := energonservice.NewGatewayService().AdaptStoryboardVideoPromptForFirstFrame(
+		ctx,
+		canvasSuffixedRequestID(requestID, "-adp1"),
+		firstFrameURL,
+		originalPrompt,
+		errText,
+		billing,
+	)
+	if adaptErr != nil || strings.TrimSpace(adaptedPrompt) == "" {
+		adaptedPrompt = originalPrompt + "\n【重要执行指令】请严格以输入首帧（图1）实际可见的画面、人物站位、距离与手持道具状态为第 0 秒起点直接生成视频，若文字细节与图1存在冲突一律以图1为准，先自然完成收/放道具或走近等过渡动作再衔接后续互动，不要停下来反问或请求确认。"
+	} else {
+		adaptedPrompt = "严格以输入首帧（图1）实际可见画面为第 0 秒起点直接生成视频，不要反问或请求确认。\n" + strings.TrimSpace(adaptedPrompt)
+	}
+	retryInput := cloneInput(input)
+	if textValue(retryInput["prompt"]) != "" {
+		retryInput["prompt"] = adaptedPrompt
+	}
+	retryParams := cloneInput(params)
+	retryParams["prompt"] = adaptedPrompt
+	retried, retryErr := s.runCanvasPowerRequest(
+		ctx,
+		projectID,
+		req,
+		run,
+		node,
+		nodeRunID,
+		canvasSuffixedRequestID(requestID, "-rec1"),
+		retryInput,
+		retryParams,
+		references,
+		nil,
+	)
+	if retryErr == nil && canvasRunStatus(retried) == teammodel.RunStatusSuccess {
+		return annotateCanvasVideoReviewMeta(retried, map[string]any{
+			"video_rejection_recovered": true,
+			"video_rejection_reason":    errText,
+		}), nil, true
+	}
+	return retried, retryErr, true
 }

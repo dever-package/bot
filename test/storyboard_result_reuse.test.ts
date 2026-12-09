@@ -246,16 +246,15 @@ test("storyboard prompt edits update only the results that use them", () => {
   }
   const frames = completed.nodes.filter((node) => node.storyboardItem?.itemType === "shot_image");
   const videos = completed.nodes.filter((node) => node.storyboardItem?.itemType === "shot");
-  const shared = frames.find((node) => node.storyboardItem?.shotId === first.id && node.storyboardItem.frameRole === "end")!;
   const video1 = videos.find((node) => node.storyboardItem?.shotId === first.id)!;
   const video2 = videos.find((node) => node.storyboardItem?.shotId === continuation.id)!;
   const compose = completed.nodes.find((node) => node.storyboardItem?.itemType === "video_compose")!;
-  assert.equal(frames.length, 5);
+  assert.equal(frames.length, 2);
   assert.equal(videos.length, 3);
-  assert.ok(shared && video1 && video2 && compose);
-  assert.ok(video1.storyboardItem?.referenceNodeIds?.includes(shared.id));
-  assert.ok(video2.storyboardItem?.referenceNodeIds?.includes(shared.id));
-  assert.equal(frames.some((node) => node.storyboardItem?.shotId === continuation.id && node.storyboardItem.frameRole === "start"), false);
+  assert.ok(video1 && video2 && compose);
+  assert.equal(video2.storyboardItem?.sharedStartShotId, first.id);
+  assert.ok(video2.storyboardItem?.dependencyNodeIds?.includes(video1.id));
+  assert.equal(frames.some((node) => node.storyboardItem?.shotId === continuation.id), false);
 
   const refresh = (shotId: string, prompt_overrides: { video?: string; end?: string }) => {
     const nodes = completed.nodes.map((node) => node.id === source.id ? { ...node, resultOutput: {
@@ -267,8 +266,10 @@ test("storyboard prompt edits update only the results that use them", () => {
   const motion = refresh(continuation.id, { video: "重心前移，走下一级台阶" });
   assert.deepEqual(invalidated(motion), [video2.id, compose.id].sort());
   const framing = refresh(first.id, { end: "镜头与栏杆齐平，手握住栏杆" });
-  assert.deepEqual(invalidated(framing), [shared.id, video1.id, video2.id, compose.id].sort());
-  assert.ok(framing.find((node) => node.id === video2.id)?.storyboardItem?.referenceNodeIds?.includes(shared.id));
+  const continued = framing.find((node) => node.id === video2.id)!;
+  assert.equal(continued.storyboardItem?.sharedStartShotId, first.id);
+  assert.ok(continued.storyboardItem?.dependencyNodeIds?.includes(video1.id));
+  assert.deepEqual(invalidated(framing), [compose.id]);
 });
 
 test("composition uses the shot video and preserves an explicit media edit", () => {

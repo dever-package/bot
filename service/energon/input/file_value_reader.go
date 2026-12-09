@@ -2,6 +2,8 @@ package input
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,16 +19,45 @@ import (
 )
 
 const (
-	serviceParamFileByteUnit     int64 = 1 << 20
-	serviceParamFileMaxBytes           = 64 * serviceParamFileByteUnit
-	serviceParamFileFetchTimeout       = 2 * time.Minute
+	serviceParamFileByteUnit      int64 = 1 << 20
+	serviceParamFileMaxBytes            = 64 * serviceParamFileByteUnit
+	serviceParamFileFetchTimeout        = 2 * time.Minute
+	serviceParamFileFetchAttempts       = 3
 )
 
-var serviceParamFileHTTPClient = remoteurl.NewHTTPClient(remoteurl.ClientOptions{
-	Timeout:      serviceParamFileFetchTimeout,
-	MaxRedirects: 5,
-	ProxyEnvVars: []string{"BOT_ENERGON_FILE_PROXY"},
-})
+type serviceParamFileTooLargeErr struct {
+	maxMB int64
+}
+
+func (e serviceParamFileTooLargeErr) Error() string {
+	return fmt.Sprintf("文件超过 Base64 转换上限 %dMB", e.maxMB)
+}
+
+var (
+	serviceParamFileHTTPClient = remoteurl.NewHTTPClient(remoteurl.ClientOptions{
+		Timeout:      serviceParamFileFetchTimeout,
+		MaxRedirects: 5,
+		ProxyEnvVars: []string{"BOT_ENERGON_FILE_PROXY"},
+	})
+
+	serviceParamFileHTTP1RetryClient = newServiceParamFileHTTP1RetryClient()
+)
+
+func newServiceParamFileHTTP1RetryClient() *http.Client {
+	client := remoteurl.NewHTTPClient(remoteurl.ClientOptions{
+		Timeout:      serviceParamFileFetchTimeout,
+		MaxRedirects: 5,
+		ProxyEnvVars: []string{"BOT_ENERGON_FILE_PROXY"},
+	})
+	if transport, ok := client.Transport.(*http.Transport); ok && transport != nil {
+		cloned := transport.Clone()
+		cloned.DisableKeepAlives = true
+		cloned.ForceAttemptHTTP2 = false
+		cloned.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		client.Transport = cloned
+	}
+	return client
+}
 
 func serviceParamFileValueMaxBytes(ctx context.Context, param botmodel.Param) (int64, error) {
 	maxBytes := serviceParamFileMaxBytes
@@ -147,26 +178,61 @@ func readServiceParamRemoteFile(ctx context.Context, parsed *url.URL, maxBytes i
 	if err := remoteurl.Validate(parsed); err != nil {
 		return nil, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, "", fmt.Errorf("创建文件下载请求失败: %w", err)
+	var lastErr error
+	for attempt := 0; attempt < serviceParamFileFetchAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			case <-time.After(time.Second << (attempt - 1)):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+		if err != nil {
+			return nil, "", fmt.Errorf("创建文件下载请求失败: %w", err)
+		}
+		client := serviceParamFileHTTPClient
+		if attempt > 0 {
+			// Fall back to a fresh HTTP/1.1 connection on retries to bypass wedged HTTP/2 CDN streams.
+			req.Close = true
+			client = serviceParamFileHTTP1RetryClient
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("下载文件失败: %w", err)
+			if ctx.Err() != nil {
+				return nil, "", lastErr
+			}
+			continue
+		}
+		if resp.StatusCode >= http.StatusInternalServerError {
+			status := resp.StatusCode
+			resp.Body.Close()
+			lastErr = fmt.Errorf("下载文件失败: status=%d", status)
+			continue
+		}
+		if resp.StatusCode >= http.StatusBadRequest {
+			status := resp.StatusCode
+			resp.Body.Close()
+			return nil, "", fmt.Errorf("下载文件失败: status=%d", status)
+		}
+		if resp.ContentLength > maxBytes {
+			resp.Body.Close()
+			return nil, "", serviceParamFileTooLargeError(maxBytes)
+		}
+		content, readErr := readServiceParamFileContent(resp.Body, maxBytes)
+		mimeType := normalizeServiceParamMIME(resp.Header.Get("Content-Type"))
+		resp.Body.Close()
+		if readErr == nil {
+			return content, mimeType, nil
+		}
+		var tooLarge serviceParamFileTooLargeErr
+		if errors.As(readErr, &tooLarge) || ctx.Err() != nil {
+			return nil, "", readErr
+		}
+		lastErr = readErr
 	}
-	resp, err := serviceParamFileHTTPClient.Do(req)
-	if err != nil {
-		return nil, "", fmt.Errorf("下载文件失败: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, "", fmt.Errorf("下载文件失败: status=%d", resp.StatusCode)
-	}
-	if resp.ContentLength > maxBytes {
-		return nil, "", serviceParamFileTooLargeError(maxBytes)
-	}
-	content, err := readServiceParamFileContent(resp.Body, maxBytes)
-	if err != nil {
-		return nil, "", err
-	}
-	return content, normalizeServiceParamMIME(resp.Header.Get("Content-Type")), nil
+	return nil, "", lastErr
 }
 
 func readServiceParamFileContent(reader io.Reader, maxBytes int64) ([]byte, error) {
@@ -181,5 +247,5 @@ func readServiceParamFileContent(reader io.Reader, maxBytes int64) ([]byte, erro
 }
 
 func serviceParamFileTooLargeError(maxBytes int64) error {
-	return fmt.Errorf("文件超过 Base64 转换上限 %dMB", maxBytes/serviceParamFileByteUnit)
+	return serviceParamFileTooLargeErr{maxMB: maxBytes / serviceParamFileByteUnit}
 }

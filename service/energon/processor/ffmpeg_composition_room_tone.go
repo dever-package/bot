@@ -91,21 +91,21 @@ func prepareFFmpegCompositionRoomTone(ctx context.Context, clips []ffmpegPrepare
 		fromPrevious := transition.CarryRoomTone && transition.SoundLeadMS >= 100 && transition.SoundLeadMS <= 900
 		if (!fromNext && !transition.CarryRoomTone) || transition.Type != botprotocol.VideoTransitionNone ||
 			previous.AmbientBed.enabled || next.AmbientBed.enabled || previous.SuppressOriginalVocals || next.SuppressOriginalVocals ||
-			previous.Clip.SourceStart != 0 || next.Clip.SourceStart != 0 ||
+			((previous.Clip.SourceStart != 0 || next.Clip.SourceStart != 0) && !transition.MatchAmbientLevel) ||
 			previous.OriginalAudioInputIndex != previous.VisualVideoInputIndex || next.OriginalAudioInputIndex != next.VisualVideoInputIndex ||
 			!previous.HasOriginalAudio || !next.HasOriginalAudio || previous.Clip.OriginalVolume <= 0 || next.Clip.OriginalVolume <= 0 {
 			sceneSample = ffmpegPreparedRoomTone{}
 			continue
 		}
 		if transition.MatchAmbientLevel && !fromNext && !fromPrevious && previous.Duration >= 2*ambientEdgeSeconds && next.Duration >= 2*ambientEdgeSeconds && len(previous.SpeechTracks) == 0 && len(next.SpeechTracks) == 0 {
-			end := min(previous.Duration, previous.VisualProbe.AudioDuration)
-			if end >= previous.Duration-0.04 {
+			end := min(previous.Clip.SourceStart+previous.Duration, previous.VisualProbe.AudioDuration)
+			if end >= previous.Clip.SourceStart+previous.Duration-0.04 {
 				tail, stable, _, tonal, err := readAmbientEdge(ctx, *previous, end-ambientEdgeSeconds)
 				if err != nil {
 					return err
 				}
 				if stable {
-					head, stable, quiet, _, err := readAmbientEdge(ctx, *next, 0)
+					head, stable, quiet, _, err := readAmbientEdge(ctx, *next, next.Clip.SourceStart)
 					if err != nil {
 						return err
 					}

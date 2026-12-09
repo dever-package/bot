@@ -154,7 +154,7 @@ func (media ffmpegVideoReviewMedia) measureFirstFrameSSIM(ctx context.Context, f
 	}
 	compare := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner",
 		"-i", refPath, "-i", firstFramePath,
-		"-lavfi", "[1:v][0:v]scale2ref[b][a];[a][b]ssim", "-f", "null", "-")
+		"-lavfi", buildFirstFrameSSIMFilter(media.probe.Width, media.probe.Height), "-f", "null", "-")
 	raw, err := compare.CombinedOutput()
 	if err != nil {
 		return -1, fmt.Errorf("计算首帧 SSIM 失败：%w: %s", err, strings.TrimSpace(string(raw)))
@@ -164,6 +164,15 @@ func (media ffmpegVideoReviewMedia) measureFirstFrameSSIM(ctx context.Context, f
 		return -1, fmt.Errorf("未解析到首帧 SSIM 数值")
 	}
 	return strconv.ParseFloat(match[1], 64)
+}
+
+func buildFirstFrameSSIMFilter(width, height int) string {
+	if width > 0 && height > 0 {
+		// Video models cover-scale and center-crop reference stills to match output dimensions.
+		// Aligning the reference image the same way eliminates false-low SSIM from slight aspect-ratio crops.
+		return fmt.Sprintf("[0:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1[a];[1:v]scale=%d:%d,setsar=1[b];[a][b]ssim", width, height, width, height, width, height)
+	}
+	return "[1:v][0:v]scale2ref[b][a];[a][b]ssim"
 }
 
 func (media ffmpegVideoReviewMedia) detectHardCuts(ctx context.Context) ([]float64, error) {
@@ -206,6 +215,10 @@ func (media ffmpegVideoReviewMedia) reviewSheet(ctx context.Context, name string
 // ExtractVideoLastFrame returns the final decoded frame, without changing the
 // source video, its timing, dimensions, or audio. Only this image is a model input.
 func ExtractVideoLastFrame(ctx context.Context, videoURL, requestID string) (string, error) {
+	return ExtractVideoLastFrameAt(ctx, videoURL, requestID, 0)
+}
+
+func ExtractVideoLastFrameAt(ctx context.Context, videoURL, requestID string, atSeconds float64) (string, error) {
 	media, err := openFFmpegVideoReviewMedia(ctx, videoURL)
 	if err != nil {
 		return "", err
@@ -213,14 +226,24 @@ func ExtractVideoLastFrame(ctx context.Context, videoURL, requestID string) (str
 	defer os.RemoveAll(media.workspace)
 	name := strings.TrimSuffix(ffmpegOutputName(requestID), ".mp4") + "-continuation.png"
 	output := filepath.Join(media.workspace, name)
-	// Reverse only the final second, keeping the actual last decoded frame.
-	command := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner", "-loglevel", "error",
-		"-sseof", "-"+formatFFmpegSeconds(min(1, media.duration)), "-i", media.videoPath,
-		"-map", "0:v:0", "-vf", "reverse", "-frames:v", "1", "-y", output)
-	if raw, err := command.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("提取续拍末帧失败：%w: %s", err, strings.TrimSpace(string(raw)))
+	if err := media.writeLastFrame(ctx, output, atSeconds); err != nil {
+		return "", err
 	}
 	return importFFmpegVideoFrame(ctx, output, name, "image/png", "视频续拍末帧")
+}
+
+func (media ffmpegVideoReviewMedia) writeLastFrame(ctx context.Context, output string, atSeconds float64) error {
+	end := media.duration
+	if atSeconds > 0 && atSeconds < end-0.02 {
+		end = atSeconds
+	}
+	// Use the same exclusive end timestamp as the composition's video trim.
+	filter := fmt.Sprintf("trim=start=%s:end=%s,reverse", formatFFmpegSeconds(max(0, end-1)), formatFFmpegSeconds(end))
+	cmd := exec.CommandContext(ctx, media.ffmpegPath, "-v", "error", "-i", media.videoPath, "-map", "0:v:0", "-vf", filter, "-frames:v", "1", "-y", output)
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("提取续拍末帧失败：%w: %s", err, raw)
+	}
+	return nil
 }
 
 func importFFmpegVideoFrame(ctx context.Context, output, name, mime, purpose string) (string, error) {
@@ -369,5 +392,70 @@ func writeFFmpegVideoReviewSheet(ctx context.Context, ffmpegPath, videoPath, out
 	if raw, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("提取视频核验画面失败：%w: %s", err, strings.TrimSpace(string(raw)))
 	}
+	return nil
+}
+
+// Compare consecutive opening frames against the actual first image. Stop at
+// the first change, so a later pause never extends a head trim.
+func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) error {
+	rate := clip.VisualProbe.VideoFrameRate
+	if rate < 5 {
+		return nil
+	}
+	const pixels = 96 * 64
+	count := int(math.Floor(0.2 * rate))
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", clip.VisualVideoPath, "-map", "0:v:0", "-frames:v", strconv.Itoa(count), "-vf", "scale=96:64:flags=area,format=rgb24", "-vsync", "0", "-f", "rawvideo", "pipe:1")
+	raw, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("读取续拍开头画面：%w", err)
+	}
+	const size = pixels * 3
+	if len(raw) < size {
+		return fmt.Errorf("续拍视频缺少首帧")
+	}
+	frames := 1
+	for ; frames < count && (frames+1)*size <= len(raw); frames++ {
+		var difference, changed int
+		for i, v := range raw[frames*size : (frames+1)*size] {
+			d := int(v) - int(raw[i])
+			if d < 0 {
+				d = -d
+			}
+			difference += d
+			if d > 4 {
+				changed++
+			}
+		}
+		if difference > size || changed > size/500 {
+			break
+		}
+	}
+	trim := float64(frames) / rate
+	if frames > 1 && clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
+		// Inspect individual channels so opposite phases cannot conceal an onset.
+		samples, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", clip.Clip.OriginalAudio, "-map", "0:a:0", "-t", formatFFmpegSeconds(trim), "-f", "s16le", "pipe:1").Output()
+		if err != nil {
+			return fmt.Errorf("读取续拍开头原声：%w", err)
+		}
+		for i := 0; i+1 < len(samples); i += 2 {
+			v := int16(uint16(samples[i]) | uint16(samples[i+1])<<8)
+			if v > 185 || v < -185 {
+				trim = 1 / rate
+				break
+			}
+		}
+	}
+	clip.Clip.SourceStart = trim
+	clip.Duration = min(clip.Duration, clip.VisualProbe.VideoDuration) - trim
+	clip.VideoPadDuration = 0
+	subtitles := make([]ffmpegCompositionSubtitle, 0, len(clip.Clip.SubtitleTracks))
+	for _, sub := range clip.Clip.SubtitleTracks {
+		sub.StartTime = max(0, sub.StartTime-trim)
+		sub.EndTime = min(clip.Duration, sub.EndTime-trim)
+		if sub.EndTime > sub.StartTime {
+			subtitles = append(subtitles, sub)
+		}
+	}
+	clip.Clip.SubtitleTracks = subtitles
 	return nil
 }

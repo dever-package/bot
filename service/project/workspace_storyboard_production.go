@@ -3,7 +3,10 @@ package project
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
+	"math"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -56,7 +59,15 @@ func prepareCanvasStoryboardProductionNode(
 }
 
 func prepareCanvasStoryboardSourceParams(ctx context.Context, node canvasRunNode, document map[string]any) (canvasRunNode, error) {
-	if canvasStoryboardItemType(node) != "shot" {
+	itemType := canvasStoryboardItemType(node)
+	if itemType == "speech" {
+		prepared, err := prepareCanvasStoryboardProductionNodeFromDocument(node, document)
+		if err != nil {
+			return node, err
+		}
+		return prepareCanvasStoryboardSpeechParams(ctx, prepared, document)
+	}
+	if itemType != "shot" {
 		return prepareCanvasStoryboardProductionNodeFromDocument(node, document)
 	}
 	shotID := firstText(node.StoryboardItem["item_id"], node.StoryboardItem["itemId"])
@@ -65,7 +76,9 @@ func prepareCanvasStoryboardSourceParams(ctx context.Context, node canvasRunNode
 		return node, err
 	}
 	if len(node.StoryboardVideoPlan.targets) == 0 {
-		plan, err := planCanvasStoryboardVideoSource(ctx, node, frames)
+		voiceMode := strings.ToLower(textValue(valueAtPath(document, "production_plan", "voice_mode")))
+		hasNativeDialogue := voiceMode == storyboardProductionNative && canvasStoryboardDocumentShotHasVisibleDialogue(document, shotID)
+		plan, err := planCanvasStoryboardVideoSource(ctx, node, frames, hasNativeDialogue)
 		if err != nil {
 			return node, err
 		}
@@ -86,6 +99,12 @@ func prepareCanvasStoryboardSourceParams(ctx context.Context, node canvasRunNode
 		targets[i] = target
 	}
 	snapshot := mapValue(prepared.StoryboardItem[canvasStoryboardProductionPreparedKey])
+	for _, raw := range sliceValue(document["shots"]) {
+		if shot := mapValue(raw); textValue(shot["id"]) == shotID {
+			snapshot["planned_duration"] = shot["duration"]
+			break
+		}
+	}
 	snapshot["video_source_target_ids"] = targets
 	snapshot["video_opening_usage"] = plan.openingUsage
 	if plan.imageLimit > 0 {
@@ -99,10 +118,16 @@ type canvasStoryboardVideoPlan struct {
 	requestedMode     string
 	selectedSource    bool
 	hasExtraImageRefs bool
+	hasDialogueAudio  bool
 	openingUsage      string
 	referenceMode     string
 	imageLimit        int
 	targets           []uint64
+}
+
+func canvasStoryboardNodeHasDialogueAudio(node canvasRunNode) bool {
+	return firstText(node.StoryboardItem["speech_line_id"], node.StoryboardItem["speechLineId"]) != "" &&
+		firstText(node.StoryboardItem["speech_node_id"], node.StoryboardItem["speechNodeId"]) != ""
 }
 
 func canvasStoryboardNodeHasExtraImageRefs(node canvasRunNode) bool {
@@ -154,7 +179,7 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 	}
 	guidedTransition := hasSelector && transitionFirst && transitionLast
 	useTransition := plan.requestedMode == botmodel.ReferenceModeTransition || plan.selectedSource && plan.requestedMode == "" && guidedTransition && !images && (!first || pair && !last)
-	preferMultiImageRefs := plan.requestedMode == "" && plan.hasExtraImageRefs && images && (imageLimit == 0 || imageLimit > minRequiredImages)
+	preferMultiImageRefs := plan.requestedMode == "" && (plan.hasExtraImageRefs || plan.hasDialogueAudio) && images && (imageLimit == 0 || imageLimit > minRequiredImages)
 	selectedImagesOnly := plan.selectedSource && images && !first && !last && plan.requestedMode != botmodel.ReferenceModeFrames
 	switch {
 	case useTransition && !pair:
@@ -230,7 +255,8 @@ func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, 
 	if err != nil {
 		return nil, nil, err
 	}
-	parentID, err := canvasStoryboardContinuationSource(node, canvasRunNodeMap(nodes))
+	nodesByID := canvasRunNodeMap(nodes)
+	parentID, err := canvasStoryboardContinuationSource(node, nodesByID)
 	if err != nil || parentID == "" {
 		return references, nil, err
 	}
@@ -249,7 +275,19 @@ func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, 
 	if len(urls) != 1 {
 		return nil, nil, fmt.Errorf("续拍需要上一段的单个视频结果")
 	}
-	frameURL, err := processor.ExtractVideoLastFrame(ctx, urls[0], canvasChildRequestID(req.RequestID, node.ID))
+	parent := nodesByID[parentID]
+	duration := canvasFloat64Value(valueAtPath(parent.StoryboardItem, canvasStoryboardProductionPreparedKey, "planned_duration"))
+	if duration == 0 {
+		source := canvasNodeByID(canvasStoryboardSourceNodeID(parent), req.Canvas)
+		doc, _ := storyboardDocument(firstPresent(valueAtPath(source, "asset", "version", "content"), source["result_output"], source["resultOutput"], valueAtPath(source, "result", "output"), valueAtPath(source, "result_ref", "output")))
+		for _, raw := range sliceValue(doc["shots"]) {
+			if shot := mapValue(raw); textValue(shot["id"]) == firstText(node.StoryboardItem["shared_start_shot_id"], node.StoryboardItem["sharedStartShotId"]) {
+				duration = canvasFloat64Value(shot["duration"])
+				break
+			}
+		}
+	}
+	frameURL, err := processor.ExtractVideoLastFrameAt(ctx, urls[0], canvasChildRequestID(req.RequestID, node.ID), duration)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -265,7 +303,25 @@ func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, 
 	return append([]energoninput.MediaReference{frame}, references...), provenance, nil
 }
 
-func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, frames energonservice.StoryboardVideoFramePlan) (canvasStoryboardVideoPlan, error) {
+func canvasStoryboardDocumentShotHasVisibleDialogue(document map[string]any, shotID string) bool {
+	for _, rawShot := range sliceValue(document["shots"]) {
+		shot := mapValue(rawShot)
+		if textValue(shot["id"]) != shotID {
+			continue
+		}
+		for _, rawLine := range sliceValue(shot["speech"]) {
+			line := mapValue(rawLine)
+			if textValue(line["kind"]) == "dialogue" &&
+				textValue(line["speaker_mode"]) != "offscreen" &&
+				strings.TrimSpace(textValue(line["text"])) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, frames energonservice.StoryboardVideoFramePlan, hasNativeDialogue bool) (canvasStoryboardVideoPlan, error) {
 	ctx = energonservice.WithPowerRequestCache(ctx)
 	power, ok := (teamservice.Repo{}).FindPowerOption(ctx, node.PowerID, node.PowerKey)
 	if !ok {
@@ -280,8 +336,17 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 		requestedMode:     textValue(node.ParamValues["referenceMode"]),
 		selectedSource:    node.SelectedTarget != 0,
 		hasExtraImageRefs: canvasStoryboardNodeHasExtraImageRefs(node),
+		hasDialogueAudio:  canvasStoryboardNodeHasDialogueAudio(node),
 	}
 	var sourceErr error
+	type candidateSource struct {
+		targetID      uint64
+		params        []energoninput.PowerParam
+		hasAudio      bool
+		hasH3Sound    bool
+		audioPriority int
+	}
+	candidates := make([]candidateSource, 0, len(sources))
 	for _, source := range sources {
 		if node.SelectedTarget != 0 && source.TargetID != node.SelectedTarget {
 			continue
@@ -290,7 +355,49 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 		if err != nil {
 			return plan, err
 		}
-		if err := plan.consider(source.TargetID, form.Params, frames.Mode, frames.Continuous); err != nil {
+		hasAudio := false
+		hasH3Sound := false
+		for _, param := range form.Params {
+			if energoninput.MediaParamSupports(param, "audio") {
+				hasAudio = true
+			}
+			if param.Key == "h3SoundMode" {
+				hasH3Sound = true
+			}
+		}
+		audioPriority := 0
+		if hasAudio {
+			if hasH3Sound {
+				audioPriority = 1
+			} else {
+				// Direct audio-driven lip-sync targets (e.g., Muse Video) take priority over
+				// timbre-reference H3 workflows that default to re-synthesizing speech.
+				audioPriority = 2
+			}
+		}
+		candidates = append(candidates, candidateSource{
+			targetID:      source.TargetID,
+			params:        form.Params,
+			hasAudio:      hasAudio,
+			hasH3Sound:    hasH3Sound,
+			audioPriority: audioPriority,
+		})
+	}
+	if node.SelectedTarget == 0 {
+		if plan.hasDialogueAudio {
+			sort.SliceStable(candidates, func(i, j int) bool {
+				return candidates[i].audioPriority > candidates[j].audioPriority
+			})
+		} else if hasNativeDialogue {
+			// For native-audio dialogue shots, prefer direct native-speech models ahead of
+			// H3 workflows whose native speech mode can garble Chinese lines.
+			sort.SliceStable(candidates, func(i, j int) bool {
+				return !candidates[i].hasH3Sound && candidates[j].hasH3Sound
+			})
+		}
+	}
+	for _, candidate := range candidates {
+		if err := plan.consider(candidate.targetID, candidate.params, frames.Mode, frames.Continuous); err != nil {
 			sourceErr = err
 		}
 	}
@@ -700,6 +807,423 @@ func canvasStoryboardEditablePrompt(node canvasRunNode, generatedPrompt string) 
 		return ""
 	}
 	return prompt
+}
+
+// postprocessCanvasStoryboardMasterSpeech globally loudness-normalizes and Whisper-slices
+// a completed per-character or narration master speech node into individual line WAVs,
+// uploading each slice so downstream audio-driven video targets and ADR composition
+// consume stable CDN URLs and accurate durations.
+func postprocessCanvasStoryboardMasterSpeech(
+	ctx context.Context,
+	req CanvasRunRequest,
+	node canvasRunNode,
+	result map[string]any,
+) (map[string]any, error) {
+	if canvasStoryboardItemType(node) != "speech" || len(result) == 0 {
+		return result, nil
+	}
+	if len(mapValue(mapValue(result["output"])["sliced_lines"])) > 0 {
+		return result, nil
+	}
+	rawLines := sliceValue(firstPresent(node.StoryboardItem["master_lines"], node.StoryboardItem["masterLines"]))
+	if len(rawLines) == 0 {
+		return result, nil
+	}
+	lines := make([]processor.SpeakerMasterLine, 0, len(rawLines))
+	for _, raw := range rawLines {
+		row := mapValue(raw)
+		lineID := firstText(row["line_id"], row["lineId"])
+		text := textValue(row["text"])
+		if lineID == "" || text == "" {
+			continue
+		}
+		lines = append(lines, processor.SpeakerMasterLine{
+			LineID: lineID,
+			ShotID: firstText(row["shot_id"], row["shotId"]),
+			Text:   text,
+		})
+	}
+	if len(lines) == 0 {
+		return result, nil
+	}
+	audioURLs := canvasMediaURLs(result["output"], "audio")
+	if len(audioURLs) == 0 {
+		return result, nil
+	}
+	sliced, err := processor.SliceAndUploadSpeakerMaster(
+		ctx,
+		audioURLs[0],
+		lines,
+		canvasChildRequestID(req.RequestID, node.ID),
+	)
+	if err != nil {
+		return result, err
+	}
+	if len(sliced) == 0 {
+		return result, nil
+	}
+	slicedMap := make(map[string]any, len(sliced))
+	for lineID, entry := range sliced {
+		slicedMap[lineID] = map[string]any{
+			"line_id":  entry.LineID,
+			"shot_id":  entry.ShotID,
+			"url":      entry.URL,
+			"duration": entry.Duration,
+		}
+	}
+	next := cloneInput(result)
+	output := cloneInput(mapValue(next["output"]))
+	if output == nil {
+		output = map[string]any{}
+	}
+	output["sliced_lines"] = slicedMap
+	next["output"] = output
+	return next, nil
+}
+
+// applyCanvasStoryboardDialogueAudioInput resolves the sliced dialogue WAV from the
+// speaking character's master speech node, attaches it to audio-capable video targets
+// (e.g., Muse Video `audio` input), and dynamically adjusts capture duration to
+// ceil(tts_duration)+2 clamped to the target's supported duration range.
+func applyCanvasStoryboardDialogueAudioInput(
+	ctx context.Context,
+	projectID uint64,
+	req CanvasRunRequest,
+	node canvasRunNode,
+	results []canvasNodeResult,
+	params map[string]any,
+	mediaReferences []energoninput.MediaReference,
+) ([]energoninput.MediaReference, error) {
+	if canvasStoryboardItemType(node) != "shot" {
+		return mediaReferences, nil
+	}
+	lineID := firstText(node.StoryboardItem["speech_line_id"], node.StoryboardItem["speechLineId"])
+	speechNodeID := firstText(node.StoryboardItem["speech_node_id"], node.StoryboardItem["speechNodeId"])
+	if lineID == "" || speechNodeID == "" {
+		return mediaReferences, nil
+	}
+	var speechOutput map[string]any
+	if last := lastCanvasNodeResult(results, speechNodeID); last != nil {
+		speechOutput = mapValue(last["output"])
+	}
+	if speechOutput == nil {
+		if ref, ok := canvasNodeCurrentAssetReference(speechNodeID, results, req.Canvas); ok {
+			if _, content, err := resolveCanvasReference(ctx, projectID, ref); err == nil {
+				speechOutput = mapValue(content)
+			}
+		}
+	}
+	if speechOutput == nil {
+		return mediaReferences, nil
+	}
+	var audioURL string
+	var lineDur float64
+	if sliced := mapValue(mapValue(speechOutput["sliced_lines"])[lineID]); sliced != nil {
+		audioURL = textValue(sliced["url"])
+		lineDur = canvasFloat64Value(sliced["duration"])
+	}
+	if audioURL == "" {
+		if urls := canvasMediaURLs(speechOutput, "audio"); len(urls) > 0 {
+			audioURL = urls[0]
+		}
+	}
+	if audioURL == "" {
+		return mediaReferences, nil
+	}
+
+	// Check whether the selected/planned video target accepts an audio input and read
+	// its supported duration options so we never send unsupported fields or durations.
+	ctx = energonservice.WithPowerRequestCache(ctx)
+	power, ok := (teamservice.Repo{}).FindPowerOption(ctx, node.PowerID, node.PowerKey)
+	if !ok {
+		return mediaReferences, nil
+	}
+	gateway := energonservice.NewGatewayService()
+	targetID := node.SelectedTarget
+	if targetID == 0 && len(node.StoryboardVideoPlan.targets) > 0 {
+		targetID = node.StoryboardVideoPlan.targets[0]
+	}
+	if targetID == 0 {
+		return mediaReferences, nil
+	}
+	form, err := gateway.PowerTargetParamConfig(ctx, power.Key, targetID)
+	if err != nil {
+		return mediaReferences, nil
+	}
+	audioParamKey := ""
+	soundtrackParamKey := ""
+	hasH3SoundMode := false
+	var supportedDurations []int
+	for _, param := range form.Params {
+		if param.Key == "h3SoundMode" {
+			hasH3SoundMode = true
+		}
+		if param.Key == "soundtrackAudio" && energoninput.MediaParamSupports(param, "audio") {
+			soundtrackParamKey = param.Key
+		} else if audioParamKey == "" && energoninput.MediaParamSupports(param, "audio") {
+			audioParamKey = param.Key
+		}
+		if param.Key == botmodel.ParamDurationKey {
+			for _, opt := range param.Options {
+				rawVal := strings.TrimSuffix(strings.TrimSpace(opt.Value), "秒")
+				if sec, convErr := strconv.Atoi(rawVal); convErr == nil && sec > 0 {
+					supportedDurations = append(supportedDurations, sec)
+				}
+			}
+		}
+	}
+	targetAudioKey := audioParamKey
+	if hasH3SoundMode && soundtrackParamKey != "" {
+		// When an H3 workflow target is explicitly chosen for dialogue, bind the sliced
+		// speech WAV to its locked soundtrack input so it preserves the exact dialogue track.
+		params["h3SoundMode"] = "固定音轨"
+		targetAudioKey = soundtrackParamKey
+	}
+	if targetAudioKey != "" {
+		params[targetAudioKey] = audioURL
+		mediaReferences = append(mediaReferences, energoninput.MediaReference{
+			ReferenceType: canvasReferenceTypeAsset,
+			Label:         "角色对白母带切片",
+			Kind:          "audio",
+			URL:           audioURL,
+			Usage:         targetAudioKey,
+			StrictUsage:   true,
+			Required:      false,
+		})
+	}
+	if lineDur > 0 {
+		const maxDialogueVideoDuration = 10
+		safeDur := int(math.Ceil(lineDur)) + 2
+		if safeDur < 4 {
+			safeDur = 4
+		}
+		if safeDur > maxDialogueVideoDuration {
+			safeDur = maxDialogueVideoDuration
+		}
+		if len(supportedDurations) > 0 {
+			sort.Ints(supportedDurations)
+			capped := make([]int, 0, len(supportedDurations))
+			for _, sec := range supportedDurations {
+				if sec <= maxDialogueVideoDuration {
+					capped = append(capped, sec)
+				}
+			}
+			pool := capped
+			if len(pool) == 0 {
+				pool = supportedDurations
+			}
+			chosen := pool[len(pool)-1]
+			for _, sec := range pool {
+				if sec >= safeDur {
+					chosen = sec
+					break
+				}
+			}
+			safeDur = chosen
+		}
+		params[botmodel.ParamDurationKey] = safeDur
+	}
+	return mediaReferences, nil
+}
+
+// prepareCanvasStoryboardSpeechParams resolves descriptive storyboard voice notes
+// (e.g. "26岁女性，普通话，直爽轻快。") onto a concrete option supported by the active
+// TTS target (setting voice, voiceGender, and instructions when applicable).
+func prepareCanvasStoryboardSpeechParams(ctx context.Context, node canvasRunNode, document map[string]any) (canvasRunNode, error) {
+	ctx = energonservice.WithPowerRequestCache(ctx)
+	power, ok := (teamservice.Repo{}).FindPowerOption(ctx, node.PowerID, node.PowerKey)
+	if !ok {
+		return node, nil
+	}
+	gateway := energonservice.NewGatewayService()
+	sources, err := gateway.CompatiblePowerSourcesForOptions(ctx, power.Key, node.SourceRequirements)
+	if err != nil || len(sources) == 0 {
+		return node, nil
+	}
+	targetID := node.SelectedTarget
+	if targetID == 0 {
+		targetID = sources[0].TargetID
+	}
+	form, err := gateway.PowerTargetParamConfig(ctx, power.Key, targetID)
+	if err != nil {
+		return node, nil
+	}
+	var voiceParam, genderParam, instructionsParam *energoninput.PowerParam
+	for idx := range form.Params {
+		param := &form.Params[idx]
+		switch param.Key {
+		case "voice":
+			voiceParam = param
+		case "voiceGender":
+			genderParam = param
+		case "instructions":
+			instructionsParam = param
+		}
+	}
+	if voiceParam == nil || len(voiceParam.Options) == 0 {
+		return node, nil
+	}
+	params := cloneInput(node.ParamValues)
+	rawVoice := strings.TrimSpace(textValue(params["voice"]))
+	itemID := firstText(node.StoryboardItem["item_id"], node.StoryboardItem["itemId"])
+	fallbackDesc := canvasStoryboardSpeechCharacterContext(document, itemID, rawVoice)
+	chosen, exact := selectCanvasStoryboardVoiceOption(voiceParam.Options, rawVoice, fallbackDesc, itemID)
+	if chosen.Value != "" {
+		params["voice"] = chosen.Value
+		if genderParam != nil && strings.TrimSpace(chosen.Group) != "" {
+			params["voiceGender"] = strings.TrimSpace(chosen.Group)
+		}
+		if instructionsParam != nil && !exact && rawVoice != "" && strings.TrimSpace(textValue(params["instructions"])) == "" {
+			params["instructions"] = "自然、清晰地说话；" + rawVoice
+		}
+	}
+	node.ParamValues = params
+	return node, nil
+}
+
+func canvasStoryboardSpeechCharacterContext(document map[string]any, itemID string, rawVoice string) string {
+	var parts []string
+	if rawVoice != "" {
+		parts = append(parts, rawVoice)
+	}
+	if charID, ok := strings.CutPrefix(strings.TrimSpace(itemID), "master:char:"); ok && charID != "" {
+		for _, raw := range sliceValue(document["materials"]) {
+			mat := mapValue(raw)
+			if textValue(mat["id"]) == charID {
+				if p := strings.TrimSpace(textValue(mat["prompt"])); p != "" {
+					parts = append(parts, p)
+				}
+				if v := strings.TrimSpace(textValue(mat["voice"])); v != "" && v != rawVoice {
+					parts = append(parts, v)
+				}
+				break
+			}
+		}
+	}
+	if strings.HasPrefix(strings.TrimSpace(itemID), "master:narration") {
+		if nv := strings.TrimSpace(textValue(document["narrator_voice"])); nv != "" && nv != rawVoice {
+			parts = append(parts, nv)
+		}
+		parts = append(parts, "旁白 解说")
+	}
+	return strings.Join(parts, " ")
+}
+
+func selectCanvasStoryboardVoiceOption(options []energoninput.PowerParamOption, rawVoice string, contextDesc string, seedKey string) (energoninput.PowerParamOption, bool) {
+	if len(options) == 0 {
+		return energoninput.PowerParamOption{}, false
+	}
+	trimmed := strings.TrimSpace(rawVoice)
+	if trimmed != "" {
+		for _, opt := range options {
+			if strings.EqualFold(trimmed, strings.TrimSpace(opt.Value)) ||
+				strings.EqualFold(trimmed, strings.TrimSpace(opt.NativeValue)) ||
+				strings.EqualFold(trimmed, strings.TrimSpace(opt.Name)) {
+				return opt, true
+			}
+		}
+	}
+
+	desc := strings.TrimSpace(contextDesc)
+	if desc == "" {
+		desc = trimmed
+	}
+	gender := ""
+	maleScore := countAnySubstrings(desc, "男声", "男性", "男", "青年", "少年", "大叔", "男友", "爷爷", "先生", "硬朗", "厚重")
+	femaleScore := countAnySubstrings(desc, "女声", "女性", "女", "少女", "姐姐", "御姐", "甜妹", "女孩", "妈妈", "奶奶", "女士", "清丽")
+	if maleScore > femaleScore {
+		gender = "男声"
+	} else if femaleScore > maleScore {
+		gender = "女声"
+	}
+
+	candidates := make([]energoninput.PowerParamOption, 0, len(options))
+	if gender != "" {
+		for _, opt := range options {
+			if strings.TrimSpace(opt.Group) == gender {
+				candidates = append(candidates, opt)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		candidates = options
+	}
+
+	// Score candidates by semantic tone traits + direct character overlap with option label.
+	toneGroups := [][]string{
+		{"直爽", "爽朗", "轻快", "明亮", "清丽", "活泼", "元气", "开朗", "阳光", "清亮"},
+		{"温柔", "亲切", "温暖", "柔和", "圆润", "甜", "甜妹", "治愈"},
+		{"沉稳", "克制", "冷静", "低沉", "磁性", "成熟", "理性", "醇厚", "厚重", "硬朗", "大叔", "书卷"},
+		{"旁白", "解说", "讲解", "纪录片", "主播", "播报", "电台", "讲述", "干练", "知性", "清冷"},
+		{"少年", "少女", "青春", "年轻", "动画"},
+		{"爷爷", "奶奶", "慈祥", "年长", "老"},
+		{"沙哑", "烟嗓", "低音", "御姐", "慵懒"},
+		{"北京", "北方"},
+		{"四川", "西南"},
+	}
+
+	bestScore := -1
+	var tied []energoninput.PowerParamOption
+	for _, opt := range candidates {
+		label := strings.TrimSpace(opt.Value + " " + opt.Name)
+		score := 0
+		for _, group := range toneGroups {
+			descHit := countAnySubstrings(desc, group...)
+			labelHit := countAnySubstrings(label, group...)
+			if descHit > 0 && labelHit > 0 {
+				score += 4 + labelHit*2
+			}
+		}
+		// Direct 2-rune overlap between description and option label.
+		runes := []rune(label)
+		for i := 0; i+1 < len(runes); i++ {
+			pair := string(runes[i : i+2])
+			if strings.ContainsRune(" ·，。；：、", runes[i]) || strings.ContainsRune(" ·，。；：、", runes[i+1]) {
+				continue
+			}
+			if strings.Contains(desc, pair) {
+				score += 5
+			}
+		}
+		// Mildly prefer ordinary Mandarin voices unless a dialect/foreign style was requested.
+		if !strings.Contains(desc, "北京") && strings.Contains(label, "北京") {
+			score -= 2
+		}
+		if !strings.Contains(desc, "四川") && strings.Contains(label, "四川") {
+			score -= 2
+		}
+		if !strings.Contains(desc, "美式") && !strings.Contains(desc, "英语") && strings.Contains(label, "美式") {
+			score -= 3
+		}
+		if !strings.Contains(desc, "日系") && !strings.Contains(desc, "日语") && strings.Contains(label, "日系") {
+			score -= 3
+		}
+		if !strings.Contains(desc, "韩系") && !strings.Contains(desc, "韩语") && strings.Contains(label, "韩系") {
+			score -= 3
+		}
+		if score > bestScore {
+			bestScore = score
+			tied = []energoninput.PowerParamOption{opt}
+		} else if score == bestScore {
+			tied = append(tied, opt)
+		}
+	}
+	if len(tied) == 1 {
+		return tied[0], false
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(seedKey + "|" + desc))
+	return tied[int(h.Sum32())%len(tied)], false
+}
+
+func countAnySubstrings(text string, subs ...string) int {
+	count := 0
+	for _, sub := range subs {
+		if sub != "" && strings.Contains(text, sub) {
+			count++
+		}
+	}
+	return count
 }
 
 func withCanvasStoryboardFramePrompts(

@@ -43,22 +43,24 @@ type ffmpegCompositionClip struct {
 	Duration         float64                     `json:"duration"`
 	SpeechHold       float64                     `json:"-"`
 	OriginalVolume   float64                     `json:"original_volume"`
+	ADRAlign         bool                        `json:"adr_align"`
 	SpeechTracks     []ffmpegCompositionSpeech   `json:"speech_tracks"`
 	SubtitleTracks   []ffmpegCompositionSubtitle `json:"subtitle_tracks"`
 	TransitionToNext ffmpegCompositionTransition `json:"transition_to_next"`
 }
 
 type ffmpegCompositionSpeech struct {
-	ID          string  `json:"id"`
-	Audio       string  `json:"audio"`
-	StartTime   float64 `json:"start_time"`
-	SourceStart float64 `json:"source_start"`
-	Fit         string  `json:"fit"`
-	Kind        string  `json:"kind"`
-	CharacterID string  `json:"character_id"`
-	Text        string  `json:"text"`
-	Volume      float64 `json:"volume"`
-	Tempo       float64 `json:"-"`
+	ID            string  `json:"id"`
+	Audio         string  `json:"audio"`
+	StartTime     float64 `json:"start_time"`
+	SourceStart   float64 `json:"source_start"`
+	Fit           string  `json:"fit"`
+	Kind          string  `json:"kind"`
+	CharacterID   string  `json:"character_id"`
+	Text          string  `json:"text"`
+	Volume        float64 `json:"volume"`
+	PreNormalized bool    `json:"pre_normalized"`
+	Tempo         float64 `json:"-"`
 }
 
 type ffmpegCompositionGlobalAudio struct {
@@ -89,13 +91,14 @@ type ffmpegCompositionSubtitle struct {
 }
 
 type ffmpegCompositionTransition struct {
-	Type               string `json:"type"`
-	DurationMS         int    `json:"duration_ms"`
-	SoundLeadMS        int    `json:"sound_lead_ms"`
-	CarryRoomTone      bool   `json:"carry_room_tone"`
-	ReactionCut        bool   `json:"reaction_cut"`
-	MatchAmbientLevel  bool   `json:"match_ambient_level"`
-	RoomToneFromNextMS int    `json:"room_tone_from_next_ms"`
+	Type                 string `json:"type"`
+	DurationMS           int    `json:"duration_ms"`
+	SoundLeadMS          int    `json:"sound_lead_ms"`
+	CarryRoomTone        bool   `json:"carry_room_tone"`
+	ReactionCut          bool   `json:"reaction_cut"`
+	SeamlessContinuation bool   `json:"seamless_continuation"`
+	MatchAmbientLevel    bool   `json:"match_ambient_level"`
+	RoomToneFromNextMS   int    `json:"room_tone_from_next_ms"`
 }
 
 type ffmpegCompositionSettings struct {
@@ -118,6 +121,7 @@ type ffmpegPreparedClip struct {
 	AmbientBed              ffmpegPreparedAmbientBed
 	SuppressOriginalVocals  bool
 	HeadAttenuationDB       float64
+	FadeHead, FadeTail      bool
 	ReactionHead            float64
 	TailAttenuationDB       float64
 }
@@ -198,6 +202,9 @@ func buildFFmpegLocalCompositionArgs(
 	if err := probeCache.Preload(ctx, ffmpegCompositionProbePaths(composition)); err != nil {
 		return nil, "", err
 	}
+	if err := prepareFFmpegDialogueADR(ctx, workspace, probeCache, &composition); err != nil {
+		return nil, "", err
+	}
 	if composition.StoryboardVoiceTiming {
 		if err := planFFmpegStoryboardSpeech(ctx, probeCache, &composition); err != nil {
 			return nil, "", err
@@ -244,31 +251,64 @@ func buildFFmpegLocalCompositionArgs(
 		prepared = append(prepared, current)
 		nextInputIndex = nextIndex
 	}
+	musicOnly := true
+	for _, track := range composition.AudioTracks {
+		if track.Kind != "music" {
+			musicOnly = false
+			break
+		}
+	}
+	for i := 1; i < len(prepared); i++ {
+		prev, next := &prepared[i-1], &prepared[i]
+		tr := &prev.Clip.TransitionToNext
+		if tr.Type != botprotocol.VideoTransitionNone {
+			continue
+		}
+		if !musicOnly || len(prev.SpeechTracks)+len(next.SpeechTracks) > 0 || prev.Clip.ADRAlign || next.Clip.ADRAlign {
+			tr.SoundLeadMS = 0
+			tr.ReactionCut = false
+			tr.CarryRoomTone = false
+			tr.MatchAmbientLevel = false
+		}
+		if musicOnly && tr.SeamlessContinuation && next.Clip.SourceStart == 0 && len(next.SpeechTracks) == 0 && !next.Clip.ADRAlign && next.Duration > 0.6 && next.VisualProbe.VideoDuration > 0.6 {
+			if err := trimFFmpegContinuationHead(ctx, next); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	if err := prepareFFmpegSeparateDubbingAmbience(ctx, composition, prepared); err != nil {
 		return nil, "", err
 	}
 	if err := prepareFFmpegCompositionRoomTone(ctx, prepared); err != nil {
 		return nil, "", err
 	}
-	if len(composition.AudioTracks) == 0 {
+	if musicOnly {
 		for index := 1; index < len(prepared); index++ {
 			previous, next := &prepared[index-1], &prepared[index]
 			transition := previous.Clip.TransitionToNext
 			if !transition.ReactionCut || !transition.CarryRoomTone || transition.Type != botprotocol.VideoTransitionNone || transition.SoundLeadMS != 0 ||
 				previous.AmbientBed.enabled || next.AmbientBed.enabled || previous.SuppressOriginalVocals || next.SuppressOriginalVocals ||
-				previous.VideoPadDuration != 0 || next.VideoPadDuration != 0 || previous.Clip.SourceStart != 0 || next.Clip.SourceStart != 0 || previous.Duration < 1 || next.Duration < 1 ||
+				previous.VideoPadDuration != 0 || next.VideoPadDuration != 0 || next.Clip.SourceStart != 0 || previous.Duration < 1 || next.Duration < 1 ||
 				!previous.HasOriginalAudio || !next.HasOriginalAudio || previous.OriginalAudioInputIndex != previous.VisualVideoInputIndex || next.OriginalAudioInputIndex != next.VisualVideoInputIndex ||
-				previous.Clip.OriginalVolume <= 0 || next.Clip.OriginalVolume <= 0 || len(previous.SpeechTracks)+len(next.SpeechTracks)+len(previous.Clip.SubtitleTracks)+len(next.Clip.SubtitleTracks) != 0 || previous.TailRoomTone.duration > 0 || next.RoomTone.duration > 0 {
+				previous.Clip.OriginalVolume <= 0 || next.Clip.OriginalVolume <= 0 || len(previous.SpeechTracks)+len(next.SpeechTracks) != 0 || previous.TailRoomTone.duration > 0 || next.RoomTone.duration > 0 {
 				continue
 			}
 			rate := previous.VisualProbe.VideoFrameRate
 			if fps > 0 {
 				rate = float64(fps)
 			}
-			if rate >= 12 && previous.VisualProbe.AudioDuration >= previous.Duration-0.01 {
+			if rate >= 12 && previous.VisualProbe.AudioDuration >= previous.Clip.SourceStart+previous.Duration-0.01 {
 				next.ReactionHead = math.Round(rate*0.25) / rate
 				previous.Duration -= next.ReactionHead
 			}
+		}
+	}
+	for i := 1; i < len(prepared); i++ {
+		p, n := &prepared[i-1], &prepared[i]
+		tr := p.Clip.TransitionToNext
+		if (composition.StoryboardVoiceTiming || tr.MatchAmbientLevel || tr.SeamlessContinuation) && tr.Type == botprotocol.VideoTransitionNone && tr.SoundLeadMS == 0 && n.ReactionHead == 0 && p.HasOriginalAudio && n.HasOriginalAudio && p.Clip.OriginalVolume > 0 && n.Clip.OriginalVolume > 0 && len(p.SpeechTracks)+len(n.SpeechTracks) == 0 {
+			p.FadeTail = true
+			n.FadeHead = true
 		}
 	}
 	if resolution == "" {
@@ -899,7 +939,7 @@ func buildFFmpegCompositionFilters(
 		return nil, "", "", err
 	}
 
-	subtitlePath, err := writeFFmpegCompositionSubtitles(workspace, clips, timeline.TransitionDurations)
+	subtitlePath, err := writeFFmpegCompositionSubtitles(workspace, clips, timeline.TransitionDurations, resolution)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -946,6 +986,10 @@ func appendFFmpegCompositionClipAudioFilters(
 	finalLabel := fmt.Sprintf("a%d", index)
 	if len(clip.SpeechTracks) == 0 {
 		baseLabel = finalLabel
+	}
+	finalBaseLabel := baseLabel
+	if clip.FadeHead || clip.FadeTail {
+		baseLabel = fmt.Sprintf("abeforefade%d", index)
 	}
 	baseOutput := baseLabel
 	if clip.RoomTone.duration > 0 || clip.TailRoomTone.duration > 0 {
@@ -999,7 +1043,7 @@ func appendFFmpegCompositionClipAudioFilters(
 	if clip.ReactionHead > 0 {
 		previous := clips[index-1]
 		filters = append(filters,
-			fmt.Sprintf("[%d:a:0]atrim=start=%s:duration=%s,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB,volume=%s[atail%d]", previous.OriginalAudioInputIndex, formatFFmpegSeconds(previous.Duration), formatFFmpegSeconds(clip.ReactionHead), formatFFmpegVolume(previous.Clip.OriginalVolume), index),
+			fmt.Sprintf("[%d:a:0]atrim=start=%s:duration=%s,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB,volume=%s[atail%d]", previous.OriginalAudioInputIndex, formatFFmpegSeconds(previous.Clip.SourceStart+previous.Duration), formatFFmpegSeconds(clip.ReactionHead), formatFFmpegVolume(previous.Clip.OriginalVolume), index),
 			fmt.Sprintf("[%s]atrim=start=%s,asetpts=N/SR/TB[aafter%d]", clipOutput, formatFFmpegSeconds(clip.ReactionHead-0.04), index),
 			fmt.Sprintf("[atail%d][aafter%d]acrossfade=d=0.04[%s]", index, index, joinOutput))
 		clipOutput = joinOutput
@@ -1024,6 +1068,17 @@ func appendFFmpegCompositionClipAudioFilters(
 	}
 	if clip.TailRoomTone.duration > 0 {
 		filters = appendFFmpegCompositionRoomToneFilters(filters, clips[clip.TailRoomTone.sourceIndex], clip.TailRoomTone, fmt.Sprintf("tail%d", index), baseOutput, baseLabel)
+	}
+	if clip.FadeHead || clip.FadeTail {
+		var ramps []string
+		if clip.FadeHead {
+			ramps = append(ramps, "afade=t=in:d=0.008")
+		}
+		if clip.FadeTail {
+			ramps = append(ramps, "afade=t=out:st="+formatFFmpegSeconds(clip.Duration-0.008)+":d=0.008")
+		}
+		filters = append(filters, "["+baseLabel+"]"+strings.Join(ramps, ",")+"["+finalBaseLabel+"]")
+		baseLabel = finalBaseLabel
 	}
 	if len(clip.SpeechTracks) == 0 {
 		return filters
@@ -1264,12 +1319,439 @@ func normalizeFFmpegTransitionDuration(previous ffmpegPreparedClip, next ffmpegP
 	return duration, nil
 }
 
+// prepareFFmpegDialogueADR runs clause-level Whisper + RMS acoustic ADR alignment
+// for dialogue clips whose video carries an audio-driven mouth-open guide track.
+// Original video audio is muted (OriginalVolume = 0) and replaced cleanly with the
+// aligned Mandarin TTS track, while speech-bound subtitles adopt exact clause timestamps.
+func prepareFFmpegDialogueADR(
+	ctx context.Context,
+	workspace string,
+	probeCache *ffmpegProbeCache,
+	composition *ffmpegComposition,
+) error {
+	if workspace == "" || composition == nil {
+		return nil
+	}
+	adrDir := filepath.Join(workspace, "adr")
+	for clipIdx := range composition.Clips {
+		clip := &composition.Clips[clipIdx]
+		if strings.TrimSpace(clip.VisualVideo) == "" {
+			continue
+		}
+		if !clip.ADRAlign || len(clip.SpeechTracks) == 0 {
+			if clip.OriginalVolume > 0 && len(clip.SpeechTracks) == 0 && len(clip.SubtitleTracks) > 0 {
+				outgoing := clip.TransitionToNext
+				preserveWindow := outgoing.SeamlessContinuation || outgoing.ReactionCut || outgoing.SoundLeadMS > 0
+				if clipIdx > 0 {
+					incoming := composition.Clips[clipIdx-1].TransitionToNext
+					preserveWindow = preserveWindow || incoming.SeamlessContinuation || incoming.ReactionCut || incoming.SoundLeadMS > 0
+				}
+				if err := prepareFFmpegNativeAudioSubtitles(ctx, adrDir, probeCache, clip, clipIdx, preserveWindow); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		probe, err := probeCache.Probe(ctx, clip.VisualVideo)
+		if err != nil {
+			return err
+		}
+		if !probe.HasAudio {
+			continue
+		}
+		clipDur := clip.Duration
+		// For uncropped ADR dialogue clips, analyze the full actual video duration so
+		// audio-driven shots that expanded beyond the initial LLM estimate are never cut off;
+		// auto-trim below then trims dead leading/trailing silence back to the spoken window.
+		if clip.SourceStart == 0 && probe.VideoDuration > 0 {
+			clipDur = probe.VideoDuration
+		} else if clipDur <= 0 {
+			clipDur = probe.VideoDuration
+			if clipDur <= 0 {
+				clipDur = probe.Duration
+			}
+		}
+		if probe.VideoDuration > 0 && clipDur > probe.VideoDuration {
+			clipDur = probe.VideoDuration
+		}
+		if clipDur <= 0.1 {
+			continue
+		}
+		updatedSubs := make([]ffmpegCompositionSubtitle, 0, len(clip.SubtitleTracks))
+		clauseMap := map[string][]ADRClause{}
+		for trackIdx := range clip.SpeechTracks {
+			track := &clip.SpeechTracks[trackIdx]
+			if strings.TrimSpace(track.Audio) == "" || strings.EqualFold(track.Kind, "narration") {
+				continue
+			}
+			adrRes, adrErr := AlignDialogueClipADR(
+				ctx,
+				clip.VisualVideo,
+				track.Audio,
+				clip.SourceStart,
+				clipDur,
+				track.Text,
+				track.PreNormalized,
+				adrDir,
+				fmt.Sprintf("clip_%02d_sp_%02d", clipIdx+1, trackIdx+1),
+			)
+			if adrErr != nil {
+				return fmt.Errorf("镜头“%s”自动 ADR 对口型失败: %w", clip.Title, adrErr)
+			}
+			track.Audio = adrRes.OutputWAV
+			track.StartTime = 0
+			track.SourceStart = 0
+			track.Fit = "trim"
+			track.Tempo = 1
+			clip.OriginalVolume = 0
+			// Auto-trim dead leading/trailing silence on uncropped dialogue shots
+			// so actors begin speaking promptly without awkward empty pauses.
+			leadTrim := 0.0
+			if clip.SourceStart == 0 && len(adrRes.Clauses) > 0 {
+				firstStart := adrRes.Clauses[0].ADRStart
+				lastEnd := adrRes.Clauses[len(adrRes.Clauses)-1].ADREnd
+				if firstStart > 0.55 {
+					leadTrim = math.Round((firstStart-0.30)*1000) / 1000
+				}
+				trimmedEnd := clipDur
+				if clipDur-lastEnd > 0.65 {
+					trimmedEnd = math.Min(clipDur, math.Round((lastEnd+0.40)*1000)/1000)
+				}
+				if trimmedEnd-leadTrim >= 0.8 {
+					clip.SourceStart = leadTrim
+					clip.Duration = math.Round((trimmedEnd-leadTrim)*1000) / 1000
+					track.SourceStart = leadTrim
+				} else {
+					leadTrim = 0
+					if clipDur > clip.Duration {
+						clip.Duration = clipDur
+					}
+				}
+			} else if clip.SourceStart == 0 && clipDur > clip.Duration {
+				clip.Duration = clipDur
+			}
+			shiftedClauses := make([]ADRClause, 0, len(adrRes.Clauses))
+			for _, c := range adrRes.Clauses {
+				start := math.Max(0, math.Round((c.ADRStart-leadTrim)*1000)/1000)
+				end := math.Min(clip.Duration, math.Round((c.ADREnd-leadTrim)*1000)/1000)
+				if start >= clip.Duration-0.06 {
+					if len(shiftedClauses) > 0 {
+						shiftedClauses[len(shiftedClauses)-1].ADREnd = clip.Duration
+						continue
+					}
+					start = math.Max(0, clip.Duration-0.20)
+				}
+				if end <= start+0.05 {
+					end = math.Min(clip.Duration, start+0.20)
+				}
+				if end > start {
+					c.ADRStart = start
+					c.ADREnd = end
+					shiftedClauses = append(shiftedClauses, c)
+				}
+			}
+			clauseMap[track.ID] = shiftedClauses
+			if _, err := probeCache.Probe(ctx, adrRes.OutputWAV); err != nil {
+				return err
+			}
+		}
+		if len(clauseMap) == 0 {
+			continue
+		}
+		for _, sub := range clip.SubtitleTracks {
+			clauses, ok := clauseMap[strings.TrimSpace(sub.SpeechID)]
+			if !ok || len(clauses) == 0 {
+				updatedSubs = append(updatedSubs, sub)
+				continue
+			}
+			mapped := MapSubtitleTextToADRClauses(sub.Text, clauses)
+			for idx, item := range mapped {
+				item.ID = fmt.Sprintf("%s_c%d", sub.ID, idx+1)
+				item.SpeechID = ""
+				updatedSubs = append(updatedSubs, item)
+			}
+		}
+		clip.SubtitleTracks = updatedSubs
+	}
+	return nil
+}
+
+// prepareFFmpegNativeAudioSubtitles aligns speech subtitles to a video model's native
+// dialogue audio via internal ai-whisper and trims dead leading/trailing silence on
+// uncropped shots so native-audio films get the same crisp pacing and clause subtitles as ADR.
+func prepareFFmpegNativeAudioSubtitles(
+	ctx context.Context,
+	workDir string,
+	probeCache *ffmpegProbeCache,
+	clip *ffmpegCompositionClip,
+	clipIdx int,
+	preserveWindow bool,
+) error {
+	probe, err := probeCache.Probe(ctx, clip.VisualVideo)
+	if err != nil {
+		return err
+	}
+	if !probe.HasAudio {
+		return nil
+	}
+	var speechSubs []int
+	var hintParts []string
+	for idx, sub := range clip.SubtitleTracks {
+		if strings.TrimSpace(sub.SpeechID) != "" {
+			continue
+		}
+		if sub.Source == "" || strings.EqualFold(sub.Source, "speech") {
+			if text := strings.TrimSpace(sub.Text); text != "" {
+				speechSubs = append(speechSubs, idx)
+				hintParts = append(hintParts, text)
+			}
+		}
+	}
+	if len(speechSubs) == 0 {
+		return nil
+	}
+	clipDur := clip.Duration
+	if clip.SourceStart == 0 && probe.VideoDuration > 0 && !preserveWindow {
+		clipDur = probe.VideoDuration
+	} else if clipDur <= 0 {
+		clipDur = probe.VideoDuration
+		if clipDur <= 0 {
+			clipDur = probe.Duration
+		}
+	}
+	if probe.VideoDuration > 0 && clipDur > probe.VideoDuration {
+		clipDur = probe.VideoDuration
+	}
+	if clipDur <= 0.1 {
+		return nil
+	}
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		return err
+	}
+	wavPath := filepath.Join(workDir, fmt.Sprintf("native_clip_%02d.wav", clipIdx+1))
+	extractArgs := []string{"-y", "-v", "error"}
+	if clip.SourceStart > 0 {
+		extractArgs = append(extractArgs, "-ss", formatFFmpegSeconds(clip.SourceStart))
+	}
+	extractArgs = append(extractArgs,
+		"-i", clip.VisualVideo,
+		"-t", formatFFmpegSeconds(clipDur),
+		"-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+		wavPath,
+	)
+	if err := runADRFFmpeg(ctx, extractArgs...); err != nil {
+		return nil
+	}
+	tr, err := TranscribeWithWhisper(ctx, wavPath, "zh", strings.Join(hintParts, " "))
+	if err != nil {
+		return nil
+	}
+	rawClauses := nativeWhisperClauses(tr, clipDur)
+	// Measure actual acoustic speech end so an early-stopping Whisper pass can never
+	// truncate a native-audio actor mid-sentence.
+	acousticEnd := 0.0
+	if _, env, envErr := adrSpeechEnvelope(ctx, wavPath, adrEnvelopeStepMS); envErr == nil && len(env) > 0 {
+		peakDB := -90.0
+		for _, f := range env {
+			if f.DB > peakDB {
+				peakDB = f.DB
+			}
+		}
+		threshDB := math.Max(-36.0, peakDB-20.0)
+		for _, f := range env {
+			if f.DB >= threshDB && f.Time > acousticEnd {
+				acousticEnd = f.Time
+			}
+		}
+	}
+	whisperEnd := 0.0
+	if len(rawClauses) > 0 {
+		whisperEnd = rawClauses[len(rawClauses)-1].ADREnd
+	}
+	// If Whisper with prompt hint stopped significantly before the real acoustic speech end,
+	// retry without prompt hint and keep whichever transcript covers more of the speech.
+	if acousticEnd > whisperEnd+0.8 {
+		if tr2, err2 := TranscribeWithWhisper(ctx, wavPath, "zh", ""); err2 == nil {
+			if clauses2 := nativeWhisperClauses(tr2, clipDur); len(clauses2) > 0 {
+				if clauses2[len(clauses2)-1].ADREnd > whisperEnd+0.3 {
+					rawClauses = clauses2
+					whisperEnd = clauses2[len(clauses2)-1].ADREnd
+				}
+			}
+		}
+	}
+	if len(rawClauses) == 0 {
+		if clip.SourceStart == 0 && clipDur > clip.Duration {
+			clip.Duration = clipDur
+		}
+		return nil
+	}
+	leadTrim := 0.0
+	if clip.SourceStart == 0 && !preserveWindow {
+		firstStart := rawClauses[0].ADRStart
+		lastEnd := math.Max(rawClauses[len(rawClauses)-1].ADREnd, acousticEnd)
+		if firstStart > 0.55 {
+			leadTrim = math.Round((firstStart-0.30)*1000) / 1000
+		}
+		trimmedEnd := clipDur
+		if clipDur-lastEnd > 0.65 {
+			trimmedEnd = math.Min(clipDur, math.Round((lastEnd+0.40)*1000)/1000)
+		}
+		if trimmedEnd-leadTrim >= 0.8 {
+			clip.SourceStart = leadTrim
+			clip.Duration = math.Round((trimmedEnd-leadTrim)*1000) / 1000
+		} else {
+			leadTrim = 0
+			if clipDur > clip.Duration {
+				clip.Duration = clipDur
+			}
+		}
+	}
+	shifted := make([]ADRClause, 0, len(rawClauses))
+	for _, c := range rawClauses {
+		start := math.Max(0, math.Round((c.ADRStart-leadTrim)*1000)/1000)
+		end := math.Min(clip.Duration, math.Round((c.ADREnd-leadTrim)*1000)/1000)
+		if start >= clip.Duration-0.06 {
+			if len(shifted) > 0 {
+				shifted[len(shifted)-1].ADREnd = clip.Duration
+				continue
+			}
+			start = math.Max(0, clip.Duration-0.20)
+		}
+		if end <= start+0.05 {
+			end = math.Min(clip.Duration, start+0.20)
+		}
+		if end > start {
+			c.ADRStart = start
+			c.ADREnd = end
+			shifted = append(shifted, c)
+		}
+	}
+	if len(shifted) == 0 {
+		return nil
+	}
+	speechSet := map[int]bool{}
+	for _, idx := range speechSubs {
+		speechSet[idx] = true
+	}
+	updatedSubs := make([]ffmpegCompositionSubtitle, 0, len(clip.SubtitleTracks)+len(shifted))
+	for idx, sub := range clip.SubtitleTracks {
+		if !speechSet[idx] {
+			if leadTrim > 0 {
+				sub.StartTime = math.Max(0, sub.StartTime-leadTrim)
+				sub.EndTime = math.Min(clip.Duration, math.Max(sub.StartTime+0.1, sub.EndTime-leadTrim))
+			}
+			updatedSubs = append(updatedSubs, sub)
+			continue
+		}
+		mapped := MapSubtitleTextToADRClauses(sub.Text, shifted)
+		for cIdx, item := range mapped {
+			item.ID = fmt.Sprintf("%s_n%d", sub.ID, cIdx+1)
+			item.SpeechID = ""
+			updatedSubs = append(updatedSubs, item)
+		}
+	}
+	clip.SubtitleTracks = updatedSubs
+	return nil
+}
+
+func nativeWhisperClauses(tr WhisperTranscript, clipDur float64) []ADRClause {
+	var clauses []ADRClause
+	if len(tr.Words) > 0 {
+		var curStart, curEnd float64
+		var buf strings.Builder
+		flush := func() {
+			text := strings.TrimSpace(buf.String())
+			if text == "" || curEnd <= curStart {
+				buf.Reset()
+				return
+			}
+			clauses = append(clauses, ADRClause{
+				Index:       len(clauses) + 1,
+				ADRStart:    math.Max(0, curStart),
+				ADREnd:      math.Min(clipDur, curEnd),
+				WhisperMuse: text,
+			})
+			buf.Reset()
+		}
+		for _, w := range tr.Words {
+			token := strings.TrimSpace(w.Word)
+			if token == "" {
+				continue
+			}
+			if buf.Len() == 0 {
+				curStart = w.Start
+				curEnd = w.End
+				buf.WriteString(token)
+			} else if w.Start-curEnd >= 0.32 {
+				flush()
+				curStart = w.Start
+				curEnd = w.End
+				buf.WriteString(token)
+			} else {
+				curEnd = math.Max(curEnd, w.End)
+				buf.WriteString(token)
+			}
+			if strings.ContainsAny(token, "。！？，；,.!?;") && curEnd-curStart >= 0.45 {
+				flush()
+			}
+		}
+		flush()
+	}
+	if len(clauses) == 0 {
+		for _, seg := range tr.Segments {
+			text := strings.TrimSpace(seg.Text)
+			if text == "" || seg.End <= seg.Start {
+				continue
+			}
+			clauses = append(clauses, ADRClause{
+				Index:       len(clauses) + 1,
+				ADRStart:    math.Max(0, seg.Start),
+				ADREnd:      math.Min(clipDur, seg.End),
+				WhisperMuse: text,
+			})
+		}
+	}
+	return clauses
+}
+
 func writeFFmpegCompositionSubtitles(
 	workspace string,
 	clips []ffmpegPreparedClip,
 	transitionDurations []float64,
+	resolution string,
 ) (string, error) {
+	playResX, playResY := parseFFmpegResolutionDims(resolution)
+	vertical := playResY > playResX
+	fontSize := int(math.Round(float64(playResY) * 0.044))
+	marginV := int(math.Round(float64(playResY) * 0.065))
+	maxLineChars := 24
+	if vertical {
+		fontSize = int(math.Round(float64(playResY) * 0.036))
+		marginV = int(math.Round(float64(playResY) * 0.16))
+		maxLineChars = 16
+	}
+	if fontSize < 22 {
+		fontSize = 22
+	}
+	marginH := max(28, int(math.Round(float64(playResX)*0.075)))
+
 	var content strings.Builder
+	content.WriteString("[Script Info]\n")
+	content.WriteString("ScriptType: v4.00+\n")
+	content.WriteString(fmt.Sprintf("PlayResX: %d\n", playResX))
+	content.WriteString(fmt.Sprintf("PlayResY: %d\n", playResY))
+	content.WriteString("WrapStyle: 2\n")
+	content.WriteString("ScaledBorderAndShadow: yes\n\n")
+	content.WriteString("[V4+ Styles]\n")
+	content.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
+	content.WriteString(fmt.Sprintf(
+		"Style: Drama,Noto Sans CJK SC,%d,&H00D6E4EA,&H000000FF,&H000B0E12,&H78000000,-1,0,0,0,100,100,1.2,0,1,2.6,2.0,2,%d,%d,%d,1\n\n",
+		fontSize, marginH, marginH, marginV,
+	))
+	content.WriteString("[Events]\n")
+	content.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+
 	sequence := 0
 	start := 0.0
 	for index, clip := range clips {
@@ -1299,16 +1781,24 @@ func writeFFmpegCompositionSubtitles(
 					return "", fmt.Errorf("镜头“%s”的字幕未找到对应语音 %s", clip.Clip.Title, subtitle.SpeechID)
 				}
 			}
-			if startTime < 0 || endTime <= startTime || endTime > clip.Duration+0.02 {
+			audioEnd := clip.Duration
+			if index+1 < len(clips) {
+				audioEnd += clips[index+1].ReactionHead
+			}
+			if startTime < 0 || endTime <= startTime || endTime > audioEnd+0.02 {
 				return "", fmt.Errorf("镜头“%s”的字幕时间范围无效", clip.Clip.Title)
 			}
+			// Incoming original sound resumes after the outgoing tail.
+			startTime = max(startTime, clip.ReactionHead)
+			if startTime >= endTime {
+				continue
+			}
 			sequence++
-			writeFFmpegSRTEntry(
+			writeFFmpegASSEntry(
 				&content,
-				sequence,
 				start+startTime,
 				start+endTime,
-				text,
+				wrapFFmpegASSText(text, maxLineChars),
 			)
 		}
 		start += clip.Duration
@@ -1319,28 +1809,99 @@ func writeFFmpegCompositionSubtitles(
 	if sequence == 0 {
 		return "", nil
 	}
-	path := filepath.Join(workspace, "composition.srt")
+	path := filepath.Join(workspace, "composition.ass")
 	if err := os.WriteFile(path, []byte(content.String()), 0600); err != nil {
 		return "", fmt.Errorf("写入合成字幕失败: %w", err)
 	}
 	return path, nil
 }
 
-func writeFFmpegSRTEntry(
+func parseFFmpegResolutionDims(resolution string) (int, int) {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(resolution)), "x")
+	if len(parts) == 2 {
+		w, errW := strconv.Atoi(parts[0])
+		h, errH := strconv.Atoi(parts[1])
+		if errW == nil && errH == nil && w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	return 1280, 720
+}
+
+func wrapFFmpegASSText(text string, maxChars int) string {
+	lines := strings.Split(text, "\n")
+	var wrapped []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) <= maxChars || maxChars < 6 {
+			wrapped = append(wrapped, escapeFFmpegASSText(line))
+			continue
+		}
+		// Split cleanly near midpoint on Chinese punctuation if possible.
+		mid := len(runes) / 2
+		splitAt := -1
+		bestDist := len(runes)
+		for i := 3; i < len(runes)-2; i++ {
+			switch runes[i] {
+			case '，', '、', '；', '。', '！', '？', ',', ';', ' ':
+				d := int(math.Abs(float64(i - mid)))
+				if d < bestDist {
+					bestDist = d
+					splitAt = i + 1
+				}
+			}
+		}
+		if splitAt <= 0 {
+			splitAt = mid
+		}
+		left := strings.TrimSpace(string(runes[:splitAt]))
+		right := strings.TrimSpace(string(runes[splitAt:]))
+		if left != "" {
+			wrapped = append(wrapped, escapeFFmpegASSText(left))
+		}
+		if right != "" {
+			wrapped = append(wrapped, escapeFFmpegASSText(right))
+		}
+	}
+	return strings.Join(wrapped, `\N`)
+}
+
+func escapeFFmpegASSText(text string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `{`, `\{`, `}`, `\}`)
+	return replacer.Replace(text)
+}
+
+func writeFFmpegASSEntry(
 	content *strings.Builder,
-	sequence int,
 	start float64,
 	end float64,
 	text string,
 ) {
-	content.WriteString(strconv.Itoa(sequence))
-	content.WriteByte('\n')
-	content.WriteString(formatFFmpegSRTTime(start))
-	content.WriteString(" --> ")
-	content.WriteString(formatFFmpegSRTTime(end))
-	content.WriteByte('\n')
+	content.WriteString("Dialogue: 0,")
+	content.WriteString(formatFFmpegASSTime(start))
+	content.WriteByte(',')
+	content.WriteString(formatFFmpegASSTime(end))
+	content.WriteString(",Drama,,0,0,0,,")
 	content.WriteString(text)
-	content.WriteString("\n\n")
+	content.WriteByte('\n')
+}
+
+func formatFFmpegASSTime(value float64) string {
+	if value < 0 {
+		value = 0
+	}
+	centis := int64(math.Round(value * 100))
+	hours := centis / 360_000
+	centis %= 360_000
+	minutes := centis / 6_000
+	centis %= 6_000
+	seconds := centis / 100
+	centis %= 100
+	return fmt.Sprintf("%d:%02d:%02d.%02d", hours, minutes, seconds, centis)
 }
 
 func validateFFmpegCompositionVolume(label string, value float64) error {
@@ -1356,18 +1917,4 @@ func formatFFmpegSeconds(value float64) string {
 
 func formatFFmpegVolume(value float64) string {
 	return strconv.FormatFloat(value, 'f', 3, 64)
-}
-
-func formatFFmpegSRTTime(value float64) string {
-	if value < 0 {
-		value = 0
-	}
-	milliseconds := int64(math.Round(value * 1000))
-	hours := milliseconds / 3_600_000
-	milliseconds %= 3_600_000
-	minutes := milliseconds / 60_000
-	milliseconds %= 60_000
-	seconds := milliseconds / 1000
-	milliseconds %= 1000
-	return fmt.Sprintf("%02d:%02d:%02d,%03d", hours, minutes, seconds, milliseconds)
 }

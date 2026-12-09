@@ -38,12 +38,31 @@ func TestStoryboardShotEditKeepsOtherShots(t *testing.T) {
 		}
 		generated := shot(id, 2, "女孩抬手敲门")
 		result := map[string]any{"shots": []any{shot("shot-1", 1, "不可覆盖原镜"), generated}, "materials": []any{}}
-		replacement, materials, err := mergeGeneratedStoryboardShot(document, result, id, index, 10)
+		replacement, materials, err := mergeGeneratedStoryboardShot(document, result, id, index, 5)
 		if err != nil || replacement["description"] != "女孩抬手敲门" || replacement["id"] != id {
 			t.Fatalf("wrong replacement: %#v: %v", replacement, err)
 		}
 		if err := validateGeneratedStoryboardMerge(document, replacement, materials, index); err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("timeline middle shot", func(t *testing.T) {
+		ctx, _ := cloneStoryboardDocument(document)
+		next := shot("shot-4", 3, "走进屋内")
+		next["continue_previous"] = true
+		ctx["shots"] = append(sliceValue(ctx["shots"]), next)
+		generated := shot("shot-3", 2, "转向屋内")
+		generated["continue_previous"] = true
+		replacement, mats, err := mergeGeneratedStoryboardShot(ctx, map[string]any{"shots": []any{first, generated}, "materials": []any{}}, "shot-3", 1, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateGeneratedStoryboardMerge(ctx, replacement, mats, 1); err != nil {
+			t.Fatal(err)
+		}
+		state := mapValue(replacement["continuity_state"])
+		if state["entry"] != "门前" || state["exit"] != "路口" {
+			t.Fatalf("lost edit boundaries: %v", state)
 		}
 	})
 	t.Run("append", func(t *testing.T) {

@@ -5,17 +5,16 @@ import (
 	"maps"
 	"math"
 	"strings"
-	"unicode"
 )
 
 const storyboardLongBeatSeconds = 4
 
 const storyboardSceneTimelineRules = `本次先排戏，再设计摄影。一句话创意展开为有可见变化的小场景；已有剧本保留原有动作、停顿、对白和顺序。不要要求用户补动作提示词。
-全场从 0 秒累计计时，换拍不归零。cues 中的 done_at 是该动作阶段完成的时刻；起点由上一条完成时刻确定。每拍最后一条 done_at 就是拍末，全场末条等于成片时长。短动作完成就收手，随后排可见反应；把自然停顿单独计时，不延长前一动作。多人同场只写此刻发生的双方动作；递交或展示面向接收者，不朝镜头。` + storyboardShotImageModeRule + `shared_end_shot_id 留空。默认只录人物同期台词和表演声。sound_cue 留空、sound_lead_ms 填 0；明确要现场环境原声才设计持续底声（绝不写一次性动作音效）。镜内不配乐，交给全片的音乐节点。
+全场从 0 秒累计计时，换拍不归零。cues 中的 done_at 是该动作阶段完成的时刻；起点由上一条完成时刻确定。每拍最后一条 done_at 就是拍末，全场末条等于成片时长。短动作完成就收手，随后排可见反应；把自然停顿单独计时，不延长前一动作。多人同场只写此刻发生的双方动作；递交或展示面向接收者，不朝镜头。` + storyboardShotImageModeRule + `shared_end_shot_id 留空。默认只录人物同期台词和表演声。默认 sound_cue 留空、sound_lead_ms 填 0；仅无外配对白或全片旁白干扰的 native 同场切镜可规划持续底声提前进入（绝不写一次性动作音效）。镜内不配乐，交给全片的音乐节点。
 1. 先输出 scene_timeline（先写 staging_check，再写 initial_props、opening_state 和 beats），再输出 target_shot_count 和 shots。先排人物与道具，不写机位、运镜或切镜。真实片场常识：先在 staging_check 按现实物理与日常习惯推演整场戏，自动补全隐含的合理先后顺序与起止闭环，不机械照搬概括文案的字面语序；随后严格按推演结果排 opening_state 和 beats。opening_state 按同一套固定地标明确人物位置、朝向、视线与初始持物，来者与迎接者不可互换，从首拍动作发生前或进行中开场。道具台账与守恒：同场后续直接取用的在场道具须记入 initial_props（entry_mode=in_frame）并在首镜摆进画面；从遮挡处或画外带入的标为 entry_mode=offscreen_enter 并在对应节拍写清取出路径。手持道具如需腾手接物，须先排放下或递出动作及收妥形态，严禁蒸发或叠出同类副本；道具放下归位且后续镜不再触碰时，只在放手拍的 end_state 写清静置形态，后续续拍镜头的 material_ids、spatial_layout 和 description 不再点名该已退场静止道具。节奏与物理可达性：每个约 5 秒生成段聚焦 1–2 个连贯主要动作；人物相隔数步时严禁跳过走近过程直接隔空递物或接触，必须先排移动到位或直接从可及距离起拍；精细机械折叠或复杂变形动作除非明确要求特写拍全过程，否则优先从已收拢或接近完成的利落状态起拍或单独留足时段。物理守恒与防诡异：每件道具数量恒定、符合重力与支撑关系，严禁穿模、悬空、自行移动或无故消失；已在上一拍完成的动作与表情反应（如关门、抬头微笑）严禁在下一拍重复起势。已在场开场第一秒即给叙事主体可见动作；反应写清视线落点；道具转移写清触碰、接重与脱手。end_state 写本拍末可见状态（无变化留空），下一拍承接它不重做；仅换场或跳时填 reset_state。
-2. 台词只在说话开始的那一拍写一次，speech.start_time 从本拍开头计秒，开头为 0。先排停顿、眼神和语气再定发声时刻；动作进行中即可自然开口，勿将长台词挤进段尾最后 1–2 秒，须在当前段末前按每秒约 3–4 个中文字留足余量。不切开一句话。cues 和画面描述只排可见表演，不复述台词、不另定发声时刻；台词及开口起点只由 speech 给出，原声与独立配音共用同一套动作；同场沿用共用设定。道具操作写清双手分工与视线，同一只手不做互斥动作。一次性动作音效只写在发生拍的 cues[].action 中，严禁写入跨镜复用的 handoff.sound_cue。没有其他声音要求时 production_plan.voice_mode 用 native，保留人物同期原声；未要求字幕时 subtitle_mode 用 off。
-3. 排完戏才确定 shots：先让观众看清动作发生的部位、接触的物件或被触发的反应，再决定跟拍、移焦或换机位。反应是落点时，保留那个角色的表演时间，让首尾构图分别看得见本人在反应前后的视线、手势或姿态；推拉和景别变化不能代替人物表演。默认用固定机位拍清人物动作与回应，画内能看清就保持景别、轴线和焦点。只有主体即将离开取景、需要揭示画外信息，或剧本明确指定时才运镜；选一次有目的的移动，不叠加推拉、横移、环绕和移焦。固定机位也可跨多个生成段，不因满五秒就换镜头或启动相机。同机位续拍用 camera_connection=continue，系统等待上段视频并取实际末帧作为下段起始参考，两段在同一机位、方向、速度与动作阶段交接。同一场戏默认一次连续拍摄。镜头数或时长只决定分几段生成，不授权剪切。开场就选能容纳整段表演的机位；要看近些就让人物自然走近，或让本机位连续靠近，不能另开近景。只有原剧本明确要求多机位、反打或独立插入镜时才填 allow_camera_cuts=true，按指定位置切；长镜头、连续运镜或不切镜一律为 false。首镜和换场开场也写 cut，不绑定旧画面。camera_moves 用相对本镜的秒数只框出确需移动的时段；人物视线或身体转向不代表相机要动，description 和构图只写怎么呈现既定状态，不另编动作。handoff 只安排镜间相机及声场交接，不重拍上一镜动作、台词或音效。
-4. cut_at_second 是本镜结束的全场累计秒数（三段各五秒为 5、10、15），可以落在一拍或一个连续动作的中间。先按自然表演排节拍，不按生成段等分；能分清接点前后阶段时写为不同 cue，只写各阶段实际发生的部分。{{timeline_seam}}拍内接点写在 end_framing 的主体位置与姿态，拍末取 end_state。start_framing、end_framing 分别画该时刻：起点留出路程，动作跨段就画途中，真正到达才画终点；静候保留原位。相邻切点之差须符合模型支持的时长，最后一个切点等于全场时长；换场前切镜，不切断一句对白。duration、首尾状态、镜内动作、对白时刻和镜间绑定由系统按时间生成。`
+2. 台词只在说话开始的那一拍写一次，speech.start_time 同样用全场秒数。先排停顿、眼神和语气，再定发声时刻，留足说完和回应的时间。不要切开一句话，不在表演里复述台词；单句对白控制在 15–30 字（2–4 个自然分句），外部配音每镜最多一名出镜发言人且不超过 10 秒；原声可在连续运镜中轮流发言。道具操作写清双手分工与视线，同一只手不做互斥动作。一次性动作音效只写在发生拍的 cues[].action 中，严禁写入跨镜复用的 handoff.sound_cue。subtitle_mode 默认用 auto。
+3. 排完戏才确定 shots：先让观众看清动作发生的部位、接触的物件或被触发的反应，再决定跟拍、移焦或换机位。反应是落点时，保留那个角色的表演时间，让首尾构图分别看得见本人在反应前后的视线、手势或姿态；推拉和景别变化不能代替人物表演。按叙事需要固定、跟拍或横移，人物反应与空间关系应始终可读。同机位跨生成段用 camera_connection=continue，承接上一段视频实际末帧的方向、速度与动作阶段。必须改变视点时安排自然切镜。仅在明确要求一镜到底时将 allow_camera_cuts 设为 false。首镜和换场开场也写 cut，不绑定旧画面。camera_moves 用相对本镜的秒数只框出确需移动的时段；人物视线或身体转向不代表相机要动，description 和构图只写怎么呈现既定状态，不另编动作。handoff 只安排镜间相机及声场交接，不重拍上一镜动作、台词或音效。
+4. cut_at_second 是本镜结束的全场累计秒数（三段各五秒为 5、10、15），可以落在一拍或一个连续动作的中间。先按自然表演排节拍，不按生成段等分；能分清接点前后阶段时写为不同 cue，只写各阶段实际发生的部分。动作与对白在所选时长档位的接点自然落拍（beat 结束对齐 cut_at_second），避免把一次递物、转身或开口劈在接点半空中；{{timeline_seam}}拍内接点写在 end_framing 的主体位置与姿态，拍末取 end_state。start_framing、end_framing 分别画该时刻：起点留出路程，动作跨段就画途中，真正到达才画终点；静候保留原位。相邻切点之差须符合模型支持的时长，最后一个切点等于全场时长；换场前切镜，不切断一句对白。duration、首尾状态、镜内动作、对白时刻和镜间绑定由系统按时间生成。`
 
 func addStoryboardSceneTimelineSchema(schema, shotSchema map[string]any) {
 	fields := mapField(shotSchema, "properties")
@@ -27,17 +26,17 @@ func addStoryboardSceneTimelineSchema(schema, shotSchema map[string]any) {
 	delete(mapField(fields, "reference_keys"), "uniqueItems")
 	delete(mapField(fields, "lyric_line_indexes"), "uniqueItems")
 	mapField(properties, "shots")["description"] = "先排完整场节拍，再以 cut_at_second 标记每段边界；原机位继续拍（固定或移动）用 camera_connection=continue。"
-	mapField(mapField(mapField(properties, "production_plan"), "properties"), "voice_mode")["description"] = "默认 native，保留人物同期声，不逐镜生成环境底声；明确要求另配音用 auto，要求静音用 off。"
 	handoff := mapField(fields, "handoff")
 	handoffFields := mapField(handoff, "properties")
-	handoffFields["reaction_cut"] = map[string]any{"type": "boolean", "description": "仅同场换机位，前镜说话、下一镜先拍听者无声反应时为 true。两机位重叠拍同一瞬间：前镜末四分之一秒保留说话人的尾音，后镜前四分之一秒只有听者表情与底声，不开口、不安排接触音；合成会先切画面再切声音，成片比素材之和略短。要求足时、连续运镜、匹配运动或真正换场均为 false。"}
+	handoffFields["reaction_cut"] = map[string]any{"type": "boolean", "description": "仅 native 原声同场换机位，前镜说话、下一镜先拍听者无声反应，且无外配对白或全片旁白时可为 true。两机位重叠拍同一瞬间：前镜末四分之一秒保留说话人的尾音，后镜前四分之一秒只有听者表情与底声，不开口、不安排接触音；合成根据实际素材检查能否先切画面再切声音；可用时成片略短。要求足时、连续运镜、匹配运动或真正换场均为 false。"}
+	mapField(handoffFields, "sound_lead_ms")["description"] = "仅 native 同场自然切镜、无外配对白或全片旁白、明确安排持续底声时取 100–900 毫秒。同期对白起点须在提前段之后；反应切、动作匹配、续拍或换场填 0。"
 	mapField(handoffFields, "sound_cue")["description"] = "默认留空；仅用户明确要求现场环境原声时填写持续不断的稳态环境底声（如连续细雨声、室内自然空间混响），只写稳定声源的远近、强弱和混响。严禁写入一次性触发音效（如门铃响、开门声、放杯声、脚步声、碰撞声）；这些动作音只写在发生那一拍的 cues[].action 里，不得作为跨镜底声重复。明确静音时留空。"
 	delete(handoffFields, "match_action")
 	mapField(handoffFields, "camera_path")["description"] = "仅同一摄影路线穿过相通空间时写途经的开口和逐步显露的新空间，否则留空。"
 	mapField(handoffFields, "outgoing")["description"] = "仅补充 end_framing 未包含的接点姿态或持物状态；能由尾帧构图得知时留空。"
 	delete(fields, "camera_instruction")
 	fields["camera_moves"] = map[string]any{
-		"type": "array", "maxItems": 1, "description": "先按固定机位取景，人物都在画内且反应可读时填空数组。只在现有构图即将失去主体、新信息还在画外或用户明确要移动摄影时，给出必要的移动时间窗；可在一拍中途开始或收住。",
+		"type": "array", "maxItems": 1, "description": "按本镜目的设计移动时间窗，固定镜头填空数组。",
 		"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"start_time", "end_time", "route"}, "properties": map[string]any{
 			"start_time": map[string]any{"type": "number", "minimum": 0, "description": "从本镜开头计秒，原构图仍看得清时不提前启动。"},
 			"end_time":   map[string]any{"type": "number", "exclusiveMinimum": 0, "description": "从本镜开头计秒，到达能看清新信息的位置就收住，不默认横贯整镜。"},
@@ -48,7 +47,7 @@ func addStoryboardSceneTimelineSchema(schema, shotSchema map[string]any) {
 	handoff["required"] = append(handoff["required"].([]string), "camera_through", "camera_path", "reaction_cut")
 	speech := mapField(mapField(fields, "speech"), "items")
 	speech["required"] = append(speech["required"].([]any), "character_id", "speaker_mode", "offscreen_speaker")
-	mapField(mapField(speech, "properties"), "start_time")["description"] = "从本拍开头到开口的秒数，0 表示本拍开始，须小于本拍时长；台词须在镜尾前说完。"
+	mapField(mapField(speech, "properties"), "start_time")["description"] = "说话开始的全场累计秒数，须落在当前拍内，不从本拍重新计时。"
 	beatFields := map[string]any{
 		"cues":          storyboardPerformanceSchema(map[string]any{"type": "number", "exclusiveMinimum": 0}, "各阶段按全场累计完成秒数递增，不在本拍重新计时。末条是本拍结束时刻；4 秒及以上的拍须安排至少两个阶段。"),
 		"end_state":     map[string]any{"type": "string", "description": "本拍末人物相对地标的位置及道具状态；还在途中就写到哪一步，无变化留空。"},
@@ -61,7 +60,7 @@ func addStoryboardSceneTimelineSchema(schema, shotSchema map[string]any) {
 		"properties": map[string]any{
 			"staging_check":           map[string]any{"type": "string", "minLength": 1, "description": "用 2–3 句写本场具体的起始条件、关键互动前还缺哪一步、临时改变的状态最终如何保留或结束。只写与剧情有关的事实，不写泛泛评价；所需动作须出现在对应节拍。"},
 			"continuous_camera_route": map[string]any{"type": "string", "description": "原文要求贯穿全场的同一条运镜（如一路跟拍）时，只在这里写跟谁、朝向与速度；各生成段继承，不重新写。固定机位、分场或只在局部运镜填空串。"},
-			"allow_camera_cuts":       map[string]any{"type": "boolean", "description": "原剧本明确指定同场换机位才为 true；一般剧情描述、镜头数量和生成段时长都不是切镜要求。换场或跳时由 reset_state 表示。"},
+			"allow_camera_cuts":       map[string]any{"type": "boolean", "description": "明确要求同场一镜到底时为 false；允许按叙事自然换机位时为 true。换场或跳时由 reset_state 表示。"},
 			"opening_state":           map[string]any{"type": "string", "minLength": 1, "description": "按推演后的真实先后顺序确定人物位于固定地标的哪侧、来处和目的地，同时交代开场已在画内的主要道具位置与状态；与 storyline 一致，不互换来者与迎接者。此处不设计摄影机。"},
 			"initial_props": map[string]any{
 				"type":        "array",
@@ -269,26 +268,6 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 	if !ok || len(moves) > 1 {
 		return fmt.Errorf("摄影安排须为固定机位或一段运镜")
 	}
-	camera := "固定机位，人物按节拍表演，取景不随视线漂移"
-	movesAtEntry, movesAtExit := false, false
-	if timeline.continuousRoute != "" {
-		camera = timeline.continuousRoute
-		movesAtEntry, movesAtExit = true, true
-	} else if len(moves) == 1 {
-		move, _ := moves[0].(map[string]any)
-		from, fromOK := numberValue(move["start_time"])
-		through, throughOK := numberValue(move["end_time"])
-		duration := float64(duration)
-		route := requiredString(move, "route")
-		if !fromOK || !throughOK || from < 0 || through <= from || through > duration || route == "" {
-			return fmt.Errorf("运镜须指定本镜 0 至 %g 秒内的起止时间和路线", duration)
-		}
-		camera = fmt.Sprintf("%g–%g 秒：%s", from, through, route)
-		if from != 0 || through != duration {
-			camera += "；其余时段机位固定，表演按节拍继续"
-		}
-		movesAtEntry, movesAtExit = from == 0, through == duration
-	}
 	var actions []string
 	speech := []any{}
 	var entry, exit, outgoingMotion string
@@ -304,12 +283,9 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 			entry = beat.entry
 			if fromSecond > beat.start {
 				entry = timeline.previousExit
-			} else if beat.reset {
-				if connected && (sceneConnection == "continue" || sceneConnection == "match") {
-					entry = timeline.previousExit
-				} else {
-					connected = false
-				}
+			} else if beat.reset && sceneConnection == "" {
+				// Respect the saved screenplay connection when the generated beat disagrees.
+				connected = false
 			}
 		}
 		for _, cue := range beat.cues {
@@ -324,7 +300,11 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 				// visible motion rather than asking the model to start it again.
 				action = storyboardProductionClause("承接首帧中的动作", requiredString(timeline.previousHandoff, "outgoing_motion"))
 				if action == "" {
-					action = "首帧已进行的动作顺势接演，不重做起势"
+					if beat.exit != "" && beat.exit != beat.entry {
+						action = fmt.Sprintf("承接首帧中的动作，顺势完成至：%s（不重做起势）", beat.exit)
+					} else {
+						action = "首帧已进行的动作顺势接演，不重做起势"
+					}
 				}
 				if right == end {
 					action += "；在本拍末完成这一阶段"
@@ -362,47 +342,49 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 		}
 		for _, item := range beat.speech {
 			line, _ := item.(map[string]any)
-			offset, ok := numberValue(line["start_time"])
-			if ok && offset > beat.end-beat.start && beat.start > 0 && offset > beat.start && offset < beat.end {
-				offset -= beat.start
-			}
-			if !ok || offset < 0 || offset >= beat.end-beat.start {
+			start, ok := numberValue(line["start_time"])
+			if !ok || start < beat.start || start >= beat.end {
 				return fmt.Errorf("第 %d 拍的对白起点不在本拍内", index+1)
 			}
-			start := beat.start + offset
 			if start >= fromSecond && start < cutSecond {
-				relStart := math.Round((start-fromSecond)*1000) / 1000
-				shotDur := cutSecond - fromSecond
-				if text := requiredString(line, "text"); text != "" {
-					if needed := storyboardSpeechMinSeconds(text); needed > 0 {
-						if needed > shotDur+0.5 {
-							return fmt.Errorf("第 %d 拍台词“%s”约需 %.1f 秒，超出本镜 %.0f 秒容量；请精简台词或拆镜", index+1, text, needed, shotDur)
-						}
-						if maxStart := math.Max(0, math.Round((shotDur-needed)*1000)/1000); relStart > maxStart {
-							relStart = maxStart
-						}
-					}
-				}
-				if n := len(speech); n > 0 {
-					prevLine := speech[n-1].(map[string]any)
-					prevStart, _ := numberValue(prevLine["start_time"])
-					prevEnd := prevStart + storyboardSpeechMinSeconds(requiredString(prevLine, "text")) + 0.08
-					if relStart < prevEnd && prevEnd < shotDur-0.2 {
-						relStart = math.Round(prevEnd*1000) / 1000
-					}
-				}
 				line = maps.Clone(line)
-				line["start_time"] = relStart
+				line["start_time"] = math.Round((start-fromSecond)*1000) / 1000
 				speech = append(speech, line)
 			}
 		}
 	}
-	continues := connected && (sceneConnection == "continue" || sceneConnection == "" && (!timeline.allowCameraCuts || shot["camera_connection"] == "continue"))
+	if connected && sceneConnection == "" && !timeline.allowCameraCuts && shot["camera_connection"] == "cut" {
+		return fmt.Errorf("同场明确要求一镜到底，须将切镜重排为续拍")
+	}
+	continues := connected && (sceneConnection == "continue" || sceneConnection == "" && shot["camera_connection"] == "continue")
+	if from > 0 && !continues {
+		timeline.continuousRoute = ""
+	}
+	camera := "固定机位，人物按节拍表演，取景不随视线漂移"
+	movesAtEntry, movesAtExit := false, false
+	if len(moves) == 0 && timeline.continuousRoute != "" {
+		camera = timeline.continuousRoute
+		movesAtEntry, movesAtExit = true, true
+	} else if len(moves) == 1 {
+		move, _ := moves[0].(map[string]any)
+		from, fromOK := numberValue(move["start_time"])
+		through, throughOK := numberValue(move["end_time"])
+		duration := float64(duration)
+		route := requiredString(move, "route")
+		if !fromOK || !throughOK || from < 0 || through <= from || through > duration || route == "" {
+			return fmt.Errorf("运镜须指定本镜 0 至 %g 秒内的起止时间和路线", duration)
+		}
+		camera = fmt.Sprintf("%g–%g 秒：%s", from, through, route)
+		if from != 0 || through != duration {
+			camera += "；其余时段机位固定，表演按节拍继续"
+		}
+		movesAtEntry, movesAtExit = from == 0, through == duration
+	}
 	if !continues || !movesAtEntry {
 		delete(timeline.previousHandoff, "camera_through")
 	}
 	matches := connected && !continues
-	handoff := mapField(shot, "handoff")
+	handoff := maps.Clone(mapField(shot, "handoff"))
 	if handoff == nil {
 		handoff = map[string]any{}
 	}
@@ -420,7 +402,7 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 	if !movesAtExit || cutSecond == timeline.beats[len(timeline.beats)-1].end {
 		delete(handoff, "camera_through")
 	}
-	if timeline.continuousRoute != "" && cutSecond < timeline.beats[len(timeline.beats)-1].end {
+	if len(moves) == 0 && timeline.continuousRoute != "" && cutSecond < timeline.beats[len(timeline.beats)-1].end {
 		handoff["camera_through"] = timeline.continuousRoute
 	}
 	if !movesAtEntry && !movesAtExit && len(moves) == 0 {
@@ -521,29 +503,6 @@ func projectStoryboardPlanningShots(output, request map[string]any, contract sto
 	return result, nil
 }
 
-func storyboardSpeechMinSeconds(text string) float64 {
-	units := 0.0
-	inLatinWord := false
-	for _, r := range strings.TrimSpace(text) {
-		switch {
-		case unicode.Is(unicode.Han, r), unicode.Is(unicode.Hiragana, r), unicode.Is(unicode.Katakana, r), unicode.Is(unicode.Hangul, r):
-			units += 1
-			inLatinWord = false
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			if !inLatinWord {
-				units += 1.5
-				inLatinWord = true
-			}
-		default:
-			inLatinWord = false
-		}
-	}
-	if units == 0 {
-		return 0
-	}
-	return math.Max(0.4, units/5.0+0.25)
-}
-
 func applyStoryboardSceneTimelineProps(output map[string]any, projected []any, timeline storyboardSceneTimeline) error {
 	propNames := map[string]string{}
 	materials, _ := storyboardValueItems(output["materials"])
@@ -590,7 +549,8 @@ func applyStoryboardSceneTimelineProps(output map[string]any, projected []any, t
 				}
 				prop, declared := initialPropByID[id]
 				if declared && prop.entryMode == "in_frame" {
-					if segStart == 0 {
+					entry := requiredString(mapField(openingShot, "continuity_state"), "entry")
+					if segStart == 0 || strings.Contains(entry, propNames[id]) {
 						openingIDs = append(openingIDs, id)
 						openingSet[id] = true
 						stagedProps = append(stagedProps, prop)
@@ -605,7 +565,7 @@ func applyStoryboardSceneTimelineProps(output map[string]any, projected []any, t
 				}
 			}
 		}
-		if segStart == 0 && len(openingIDs) > len(storyboardStringItems(openingShot["material_ids"])) {
+		if len(openingIDs) > len(storyboardStringItems(openingShot["material_ids"])) {
 			updated := make([]any, len(openingIDs))
 			for i, id := range openingIDs {
 				updated[i] = id

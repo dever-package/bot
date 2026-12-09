@@ -795,6 +795,18 @@ func TestStoryboardContinuityCutDirectionsReachOnlyTheirOwnShot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, match := range []bool{true, false} {
+		row := rows[2].(map[string]any)
+		row["handoff"] = map[string]any{"match_action": match, "reaction_cut": true, "sound_cue": "雨声", "sound_lead_ms": 300}
+		normalized, err := normalizeStoryboardShots(rows, types, lookup, storyboardGenerationContract{WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handoff := mapField(normalized[2].(map[string]any), "handoff")
+		if (handoff["reaction_cut"] == true) == match || (!match && handoff["sound_lead_ms"] != 0) {
+			t.Fatalf("reaction cut conflicts with motion/lead: %+v", handoff)
+		}
+	}
 	doc := map[string]any{"shots": shots, "work_type": "short"}
 	video, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s2", NativeAudio: true})
 	if err != nil {

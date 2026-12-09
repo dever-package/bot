@@ -40,7 +40,7 @@ const (
 	storyboardSpeechMaxLeadPull = 0.65
 	storyboardSpeechMinCueGap   = 0.05
 	storyboardSpeechTailMargin  = 0.03
-	storyboardSpeechMaxTempo    = 1.30
+	storyboardSpeechMaxTempo    = 1.12
 )
 
 // Fit generated recordings to the storyboard after probing the real media.

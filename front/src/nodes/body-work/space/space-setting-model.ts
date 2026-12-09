@@ -1,5 +1,6 @@
 import {
   decodeStoryboardMaterial,
+  isStoryboardVoiceMode,
   parseCanvasDocument,
   type StoryboardMaterial,
   type StoryboardVisualMode,
@@ -23,7 +24,7 @@ export function parseSettingOutput(value: unknown): SettingDocument | null {
     if (row.type !== "setting" || row.version !== 1 || !Array.isArray(row.materials)) return null;
     const materials = row.materials.map(decodeStoryboardMaterial);
     if (materials.some((item) => !item)) return null;
-    const voiceMode = row.voice_mode === "native" || row.voice_mode === "auto" || row.voice_mode === "off"
+    const voiceMode = isStoryboardVoiceMode(row.voice_mode)
       ? row.voice_mode
       : undefined;
     return { ...row, ...(voiceMode ? { voice_mode: voiceMode } : {}), materials } as SettingDocument;

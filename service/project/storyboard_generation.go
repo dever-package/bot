@@ -52,6 +52,7 @@ func (s Service) GenerateStoryboardShot(ctx context.Context, projectID uint64, r
 	if err != nil {
 		return nil, err
 	}
+	input["_storyboard_edit_timeline_state"] = storyboardUsesEntryExit(document)
 	minShotDuration, maxShotDuration, err := storyboardSingleShotDurationLimit(document, shotIndex)
 	if err != nil {
 		return nil, err
@@ -226,6 +227,15 @@ func validateGeneratedStoryboardMerge(document map[string]any, shot map[string]a
 	return validateStoryboard(merged)
 }
 
+func storyboardUsesEntryExit(document map[string]any) bool {
+	for _, raw := range sliceValue(document["shots"]) {
+		if _, ok := mapValue(mapValue(raw)["continuity_state"])["facts"]; ok {
+			return false
+		}
+	}
+	return true
+}
+
 func storyboardSingleShotDurationLimit(document map[string]any, shotIndex int) (int, int, error) {
 	minShotDuration, err := botmodel.NormalizeStoryboardMinShotDuration(
 		document[botmodel.StoryboardMinShotDurationKey],
@@ -343,7 +353,9 @@ func storyboardShotGenerationPrompt(
 			contextDuration,
 		)
 	}
-	if workType := storyboardText(document["work_type"]); workType == "" || workType == botmodel.StoryboardWorkTypeShort || workType == botmodel.StoryboardWorkTypeNarrative {
+	if storyboardUsesEntryExit(document) {
+		outputWindow += "。连续状态只填写 entry 和 exit，续拍或动作匹配时保留两侧镜头已建立的接点。"
+	} else if workType := storyboardText(document["work_type"]); workType == "" || botmodel.StoryboardUsesSceneTimeline(workType) {
 		outputWindow += "。连续状态按输出合同填写 facts 与 time_jump，不照抄旧的 entry/exit 文本字段；上一镜镜像必须保留该镜的状态变化，可补上前文已建立的必要入点事实。修改目标镜头时继承已有状态，保留后续镜头需要的动作结果，不用跳时绕过接点"
 	}
 	return fmt.Sprintf(`当前任务：%s

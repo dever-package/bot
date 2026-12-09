@@ -128,31 +128,53 @@ func (resolver *ffmpegMediaResolver) downloadToWorkspace(file uploadrepo.UploadF
 	if err := remoteurl.Validate(parsed); err != nil {
 		return "", err
 	}
-	request, err := http.NewRequestWithContext(resolver.ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return "", fmt.Errorf("创建系统上传资源下载请求失败: %w", err)
-	}
-	var response *http.Response
-	for attempt := 0; ; attempt++ {
-		response, err = ffmpegMediaHTTPClient.Do(request)
-		if err != nil {
-			return "", fmt.Errorf("下载系统上传资源失败: %w", err)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-resolver.ctx.Done():
+				return "", resolver.ctx.Err()
+			case <-time.After(time.Second << (attempt - 1)):
+			}
 		}
-		if response.StatusCode != http.StatusInternalServerError || attempt == 2 {
-			break
+		request, reqErr := http.NewRequestWithContext(resolver.ctx, http.MethodGet, parsed.String(), nil)
+		if reqErr != nil {
+			return "", fmt.Errorf("创建系统上传资源下载请求失败: %w", reqErr)
 		}
+		if attempt > 0 {
+			// Force a fresh connection on retries to bypass stale/half-open HTTP/2 CDN streams.
+			request.Close = true
+		}
+		response, doErr := ffmpegMediaHTTPClient.Do(request)
+		if doErr != nil {
+			lastErr = fmt.Errorf("下载系统上传资源失败: %w", doErr)
+			if resolver.ctx.Err() != nil {
+				return "", lastErr
+			}
+			continue
+		}
+		if response.StatusCode >= http.StatusInternalServerError {
+			status := response.StatusCode
+			response.Body.Close()
+			lastErr = fmt.Errorf("下载系统上传资源失败: status=%d", status)
+			continue
+		}
+		if response.StatusCode >= http.StatusBadRequest {
+			status := response.StatusCode
+			response.Body.Close()
+			return "", fmt.Errorf("下载系统上传资源失败: status=%d", status)
+		}
+		localPath, copyErr := resolver.copyToWorkspace(file, response.Body, response.ContentLength)
 		response.Body.Close()
-		select {
-		case <-resolver.ctx.Done():
-			return "", resolver.ctx.Err()
-		case <-time.After(time.Second << attempt):
+		if copyErr == nil {
+			return localPath, nil
+		}
+		lastErr = copyErr
+		if resolver.ctx.Err() != nil {
+			return "", lastErr
 		}
 	}
-	defer response.Body.Close()
-	if response.StatusCode >= http.StatusBadRequest {
-		return "", fmt.Errorf("下载系统上传资源失败: status=%d", response.StatusCode)
-	}
-	return resolver.copyToWorkspace(file, response.Body, response.ContentLength)
+	return "", lastErr
 }
 
 func (resolver *ffmpegMediaResolver) copyToWorkspace(

@@ -33,7 +33,7 @@ func isOpenAIVideoGeneration(input botprotocol.NativeInput) bool {
 
 func resolveOpenAIVideoTaskResult(ctx context.Context, input botprotocol.NativeInput, taskID string, response *botprovider.Response, client botprovider.Client) (any, error) {
 	if openAITaskIDKey(input) == "id" {
-		return openAIVideoURLResult(input, taskID, response.Body)
+		return openAIVideoURLResult(ctx, input, taskID, response.Body, client)
 	}
 	video := valueFromMap(response.Body, "video")
 	videoURL, _ := valueFromMap(video, "url").(string)
@@ -54,9 +54,25 @@ func resolveOpenAIVideoTaskResult(ctx context.Context, input botprotocol.NativeI
 	if !contentEndpoint || mediaURL.User != nil {
 		return nil, fmt.Errorf("OpenAI 视频结果地址未指向原任务内容接口")
 	}
+	return downloadOpenAIVideoBinary(
+		ctx,
+		client,
+		mediaURL.String(),
+		botprovider.AuthHeaders(input.Account.Key),
+		map[string]any{"request_id": taskID, "model": valueFromMap(response.Body, "model"), "duration": valueFromMap(video, "duration")},
+	)
+}
+
+func downloadOpenAIVideoBinary(
+	ctx context.Context,
+	client botprovider.Client,
+	mediaURL string,
+	headers map[string]string,
+	meta map[string]any,
+) (any, error) {
 	result, err := client.Do(ctx, botprovider.Request{
-		URL: mediaURL.String(), Method: http.MethodGet,
-		Headers:        botprovider.AuthHeaders(input.Account.Key),
+		URL: mediaURL, Method: http.MethodGet,
+		Headers:        headers,
 		BinaryResponse: true, SameOriginRedirects: true,
 	})
 	if err != nil {
@@ -76,11 +92,11 @@ func resolveOpenAIVideoTaskResult(ctx context.Context, input botprotocol.NativeI
 	if !strings.HasPrefix(mediaType, "video/") {
 		return nil, fmt.Errorf("OpenAI 视频内容接口未返回视频: %s", mediaType)
 	}
-	payload.Meta = map[string]any{"request_id": taskID, "model": valueFromMap(response.Body, "model"), "duration": valueFromMap(video, "duration")}
+	payload.Meta = meta
 	return payload, nil
 }
 
-func openAIVideoURLResult(input botprotocol.NativeInput, taskID string, body any) (any, error) {
+func openAIVideoURLResult(ctx context.Context, input botprotocol.NativeInput, taskID string, body any, client botprovider.Client) (any, error) {
 	result := valueFromMap(body, "result")
 	videoURL, _ := valueFromMap(result, "url").(string)
 	reference, err := url.Parse(strings.TrimSpace(videoURL))
@@ -95,7 +111,18 @@ func openAIVideoURLResult(input botprotocol.NativeInput, taskID string, body any
 	if videoURL == "" || mediaURL.User != nil || (mediaURL.Scheme != "http" && mediaURL.Scheme != "https") || (!reference.IsAbs() && !botprovider.SameOrigin(mediaURL, endpoint)) {
 		return nil, fmt.Errorf("OpenAI 视频结果 result.url 必须为 HTTP(S) 地址或同源相对地址")
 	}
-	// 媒体地址不携带账号鉴权；相对地址先转换为完整 URL，再交给现有媒体保存链路。
+	// Same-origin media URLs (e.g. cluster-internal providers like gemini2api) must be
+	// fetched through the provider client as binary so external SSRF staging never blocks them.
+	if client != nil && botprovider.SameOrigin(mediaURL, endpoint) {
+		return downloadOpenAIVideoBinary(
+			ctx,
+			client,
+			mediaURL.String(),
+			nil,
+			map[string]any{"request_id": taskID, "model": valueFromMap(body, "model"), "duration": valueFromMap(body, "duration")},
+		)
+	}
+	// 媒体地址不携带账号鉴权；外部公开地址交给现有媒体保存链路。
 	return map[string]any{
 		"id": taskID, "model": valueFromMap(body, "model"),
 		"video": map[string]any{"url": mediaURL.String(), "duration": valueFromMap(body, "duration")},

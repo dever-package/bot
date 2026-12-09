@@ -9,6 +9,7 @@ import (
 )
 
 type storyboardGenerationContract struct {
+	EditTimelineState    bool
 	WorkType             string
 	WorkTypeName         string
 	MinShotDuration      int
@@ -64,7 +65,7 @@ const storyboardCommonShotRules = `分镜规划：
 
 const storyboardMaterialRules = `素材与空间：
 - style_prompt 只写统一的媒介、画风、色彩、质感和光线；不混入人物、剧情或单镜构图。visual_mode 为 photoreal 或 stylized；aspect_ratio 全片一致，只能使用系统允许的值。
-- materials 按 character、scene、prop 分别建立当前需要的素材，独立主体分别定义。同一人物、生物、地点或剧情物件跨镜复用同一个 id；material.prompt 只记录该素材的稳定外观、结构和必要尺度，不夹带其他素材或独立素材图构图。角色 prompt 严禁夹带已有独立 prop 或手持道具（避免人物图与道具图叠加多出一份）；道具 prompt 严禁写死开合、手持、放置等单镜瞬时状态。只有贯穿多镜、剧情关键或用户提供了参考图的物件/产品才单独建立 prop 素材；普通随身小物或仅局部出现的一次性物件直接写进场景和镜头描述，不单独建立 prop 素材。
+- materials 按 character、scene、prop 分别建立当前需要的素材，独立主体分别定义。同一人物、生物、地点或剧情物件跨镜复用同一个 id；material.prompt 只记录该素材的稳定外观、结构和必要尺度，不夹带其他素材或独立素材图构图。多角色同片出场时，各角色必须在发型、发色、服装配色、面料款式与配饰上形成鲜明视觉对比（严禁两名角色穿同色系或相近款式服装），且全部使用具体可复现的固定外观锚点，不用空泛形容词。角色 prompt 严禁夹带已有独立 prop 或手持道具（避免人物图与道具图叠加多出一份）；道具 prompt 严禁写死开合、手持、放置等单镜瞬时状态。只有贯穿多镜、剧情关键或用户提供了参考图的物件/产品才单独建立 prop 素材；普通随身小物或仅局部出现的一次性物件直接写进场景和镜头描述，不单独建立 prop 素材。
 - 输入含 storyboard_materials 时，它是全片已确定的角色、场景和道具设定。本段出现其中的人物、地点或道具时，必须原样使用它的 id、type 和 name 建立 materials，prompt 沿用其设定中的稳定外观，不得为同一对象另建新 id 或改名；本段没有出现的设定不写入 materials，设定之外的新对象才新建素材。
 - material_ids 只引用本镜可见或参与动作的素材。spatial_layout 保留固定布局、相对尺度与景深关系；变化的位置、姿态、接触和支撑写入 continuity_state。保留明确尺寸与幻想设定，使用已有结构作尺度参照，不编造精确测量值。
 - storyboard_references 只使用已有 key；按既有用途写入 reference_keys，不编造资产或引用，不将 soundtrack、brand_logo 写入视觉参考。角色 voice 优先沿用用户声音设定；native 对白按已确定的角色身份记录简短声线，包含已知年龄感、男声或女声及语言，同角色跨镜复用，未知项不猜。独立配音只用明确配置；非角色的 voice 留空。
@@ -81,22 +82,18 @@ const storyboardPerShotBoundaryRules = `起止画面与连续性：
 - 摄影机变化只进入 start_framing、camera_instruction、end_framing。换装、道具变化、新主体或跳时需要有剧情来源；镜头穿过相通空间时按正常遮挡和透视揭示新环境。
 - {{shot_seam}}handoff.outgoing_motion 只写接点还在动的主体、部位或摄影机及其方向和速度；两者都有就分别写，都不动就留空。静态姿态、持物和接触放在结束状态，不复述。handoff.incoming 从同一时刻接演，不重新起势。换机位时写新取景怎样接住动作或视线；首镜无前段时留空。handoff.camera_path 只用于跨不同场景素材仍连续可拍的段落。
 - 只有紧邻两镜在同一场同一时刻、换机位切在同一个动作上，或下一镜必须接住该动作刚造成的手势、视线或道具状态时，才写 match_previous=true、handoff.match_action=true，transition_type=none。下一镜从上一段规划尾图的同一瞬间换角度构图，不改变动作进度、视线或道具状态。camera_instruction 写清新角度、景别与取景范围，spatial_layout 写空间关系，不在这两项重复预想的动作状态。把上一镜正在做的动作只写在 handoff.incoming；action_cues 只排接点之后的表演及其同步声，不再要求重做衔接动作或重放它的音效。若没有新的动作阶段而只是同一动作的延续，用明确的相同方向和收势描述，避免重新起势。下一镜 entry 与上一镜 exit 写同一动作时刻，只改变取景。仅共用人物、场景或光线、有时间省略、切到独立插入镜、沿同一路线续拍或换场，均不设置 match_action。
-- 仅明确要求环境原声时，handoff.sound_cue 才写对应现场声；否则留空。sound_lead_ms=0，原声随画面按时间接续，不为分段另留静音、挪动台词或循环底声。
+- 仅明确要求环境原声时，handoff.sound_cue 才写对应现场声；否则留空。默认 sound_lead_ms=0；仅 native 原声同场切镜且无外配对白或全片旁白时，可为明确安排的持续底声指定 100–900 毫秒提前量。反应切与提前量互斥，外配模式按原时间轴接续，不为分段另留静音、挪动台词或循环底声。
 - 连续拍摄的后段使用 continue_previous，起始状态与 start_framing 分别承接上一段结束状态与 end_framing。规划状态用于排戏，实际生成以刚完成的前段视频末帧交接，后段不重新摆设开场。continuity_anchor 写必须延续的位置、动作与光线。模型时长造成的分段不是切镜点；把推近、跟拍、移焦等变化安排在镜内，不提前把落点当成新开场。真实的时空省略或独立取景才另生首帧，continue_previous 和 match_previous 互斥。
 - 人物按剧情时机入场，不为续拍提前入画。首段只列当前可见或参与动作的素材；后续入场在 beat 与首尾状态写清，画外对白或旁白不作为人物入画的理由。
 - 光照默认继承场景设定和起始画面。同场续拍、换机位、切特写与空镜保持同一光源方向、色温、曝光和阴影关系；换角度不等于重新布光。将本镜适用的光照写入 continuity_state，不自行添加侧光扫过、亮度起伏、色温渐变或天气变化。只有用户或剧情明确安排时间、天气、光源变化时才改变，保留明确的变化过程与先后顺序。
 `
 
 const storyboardPerShotSoundRules = `声音与字幕：
-- production_plan.voice_mode 按用户声音要求填写：仅明确要求另行配音时用 auto，由独立配音节点生成，镜头仅保留环境底声与动作音效并在合成时自动压低底噪；默认使用 native，每镜 speech 的原文、说话者和起点交给视频模型，合成保留原声，不另建配音；明确要求静音才使用 off。无台词但要求保留视频环境原声时，用 native 且 speech 为空，不能因没有台词就设 off，更不能添加说话或配乐。MV 使用 off，由歌曲音轨统一承载。
-- native 模式将出镜说话写为该角色的 dialogue，speaker_mode 为 visible；解说仅在画外时才用 narration 或 offscreen，不让游客或旁人代说。人物表演按同一条台词安排自然口型；只描述背景游客实际参观与聆听，不安排他们重复讲解。每镜保留同一角色的语言、声线与说话方式；voice 可记录自然语言声音特征，不要求独立配音音色标识。
-- production_plan.subtitle_mode 默认 off，仅用户要求字幕时使用 auto；声音方式与字幕独立，视频生成不承担字幕。
-- 同期动作声随相应表演发生；仅在用户要求现场环境声时，将声源与强弱写入 handoff.sound_cue。没有来源的声音不添加；无对白不等于完全静音。
-- 明确要求环境声的同场景连续段与换机位段，逐镜复述相同的环境底声、空间混响与声音强弱，变化只随剧情、距离和空间发生；不只写“延续上一镜声音”，图像尾帧不提供音频参考。同一角色的语言、声线和说话方式保持一致，明确要求的声音特征逐镜带上。
-- 台词在自然停顿处安排，给开口和句末留出时间，不在生成段边界截断音节，也不在下一段重复上一段台词；动作音只在当前动作发生时出现，接段不重放已完成的碰撞、开门或落物声。明确安排的底声贯穿段首段尾，不为每段单独添加开场、收尾或淡入淡出。
-- 不为各镜分别安排背景音乐，已有歌曲或配乐引用由全片合成音轨统一承载；MV 的歌曲不写入镜头原生对白或环境声。
-- speech.kind 为 dialogue 或 narration；无必要时为空。同镜最多一个清晰出镜说话者，语音不重叠；出镜说话者引用已有角色并加入当前 material_ids，未设定的画外说话人用 offscreen_speaker 保留原称呼。
-- 对白自然、不重复可见画面；按中文每秒约 3 到 4 个非空白字符控制容量，超出时精简原意或在停顿处拆镜，不突破时长上限。
+- dialogue 外部配音每镜最多一名可见发言人；有出镜对白的镜头不超过 10 秒，按台词实际节奏预留时长。换出镜发言人时自然切镜，可同场匹配；只给实际入画的人物分配素材，听者可同框自然反应。角色音色取自配音库。
+- narration 模式下全片所有 speech 使用 kind=narration，人物保持闭嘴静默表演。
+- production_plan.subtitle_mode：非 MV 默认 auto（自动按对齐后的真实语音时间轴烧录电影字幕）；MV 固定 off。
+- 不为各镜分别安排背景音乐，由全片合成 BGM 音轨统一承载；MV 的歌曲不写入镜头原生对白或环境声。
+- speech.kind 为 dialogue 或 narration；静默空镜/反应镜时 speech 为空数组。
 - captions 只用于用户要求或必要画面文字，不重复 speech，不自动补总结。非 MV 的 lyric_line_indexes 使用空数组。`
 
 const storyboardLyricsRules = `MV 歌词规则：
@@ -113,6 +110,7 @@ func storyboardOutputPrompt(contract storyboardGenerationContract) (string, erro
 	rules := []string{
 		storyboardStableOutputContract,
 		storyboardMaterialRules,
+		storyboardVoiceModeRule(contract.WorkType),
 		"同场逐拍从上一拍实际落点开始：下个动作所需的位置、距离、空手或环境状态若尚未成立，把形成该条件的动作排进带时间的动作节拍 并留出时间，不能只在构图或结束状态 里改结果。临时改变的状态要么在节拍里自然收尾，要么按剧情保持并由后拍承接，不为闭环强行复原。",
 		"同机位连续分段：每个不可逆的变化只排给一段；上一段写到接点当下，不预告下一段的结果。放置、递交等操作一拍做到支撑改变并脱手，除非原文还需握持；到位不再另排一次整理。随后拍已有的反应。接点落在反应中，就画已脱手的相对位置、视线与姿态，下一段从那一刻接演；仅在已有前景自然遮挡时借遮挡衔接，不为转场增加物件或运镜。",
 		"当前作品类型：" + contract.WorkTypeName + "（" + contract.WorkType + "）。\n" + profile,
@@ -122,11 +120,11 @@ func storyboardOutputPrompt(contract storyboardGenerationContract) (string, erro
 	} else if contract.SceneTimeline {
 		rules = append(rules,
 			storyboardSceneTimelineRules,
-			"长短片分段与保真（总时长超过 20 秒）：target_duration 在 20 秒以内且同场时保持一镜连续续拍；若 target_duration 超过 20 秒（5 个以上镜头）且用户未明确要求一镜到底，不要把整片全部硬绑在同一固定机位连续尾帧续拍（避免长链尾帧累积画质衰减与构图呆板），应按剧情起承转合组织为每段约 10–15 秒（2–3 个连续续拍镜）的自然场次或景别段落：段落内部用 camera_connection=continue 衔接尾帧保持连贯表演；段落交接处在动作与台词完整收束后，通过换场/跳时（reset_state）或明确分镜切点（allow_camera_cuts=true 且新段落首镜 camera_connection=cut）重新建立清晰首帧，切点严禁截断句子或拆分同一连贯动作。注意 reset_state 写的是新段落首拍第 0 秒起拍时的起始状态，本段 cues 必须从该起拍状态往后演，严禁在 reset_state 写“已到达/已落座”却又在 cues 里重复写“走过去/坐下”的矛盾过程。",
+			"同场换机位时维持视线、动作与空间关系；换场或跳时从新场状态起拍。",
 		)
 	} else {
 		rules = append(rules, storyboardCommonShotRules, storyboardPerShotBoundaryRules, storyboardPerShotSoundRules)
-		if storyboardTracksContinuity(contract.WorkType) {
+		if storyboardTracksContinuity(contract.WorkType) && !contract.EditTimelineState {
 			rules = append(rules, storyboardActionContinuityPrompt)
 		} else {
 			rules = append(rules, "continuity_state.entry 与 exit 分别写首尾状态；未变化的属性沿用原文。")
@@ -230,6 +228,12 @@ func storyboardDurationRules(contract storyboardGenerationContract) string {
 		} else {
 			base += "\n- 按所用视频模型的时长档位选择：" + strings.Join(options, "、") + " 秒。"
 		}
+	}
+	if contract.MaxShotDuration > 6 && contract.WorkType == botmodel.StoryboardWorkTypeShort {
+		base += "\n- 按完整动作与目标支持档位选时长：5 秒可作自然动作接点；目标支持 8–10 秒等更长单段且表演需要时，用完整单段。"
+	}
+	if contract.TargetDuration == 0 {
+		base += "\n- 若用户明确指定了全片总时长（如 10 秒、15 秒、20 秒等），全部镜头时长之和（最后一个 cut_at_second / target_duration）须严格贴合该总时长，不得擅自缩水。"
 	}
 	if contract.TargetDuration > 0 {
 		base += fmt.Sprintf(`

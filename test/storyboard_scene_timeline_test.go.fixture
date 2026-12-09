@@ -44,7 +44,7 @@ func TestStoryboardSceneTimelineCarriesExplicitTrackingAcrossSegments(t *testing
 		t.Fatal(err)
 	}
 	for _, cut := range []int{5, 10} {
-		shot := map[string]any{"cut_at_second": cut, "camera_moves": []any{}, "start_framing": stillFrame("窗边", "两人距门三步"), "end_framing": stillFrame("门边", "两人与门框齐平")}
+		shot := map[string]any{"cut_at_second": cut, "camera_connection": "continue", "camera_moves": []any{}, "start_framing": stillFrame("窗边", "两人距门三步"), "end_framing": stillFrame("门边", "两人与门框齐平")}
 		if err := timeline.projectShot(shot, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -112,8 +112,8 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	if beatFields["seconds"] != nil {
 		t.Fatal("the same timeline must define action, beat and shot timing without another beat duration")
 	}
-	if !strings.Contains(contract.Prompt, "默认用固定机位拍清人物动作与回应") || strings.Contains(contract.Prompt, "优先在一段内用跟拍") {
-		t.Fatal("timeline planner must not prescribe camera travel for a readable performance")
+	if !strings.Contains(contract.Prompt, "优先连贯长镜头与有动机的平滑运镜") || strings.Contains(contract.Prompt, "优先在一段内用跟拍") {
+		t.Fatal("timeline planner lost motivated continuous camera guidance")
 	}
 	const bowlMoved = "碗已经停在客人面前，店主收手，客人低头看碗"
 	for _, obsolete := range []string{"video_prompt 完整写出", "使用 continue_previous；", "默认 auto，由独立配音节点生成"} {
@@ -147,7 +147,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	}
 	streetBeat := beat(17, "客人将伞收拢", "", "次日客人在店外，手里拿着打开的雨伞")
 	streetBeat["cues"] = append(streetBeat["cues"].([]any), map[string]any{"done_at": 20, "action": "客人提着收好的伞走过路灯"})
-	streetBeat["speech"] = []any{map[string]any{"id": "outside", "kind": "dialogue", "text": "慢走！", "character_id": "", "speaker_mode": "offscreen", "offscreen_speaker": "店主", "start_time": 4}}
+	streetBeat["speech"] = []any{map[string]any{"id": "outside", "kind": "dialogue", "text": "慢走！", "character_id": "", "speaker_mode": "offscreen", "offscreen_speaker": "店主", "start_time": 19}}
 	glance := beat(7.5, "碗保持不动，客人看热气后缓缓开始抬眼", midGlance, "")
 	glance["motion_at_end"] = glanceMotion
 	glance["cues"] = append(glance["cues"].([]any), map[string]any{"done_at": 10, "action": "客人的视线越过碗沿，转向店主"})
@@ -160,7 +160,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 			glance,
 			beat(13, "客人收住呼吸，目光仍落在碗上", "", ""),
 			beat(15, reaction, "", "", map[string]any{
-				"id": "line", "kind": "dialogue", "text": "谢谢", "character_id": "guest", "speaker_mode": "visible", "start_time": 0.5, "subtitle_enabled": false,
+				"id": "line", "kind": "dialogue", "text": "谢谢", "character_id": "guest", "speaker_mode": "visible", "start_time": 13.5, "subtitle_enabled": false,
 			}),
 			streetBeat,
 		}},
@@ -280,7 +280,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	}
 }
 
-func TestStoryboardSceneTimelineSingleTakeIgnoresSegmentCuts(t *testing.T) {
+func TestStoryboardSceneTimelineSingleTakeRejectsUnplannedCut(t *testing.T) {
 	plan := map[string]any{"allow_camera_cuts": false, "staging_check": "两人先在原地相望，再向前走；次日重新建立位置。", "opening_state": "两人相望", "beats": []any{}}
 	for index, reset := range []string{"", "", "次日"} {
 		plan["beats"] = append(plan["beats"].([]any), map[string]any{"cues": []any{map[string]any{"done_at": 2 * (index + 1), "action": "继续走"}}, "reset_state": reset})
@@ -291,6 +291,12 @@ func TestStoryboardSceneTimelineSingleTakeIgnoresSegmentCuts(t *testing.T) {
 	}
 	for index, want := range []bool{false, true, false} {
 		shot := map[string]any{"start_framing": stillFrame("门内", "人在门槛内侧"), "end_framing": stillFrame("门外", "人在门槛外侧"), "cut_at_second": 2 * (index + 1), "camera_connection": "cut", "camera_moves": []any{}, "handoff": map[string]any{"reaction_cut": true}}
+		if index == 1 {
+			if err := timeline.projectShot(shot, ""); err == nil {
+				t.Fatal("single take accepted a cut")
+			}
+			shot["camera_connection"] = "continue"
+		}
 		if err := timeline.projectShot(shot, ""); err != nil || shot["continue_previous"] != want || shot["match_previous"] != false || mapField(shot, "handoff")["reaction_cut"] != false {
 			t.Fatalf("segment %d: %+v, %v", index, shot, err)
 		}
@@ -524,38 +530,32 @@ func TestStoryboardSceneTimelinePreStagesPropsAndChecksSpeechAndMaterials(t *tes
 		map[string]any{"material_id": "key", "entry_mode": "offscreen_enter", "placement": "店主外套口袋内", "state": "收在口袋中"},
 	}
 	for _, invalid := range []struct {
-		offset float64
-		want   string
-	}{{-0.1, "不在本拍内"}, {5, "不在本拍内"}} {
-		if _, err := contract.Normalize(baseDoc("深蓝针织开衫", invalid.offset, validProps), request); err == nil || !strings.Contains(err.Error(), invalid.want) {
-			t.Fatalf("offset %g: expected %s, got %v", invalid.offset, invalid.want, err)
+		start float64
+		want  string
+	}{{4.9, "不在本拍内"}, {10, "不在本拍内"}} {
+		if _, err := contract.Normalize(baseDoc("深蓝针织开衫", invalid.start, validProps), request); err == nil || !strings.Contains(err.Error(), invalid.want) {
+			t.Fatalf("start %g: expected %s, got %v", invalid.start, invalid.want, err)
 		}
 	}
-	// Late speech start_time (3.6s on 14-char line needing 3.05s in 5s shot) auto-clamps to 1.95s instead of failing multi-shot generation
-	clampedDoc, err := contract.Normalize(baseDoc("深蓝针织开衫", 3.6, validProps), request)
+	// Model-authored speech start_time (8.6s in 5-10s beat) is preserved verbatim as 3.6s relative to shot 2 without programmatic clamping
+	keptDoc, err := contract.Normalize(baseDoc("深蓝针织开衫", 8.6, validProps), request)
 	if err != nil {
-		t.Fatalf("expected late start_time to auto-clamp cleanly, got: %v", err)
+		t.Fatalf("expected valid beat-window start_time to pass cleanly, got: %v", err)
 	}
-	clampedSpeech := clampedDoc["shots"].([]any)[1].(map[string]any)["speech"].([]any)[0].(map[string]any)
-	if gotStart, _ := numberValue(clampedSpeech["start_time"]); gotStart < 1.94 || gotStart > 1.96 {
-		t.Fatalf("expected late speech start_time 3.6s clamped to 1.95s, got %v", gotStart)
-	}
-	// Over-capacity monologue (>5.5s needed in a 5s shot) is still rejected
-	overlongDoc := baseDoc("深蓝针织开衫", 0.2, validProps)
-	overlongDoc["scene_timeline"].(map[string]any)["beats"].([]any)[1].(map[string]any)["speech"].([]any)[0].(map[string]any)["text"] = "今天外面的雨下得实在太大了而且风又特别冷我一直担心你在路上不好走所以特意给你留着这杯热茶"
-	if _, err := contract.Normalize(overlongDoc, request); err == nil || !strings.Contains(err.Error(), "超出本镜") {
-		t.Fatalf("expected over-capacity monologue rejection, got %v", err)
+	keptSpeech := keptDoc["shots"].([]any)[1].(map[string]any)["speech"].([]any)[0].(map[string]any)
+	if gotStart, _ := numberValue(keptSpeech["start_time"]); gotStart != 3.6 {
+		t.Fatalf("expected model start_time 8.6s projected to 3.6s verbatim, got %v", gotStart)
 	}
 	// 2. Reject undeclared prop suddenly introduced in continuation shot
-	if _, err := contract.Normalize(baseDoc("深蓝针织开衫", 1.3, []any{}), request); err == nil || !strings.Contains(err.Error(), "未登记的道具") {
+	if _, err := contract.Normalize(baseDoc("深蓝针织开衫", 6.3, []any{}), request); err == nil || !strings.Contains(err.Error(), "未登记的道具") {
 		t.Fatalf("expected undeclared continuation prop rejection, got: %v", err)
 	}
 	// 3. Reject character prompt embedding an independent prop name
-	if _, err := contract.Normalize(baseDoc("深蓝针织开衫，手持陶瓷茶杯", 1.3, validProps), request); err == nil || !strings.Contains(err.Error(), "不得写入独立道具") {
+	if _, err := contract.Normalize(baseDoc("深蓝针织开衫，手持陶瓷茶杯", 6.3, validProps), request); err == nil || !strings.Contains(err.Error(), "不得写入独立道具") {
 		t.Fatalf("expected character/prop decoupling rejection, got: %v", err)
 	}
 	// 4. Valid case: auto pre-stages in_frame prop into shot1, keeps offscreen_enter out of shot1, formats float cleanly
-	doc, err := contract.Normalize(baseDoc("深蓝针织开衫", 1.3, validProps), request)
+	doc, err := contract.Normalize(baseDoc("深蓝针织开衫", 6.3, validProps), request)
 	if err != nil {
 		t.Fatalf("unexpected error for valid scene timeline: %v", err)
 	}
@@ -582,7 +582,7 @@ func TestStoryboardSceneTimelinePreStagesPropsAndChecksSpeechAndMaterials(t *tes
 		t.Fatalf("missing static retired-object conservation constraint in continuation prompt: %s", shot2Prompt.Prompt)
 	}
 	// 5. Retired prop from shot1 (present in shot2 material_ids but inactive in shot2 action/exit) must be silenced in continuation video prompt
-	retiredDoc := baseDoc("深蓝针织开衫", 1.3, append(validProps, map[string]any{"material_id": "umbrella", "entry_mode": "in_frame", "placement": "访客手中", "state": "已收拢"}))
+	retiredDoc := baseDoc("深蓝针织开衫", 6.3, append(validProps, map[string]any{"material_id": "umbrella", "entry_mode": "in_frame", "placement": "访客手中", "state": "已收拢"}))
 	retiredDoc["materials"] = append(retiredDoc["materials"].([]any), map[string]any{"id": "umbrella", "name": "透明雨伞", "type": "prop", "prompt": "透明折叠伞"})
 	rawShots := retiredDoc["shots"].([]any)
 	rawShots[0].(map[string]any)["material_ids"] = []any{"host", "guest", "shop", "umbrella"}
@@ -606,7 +606,7 @@ func TestStoryboardSceneTimelinePreStagesPropsAndChecksSpeechAndMaterials(t *tes
 func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	request := map[string]any{
 		"storyboard_work_type":          botmodel.StoryboardWorkTypeShort,
-		"storyboard_setting_voice_mode": "auto",
+		"storyboard_setting_voice_mode": "dialogue",
 		botmodel.StoryboardMaterialsInputKey: []any{
 			map[string]any{"id": "host", "name": "店主", "type": "character", "prompt": "年轻男店主", "voice": "厚重男中音", "visual_mode": "photoreal", "style_prompt": "电影感自然光", "aspect_ratio": "16:9"},
 			map[string]any{"id": "shop", "name": "小店", "type": "scene", "prompt": "温暖木质吧台", "voice": "", "visual_mode": "photoreal", "style_prompt": "电影感自然光", "aspect_ratio": "16:9"},
@@ -629,13 +629,13 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	settingDoc, err := NormalizeSettingDocument(map[string]any{
 		"type": botmodel.OutputTypeSetting, "version": 1, "title": "测试设定",
 		"style_prompt": "电影感", "visual_mode": "photoreal", "aspect_ratio": "16:9",
-		"voice_mode": "auto",
+		"voice_mode": "dialogue",
 		"materials": []any{
 			map[string]any{"id": "host", "type": "character", "name": "店主", "prompt": "年轻男店主", "voice": "厚重男中音", "reference_keys": []any{}},
 		},
 	})
-	if err != nil || settingDoc["voice_mode"] != "auto" {
-		t.Fatalf("expected setting voice_mode=auto preserved, got %v / %v", settingDoc, err)
+	if err != nil || settingDoc["voice_mode"] != "dialogue" {
+		t.Fatalf("expected setting voice_mode=dialogue preserved, got %v / %v", settingDoc, err)
 	}
 	if _, err := NormalizeSettingDocument(map[string]any{
 		"type": botmodel.OutputTypeSetting, "version": 1, "title": "测试设定",
@@ -651,7 +651,7 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	// Inherit voice_mode=auto and character voice from shared setting, and build anti-ghosting separate-dubbing video prompt
 	rawDoc := map[string]any{
 		"title": "独立配音测试", "summary": "店主开口说话", "target_shot_count": 1, "target_duration": 5,
-		"storyline": map[string]any{"setup": "店内", "development": "开口", "payoff": "点头"},
+		"storyline":   map[string]any{"setup": "店内", "development": "开口", "payoff": "点头"},
 		"visual_mode": "photoreal", "style_prompt": "电影感自然光", "aspect_ratio": "16:9", "narrator_voice": "",
 		"materials": []any{
 			map[string]any{"id": "host", "name": "店主", "type": "character", "prompt": "年轻男店主", "voice": "低沉男声"},
@@ -659,7 +659,7 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 		},
 		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
 		"scene_timeline": map[string]any{
-			"staging_check": "室内温暖安静，店主先擦手再自然抬头开口，动作顺序和物理闭环合理。",
+			"staging_check":           "室内温暖安静，店主先擦手再自然抬头开口，动作顺序和物理闭环合理。",
 			"continuous_camera_route": "", "allow_camera_cuts": false,
 			"opening_state": "店主站在吧台后擦手", "initial_props": []any{},
 			"beats": []any{map[string]any{
@@ -702,8 +702,8 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mapField(normalized, "production_plan")["voice_mode"] != "auto" {
-		t.Fatalf("expected voice_mode=auto inherited from setting, got %v", normalized["production_plan"])
+	if mapField(normalized, "production_plan")["voice_mode"] != "dialogue" {
+		t.Fatalf("expected voice_mode=dialogue inherited from setting, got %v", normalized["production_plan"])
 	}
 	if requiredString(normalized["materials"].([]any)[0].(map[string]any), "voice") != "厚重男中音" {
 		t.Fatalf("expected character voice inherited from shared setting, got %v", normalized["materials"])
@@ -714,18 +714,18 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(videoPrompt.Prompt, "声音方式：独立配音（严禁视频原声出现任何人声）") || !strings.Contains(videoPrompt.Prompt, "无声说话口型") {
-		t.Fatalf("expected separate dubbing anti-ghosting prompt, got: %s", videoPrompt.Prompt)
+	if !strings.Contains(videoPrompt.Prompt, "画面一开始立刻开口不要提前沉默停顿") || !strings.Contains(videoPrompt.Prompt, "欢迎光临") {
+		t.Fatalf("expected audio-driven dialogue prompt, got: %s", videoPrompt.Prompt)
 	}
-	if strings.Contains(videoPrompt.Prompt, "欢迎光临") {
-		t.Fatalf("separate dubbing video prompt must not include spoken dialogue text: %s", videoPrompt.Prompt)
+	if strings.Contains(videoPrompt.Prompt, "无声说话口型") {
+		t.Fatalf("dialogue prompt must not use broken silent-mouthing cue: %s", videoPrompt.Prompt)
 	}
 
 	// Explicit per-storyboard voice_mode request in prompt overrides shared setting default
 	overrideReq := map[string]any{
-		"storyboard_work_type":          botmodel.StoryboardWorkTypeShort,
-		"storyboard_setting_voice_mode": "auto",
-		"prompt":                        "本条改用视频原声拍摄",
+		"storyboard_work_type":               botmodel.StoryboardWorkTypeShort,
+		"storyboard_setting_voice_mode":      "dialogue",
+		"prompt":                             "本条改用视频原声拍摄",
 		botmodel.StoryboardMaterialsInputKey: request[botmodel.StoryboardMaterialsInputKey],
 	}
 	overridden, err := contract.Normalize(rawDoc, overrideReq)
@@ -761,14 +761,14 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(longContract.Prompt, "长短片分段与保真（总时长超过 20 秒）") {
-		t.Fatalf("expected >20s multi-phase continuity rule in prompt")
+	if !strings.Contains(longContract.Prompt, "反打或揭示新信息时可切镜") {
+		t.Fatalf("expected motivated cut guidance")
 	}
 
 	// Second phase (segStart > 0) after reset_state must NOT inherit phase 1's opening bar placement from initial_props
 	twoPhaseDoc := map[string]any{
 		"title": "两段换位", "summary": "吧台转木桌", "target_shot_count": 2, "target_duration": 10,
-		"storyline": map[string]any{"setup": "吧台", "development": "转桌", "payoff": "相视"},
+		"storyline":   map[string]any{"setup": "吧台", "development": "转桌", "payoff": "相视"},
 		"visual_mode": "photoreal", "style_prompt": "电影感", "aspect_ratio": "16:9", "narrator_voice": "",
 		"materials": []any{
 			map[string]any{"id": "host", "name": "店主", "type": "character", "prompt": "年轻男店主", "voice": ""},
@@ -777,7 +777,7 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 		},
 		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
 		"scene_timeline": map[string]any{
-			"staging_check": "首段在吧台端杯，次段转到靠窗木桌放下杯子。",
+			"staging_check":           "首段在吧台端杯，次段转到靠窗木桌放下杯子。",
 			"continuous_camera_route": "", "allow_camera_cuts": true,
 			"opening_state": "店主站在吧台后",
 			"initial_props": []any{map[string]any{"material_id": "cup", "entry_mode": "in_frame", "placement": "吧台右侧", "state": "冒着微弱热气"}},
@@ -832,5 +832,90 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	}
 	if strings.Contains(shot2Entry, "吧台右侧") {
 		t.Fatalf("shot 2 after reset_state must not repeat shot 1 initial_props placement: %s", shot2Entry)
+	}
+}
+
+func TestStoryboardSceneTimelineCrossSeamCueKeepsConcreteTarget(t *testing.T) {
+	plan := map[string]any{
+		"allow_camera_cuts": false,
+		"staging_check":     "两人并肩站定，一方递出信封，另一方接过并打开查看。",
+		"opening_state":     "两人并肩站定，甲方手持信封",
+		"beats": []any{
+			map[string]any{
+				"cues": []any{
+					map[string]any{"done_at": 3.5, "action": "甲方抬手将信封递向乙方"},
+					map[string]any{"done_at": 6.5, "action": "乙方双手接稳信封并低头端详封面"},
+				},
+				"end_state":     "乙方双手握着信封低头端详",
+				"motion_at_end": "",
+				"reset_state":   "",
+				"speech":        []any{},
+			},
+			map[string]any{
+				"cues": []any{
+					map[string]any{"done_at": 8.0, "action": "乙方抬眼看向甲方微笑点头"},
+					map[string]any{"done_at": 10.0, "action": "甲方轻松回笑，两人并肩站立"},
+				},
+				"end_state":     "两人相视微笑",
+				"motion_at_end": "",
+				"reset_state":   "",
+				"speech":        []any{},
+			},
+		},
+	}
+	timeline, err := readStoryboardSceneTimeline(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot1 := map[string]any{"cut_at_second": 5, "camera_connection": "cut", "camera_moves": []any{}, "start_framing": stillFrame("窗边", "两人并肩"), "end_framing": stillFrame("窗边", "乙方正伸手接信封"), "handoff": map[string]any{}}
+	shot2 := map[string]any{"cut_at_second": 10, "camera_connection": "continue", "camera_moves": []any{}, "start_framing": stillFrame("窗边", "乙方正伸手接信封"), "end_framing": stillFrame("窗边", "两人相视微笑"), "handoff": map[string]any{}}
+	if err := timeline.projectShot(shot1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := timeline.projectShot(shot2, ""); err != nil {
+		t.Fatal(err)
+	}
+	prompt2 := requiredString(shot2, "video_prompt")
+	if !strings.Contains(prompt2, "乙方双手握着信封低头端详") {
+		t.Fatalf("cross-seam continuation cue without outgoing_motion lost concrete end_state target: %s", prompt2)
+	}
+}
+
+func TestStoryboardSceneTimelineLocalMoveAndResetScope(t *testing.T) {
+	plan := map[string]any{"staging_check": "先跟拍再换场", "opening_state": "路口", "continuous_camera_route": "向左跟拍", "allow_camera_cuts": true, "beats": []any{
+		map[string]any{"cues": []any{map[string]any{"done_at": 2, "action": "向左走"}}},
+		map[string]any{"reset_state": "室内", "cues": []any{map[string]any{"done_at": 4, "action": "走向桌边"}}},
+		map[string]any{"cues": []any{map[string]any{"done_at": 6, "action": "坐下"}}},
+	}}
+	timeline, err := readStoryboardSceneTimeline(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		handoff := map[string]any{}
+		shot := map[string]any{"cut_at_second": 2 * (i + 1), "camera_connection": "continue", "handoff": handoff, "camera_moves": []any{}, "start_framing": stillFrame("中景", "人物在左"), "end_framing": stillFrame("中景", "人物在右")}
+		if i == 1 {
+			shot["camera_moves"] = []any{map[string]any{"start_time": 0, "end_time": 2, "route": "向右推近"}}
+		}
+		if err := timeline.projectShot(shot, ""); err != nil {
+			t.Fatal(err)
+		}
+		if len(handoff) != 0 || i == 1 && (!strings.Contains(requiredString(shot, "camera_instruction"), "向右推近") || shot["continue_previous"] == true) || i == 2 && shot["camera_locked"] != true {
+			t.Fatalf("invalid projection %d: %+v", i, shot)
+		}
+	}
+}
+
+func TestStoryboardSceneTimelineStagesPropInLaterOpening(t *testing.T) {
+	output := map[string]any{"materials": []any{map[string]any{"id": "cup", "type": "prop", "name": "茶杯"}}}
+	timeline := storyboardSceneTimeline{hasInitialProps: true, initialProps: []storyboardInitialProp{{materialID: "cup", entryMode: "in_frame", placement: "旧吧台", state: "冒热气"}}}
+	opening := map[string]any{"material_ids": []any{}, "continuity_state": map[string]any{"entry": "茶杯在窗台上"}}
+	shots := []any{map[string]any{"material_ids": []any{}}, opening, map[string]any{"continue_previous": true, "material_ids": []any{"cup"}}}
+	if err := applyStoryboardSceneTimelineProps(output, shots, timeline); err != nil {
+		t.Fatal(err)
+	}
+	ids := storyboardStringItems(opening["material_ids"])
+	if len(ids) != 1 || ids[0] != "cup" || requiredString(mapField(opening, "continuity_state"), "entry") != "茶杯在窗台上" {
+		t.Fatalf("wrong later staging: %+v", opening)
 	}
 }

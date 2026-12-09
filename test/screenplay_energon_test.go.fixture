@@ -61,6 +61,14 @@ func TestScreenplayContractAndSavedBasis(t *testing.T) {
 	if len(botprotocol.NormalizeAnyList(doc["shots"])) != 0 || len(botprotocol.NormalizeAnyList(botprotocol.NormalizeMap(doc["screenplay"])["parts"])) != 1 {
 		t.Fatal("screenplay stage lost")
 	}
+	if doc["work_type"] != "short" {
+		t.Fatal("chapter without a requested type should default to short")
+	}
+	input["storyboard_work_type"] = "drama"
+	doc, err = contract.Normalize(map[string]any{"parts": []any{screenplayScene("reset")}}, input)
+	if err != nil || doc["work_type"] != "drama" {
+		t.Fatalf("drama chapter lost its work type: %v, %v", doc["work_type"], err)
+	}
 	raw, _ := json.Marshal(doc)
 	json.Unmarshal(raw, &doc)
 	script := botprotocol.NormalizeMap(doc["screenplay"])

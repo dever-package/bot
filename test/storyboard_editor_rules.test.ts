@@ -21,6 +21,7 @@ import { storyboardEditorPosition } from "../front/src/nodes/body-work/space/spa
 const shot = {
   ...createStoryboardShot(0),
   description: "人物在门口站定",
+  video_prompt: "人物伸手推门",
   beat: "人物推开门",
   spatial_layout: "人物位于门前",
   start_framing: "中景，正面，人物在门前",

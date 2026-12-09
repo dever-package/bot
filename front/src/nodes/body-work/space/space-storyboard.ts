@@ -95,13 +95,40 @@ export const STORYBOARD_OUTPUT_TARGETS = [
 export type StoryboardOutputTarget = (typeof STORYBOARD_OUTPUT_TARGETS)[number];
 
 export type StoryboardProductionMode = "auto" | "off";
-export const STORYBOARD_VOICE_MODES = ["native", "auto", "off"] as const;
+export const STORYBOARD_VOICE_MODES = [
+  "dialogue",
+  "narration",
+  "native",
+  "off",
+] as const;
 export type StoryboardVoiceMode = (typeof STORYBOARD_VOICE_MODES)[number];
 export const STORYBOARD_VOICE_MODE_LABELS: Record<StoryboardVoiceMode, string> = {
+  dialogue: "角色对白配音",
+  narration: "全片旁白配音",
   native: "视频原声",
-  auto: "独立配音",
   off: "无配音",
 };
+
+export function isStoryboardVoiceMode(value: unknown): value is StoryboardVoiceMode {
+  return (
+    value === "dialogue" ||
+    value === "narration" ||
+    value === "native" ||
+    value === "off"
+  );
+}
+
+export function storyboardVoiceModeUsesExternalTTS(mode: unknown) {
+  return mode === "dialogue" || mode === "narration";
+}
+
+export function defaultStoryboardVoiceModeForWorkType(
+  workType?: StoryboardWorkType,
+): StoryboardVoiceMode {
+  if (workType === "mv") return "off";
+  if (workType === "ad") return "narration";
+  return workType === "drama" ? "dialogue" : "native";
+}
 
 export type StoryboardProductionPlan = {
   output_target: StoryboardOutputTarget;
@@ -112,8 +139,8 @@ export type StoryboardProductionPlan = {
 
 export const DEFAULT_STORYBOARD_PRODUCTION_PLAN: StoryboardProductionPlan = {
   output_target: "final_video",
-  voice_mode: "native",
-  subtitle_mode: "off",
+  voice_mode: defaultStoryboardVoiceModeForWorkType("short"),
+  subtitle_mode: "auto",
   shot_visual_strategy: "auto",
 };
 
@@ -199,7 +226,8 @@ function normalizeStoryboardHandoff(
   const sound_cue = stringValue(value.sound_cue);
   const matchAction = canMatchAction && value.match_action === true;
   const camera_path = continues ? stringValue(value.camera_path) : "";
-  if (!outgoing && !outgoing_motion && !cameraThrough && !incoming && !sound_cue && !matchAction && !camera_path) return undefined;
+  const reactionCut = canMatchAction && !continues && !matchAction && value.reaction_cut === true;
+  if (!reactionCut && !outgoing && !outgoing_motion && !cameraThrough && !incoming && !sound_cue && !matchAction && !camera_path) return undefined;
   const lead = Math.round(numberValue(value.sound_lead_ms) ?? 0);
   return {
     outgoing,
@@ -207,8 +235,8 @@ function normalizeStoryboardHandoff(
     ...(cameraThrough ? { camera_through: cameraThrough } : {}),
     incoming,
     sound_cue,
-    sound_lead_ms: hasPrevious && sound_cue && lead >= 100 ? Math.min(900, lead) : 0,
-    ...(hasPrevious && value.reaction_cut === true ? { reaction_cut: true } : {}),
+    sound_lead_ms: !reactionCut && hasPrevious && sound_cue && lead >= 100 ? Math.min(900, lead) : 0,
+    ...(reactionCut ? { reaction_cut: true } : {}),
     ...(matchAction ? { match_action: true } : {}),
     ...(camera_path ? { camera_path } : {}),
   };
@@ -696,15 +724,16 @@ export function normalizeStoryboardProductionPlan(
 ): StoryboardProductionPlan {
   const row = isRecord(value) ? value : {};
   const outputTarget = stringValue(row.output_target).toLowerCase();
+  const fallbackVoiceMode = defaultStoryboardVoiceModeForWorkType(workType);
   const plan: StoryboardProductionPlan = {
     output_target: STORYBOARD_OUTPUT_TARGETS.includes(
       outputTarget as StoryboardOutputTarget,
     )
       ? (outputTarget as StoryboardOutputTarget)
       : DEFAULT_STORYBOARD_PRODUCTION_PLAN.output_target,
-    voice_mode: row.voice_mode === "auto" || row.voice_mode === "off"
+    voice_mode: isStoryboardVoiceMode(row.voice_mode)
       ? row.voice_mode
-      : DEFAULT_STORYBOARD_PRODUCTION_PLAN.voice_mode,
+      : fallbackVoiceMode,
     subtitle_mode: normalizeStoryboardProductionMode(
       row.subtitle_mode,
       DEFAULT_STORYBOARD_PRODUCTION_PLAN.subtitle_mode,
@@ -740,8 +769,8 @@ export function storyboardConfirmationProductionPlan(
   const voiceMode: StoryboardVoiceMode =
     plan.voice_mode === "native"
       ? "native"
-      : hasSpeech && plan.voice_mode === "auto"
-        ? "auto"
+      : hasSpeech && storyboardVoiceModeUsesExternalTTS(plan.voice_mode)
+        ? plan.voice_mode
         : "off";
   return {
     ...plan,
@@ -784,7 +813,7 @@ export function storyboardProductionIncludesVoice(
   return (
     !storyboardUsesSoundtrackOnlyAudio(storyboard) &&
     storyboardProductionIncludesShotVideos(storyboard) &&
-    storyboard.production_plan.voice_mode === "auto" &&
+    storyboardVoiceModeUsesExternalTTS(storyboard.production_plan.voice_mode) &&
     storyboardSpeechCount(storyboard) > 0
   );
 }
@@ -803,10 +832,8 @@ export function storyboardSoundLeadMs(storyboard: StoryboardDocument, outgoingIn
   const previous = storyboard.shots[outgoingIndex];
   const next = storyboard.shots[outgoingIndex + 1];
   const lead = next?.handoff?.sound_lead_ms || 0;
-  if (!previous || !next || !lead || storyboardUsesSoundtrackOnlyAudio(storyboard)) return 0;
-  if (storyboardProductionUsesNativeAudio(storyboard) && (
-    previous.speech.length > 0 || next.speech.some((speech) => speech.start_time * 1000 < lead)
-  )) return 0;
+  if (!previous || !next?.match_previous || next.continue_previous || next.handoff?.match_action || next.handoff?.reaction_cut || !lead || !storyboardProductionUsesNativeAudio(storyboard)) return 0;
+  if (previous.speech.length > 0 || next.speech.some((speech) => speech.start_time * 1000 < lead)) return 0;
   return lead;
 }
 

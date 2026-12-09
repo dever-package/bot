@@ -54,8 +54,9 @@ export function StoryboardShotDialog({ storyboard, index, groups, promptVersion,
   const minDuration = Math.max(MIN_STORYBOARD_SHOT_DURATION, ...shot.captions.map((entry) => Math.ceil(entry.end_time)));
   const validDuration = Number.isSafeInteger(durationValue) && durationValue >= minDuration;
   const { start, end } = storyboardVideoFrameBindings(draft.shots, index, draft.chapter_boundary?.connection === "continue");
-  const sharedWithNext = draft.shots[index + 1]?.continue_previous;
+
   const results = groups?.flatMap((group) => group.results) || [];
+  const previousVideoReady = index > 0 && results.some(({ node, status }) => status === "complete" && node.storyboardItem?.itemType === "shot" && node.storyboardItem.shotId === draft.shots[index - 1].id);
   const videoNode = results.find(({ node }) => node.storyboardItem?.itemType === "shot" && node.storyboardItem.shotId === shot.id)?.node;
 
   useEffect(() => {
@@ -213,16 +214,18 @@ export function StoryboardShotDialog({ storyboard, index, groups, promptVersion,
               {text("结束状态", shot.continuity_state.exit, (value) => setState("exit", value))}
             </div>
             <div id={id + "-image"} className="ws-storyboard-shot-detail-fields" hidden={detailSection !== "image"}>
-              {start ? prompt("首帧构图", start.shotIndex, start.role,
-                start.shotIndex !== index ? "与" + shotLabel(start.shotIndex) + "的尾帧共用同一张图。" : undefined)
+              <small>镜头衔接：{shot.continue_previous ? "续拍" : shot.match_previous ? "同场切镜" : index === 0 ? "开场" : "换场"}</small>
+              {start ? prompt("计划首帧构图", start.shotIndex, start.role,
+                start.shotIndex !== index ? "续拍以视频实际末帧为准。" : undefined)
                 : <small>首帧使用上一章节的尾帧。</small>}
-              {prompt("尾帧构图", index, "end", sharedWithNext ? "此尾帧也是" + shotLabel(index + 1) + "的首帧。" : undefined)}
+              {prompt("计划尾帧构图", index, "end")}
             </div>
             <div id={id + "-video"} className="ws-storyboard-shot-detail-fields" hidden={detailSection !== "video"}>
               {prompt("镜内动作、速度与声音", index, "video")}
               <div className="ws-storyboard-shot-bindings" aria-label="绑定的参考图">
                 {([start, end] as const).map((frame, i) => {
                   const roleName = i === 0 ? "首帧" : "尾帧";
+                  if (i === 0 && shot.continue_previous) return <div key={roleName}><span>{roleName}<small>{previousVideoReady ? "取上一段视频实际末帧" : "等待上一段视频实际末帧"}</small></span></div>;
                   const result = frame && results.find(({ node }) => node.storyboardItem?.itemType === "shot_image" &&
                     node.storyboardItem.shotId === frame.shotId && node.storyboardItem.frameRole === frame.role);
                   const thumb = result?.status === "complete" ? contentOutputMediaURLs(result.node.resultOutput ?? result.node.asset?.version?.content, "image")[0] : "";

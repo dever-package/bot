@@ -96,10 +96,11 @@ export function StorySettingNodeContent({ workspace, readonly, node, onOpenDetai
               <span>配音</span>
               <select
                 aria-label="默认配音方式"
-                value={document.voice_mode || "native"}
+                value={document.voice_mode || ""}
                 disabled={readonly || running || saving}
                 onChange={(event) => void saveVoiceMode(event.target.value as StoryboardVoiceMode)}
               >
+                <option value="" disabled>按作品类型</option>
                 {STORYBOARD_VOICE_MODES.map((mode) => (
                   <option key={mode} value={mode}>
                     {STORYBOARD_VOICE_MODE_LABELS[mode]}

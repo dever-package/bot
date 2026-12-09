@@ -395,24 +395,24 @@ test("匹配参考不跨越剧本场次，也不借用其他地点的道具状�
   assert.deepEqual(plain(image.referenceItems), [{ type: "prop", id: "book" }, { type: "scene", id: "shop" }]);
 });
 
-test("旁白逐句配音并保留各自入点，原环境声低音量保留", () => {
+test("旁白单次整段生成母带并按各自入点映射，原视频静音避免混音", () => {
   const document = storyboard([1, 2, 3].map((index) => ({
     id: "s" + index,
     material_ids: ["owner", "shop"],
     speech: [{ id: "n" + index, kind: "narration", text: "第" + index + "句。", start_time: index === 1 ? 0.5 : 0, subtitle_enabled: false, subtitle_text: "" }],
   })));
-  document.production_plan.voice_mode = "auto";
+  document.production_plan.voice_mode = "narration";
   document.narrator_voice = "固定女声";
   const spec = STORYBOARD_DERIVED_GROUP_SPECS.find((item) => item.key === "speech");
   const speech = spec.items(document);
   assert.deepEqual(plain(speech.map((item) => [item.id, item.prompt, item.paramValues.voice])), [
-    ["n1", "第1句。", "固定女声"], ["n2", "第2句。", "固定女声"], ["n3", "第3句。", "固定女声"],
+    ["master:narration", "第1句。\n第2句。\n第3句。", "固定女声"],
   ]);
   const nodes = speech.map((item, index) => ({ id: item.id, storyboardItem: { sourceNodeId: "board", itemType: "speech", itemId: item.id }, resultRef: { asset_id: 30 + index, version_id: 31 } }));
   const input = { storyboard: document, sourceNodeId: "board", nodes };
   const composition = storyboardVideoComposition(input);
-  assert.ok(composition.clips.every((clip) => clip.originalVolume === 0.35 && !clip.speechTracks.length && !clip.subtitleTracks.length));
-  assert.deepEqual(plain(composition.audioTracks.map((track) => [track.audio.assetId, track.startTime, track.fit])), [[30, 0.5, "strict"], [31, 4, "strict"], [32, 8, "strict"]]);
+  assert.ok(composition.clips.every((clip) => clip.originalVolume === 0 && !clip.speechTracks.length && !clip.subtitleTracks.length));
+  assert.deepEqual(plain(composition.audioTracks.map((track) => [track.audio.assetId, track.audio.slicedLineId, track.startTime, track.fit])), [[30, "n1", 0.5, "strict"], [30, "n2", 4, "strict"], [30, "n3", 8, "strict"]]);
   composition.clips[1].originalVolume = 0.7;
   assert.equal(storyboardVideoComposition({ ...input, current: composition }).clips[1].originalVolume, 0.7);
   document.production_plan.voice_mode = "off";
@@ -446,10 +446,10 @@ test("接点有同期台词就不用环境声渐接，也不叠加独立配音",
   assert.deepEqual(plain(composition.clips.map((clip) => clip.visualVideo.assetId)), [21, 22]);
   assert.ok(composition.clips.every((clip) => clip.originalVolume === 1 && !clip.speechTracks.length && !clip.subtitleTracks.length));
   assert.equal(composition.audioTracks.length, 0);
-  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0 });
+  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0, carryRoomTone: true, matchAmbientLevel: true });
   composition.clips[0].transitionToNext = { type: "crossfade", durationMs: 700 };
   const refreshed = storyboardVideoComposition({ storyboard: parsed, sourceNodeId: "board", nodes, current: composition });
-  assert.deepEqual(plain(refreshed.clips[0].transitionToNext), { type: "none", durationMs: 0 });
+  assert.deepEqual(plain(refreshed.clips[0].transitionToNext), { type: "crossfade", durationMs: 700 });
 });
 
 test("同场五秒续拍保留原声音轨，不自动添加重叠或改动台词", () => {
@@ -464,12 +464,12 @@ test("同场五秒续拍保留原声音轨，不自动添加重叠或改动台�
   const input = { storyboard: document, sourceNodeId: "board", nodes: [] };
   const composition = storyboardVideoComposition(input);
   assert.deepEqual(plain(composition.clips.map((clip) => clip.duration)), [5, 5]);
-  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0 });
+  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0, carryRoomTone: true, matchAmbientLevel: true, seamlessContinuation: true });
   assert.ok(composition.clips.every((clip) => clip.originalVolume === 1 && !clip.speechTracks.length && !clip.subtitleTracks.length));
   const items = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items;
-  assert.ok(items(document)[0].prompt.includes("结束前 200 毫秒只延续底声"));
+  assert.ok(!items(document)[0].prompt.includes("结束前 200 毫秒只延续底声"));
   document.shots[1].speech[0].start_time = 0.1;
-  assert.deepEqual(plain(storyboardVideoComposition(input).clips[0].transitionToNext), { type: "none", durationMs: 0 });
+  assert.deepEqual(plain(storyboardVideoComposition(input).clips[0].transitionToNext), { type: "none", durationMs: 0, carryRoomTone: true, matchAmbientLevel: true, seamlessContinuation: true });
   assert.ok(!items(document)[0].prompt.includes("结束前 200 毫秒只延续底声"));
 });
 
@@ -587,4 +587,57 @@ test("隐藏镜头参考图未生成时，设定已就绪不拦截镜头视频�
     storyboardRunBlockedReason({ targets: [shot], nodesByID, hasResult: () => false }),
     "请先生成前置素材“老周”",
   );
+});
+
+
+test("外部配音限制随可见发言人校验，原声长镜头可换人", () => {
+  const { storyboardValidationIssues } = load(path.join(root, "space-storyboard-validation.ts"));
+  const line = (id, actor) => ({id, character_id: actor, kind: "dialogue", speaker_mode: "visible", text: "说话", start_time: 0});
+  const doc = storyboard([{id: "a", material_ids: ["girl", "owner"]}, {id: "b", material_ids: ["girl", "owner"]}]);
+  doc.shots[0].duration = 12;
+  doc.shots[0].speech = [line("l1", "girl")];
+  doc.shots[1].continue_previous = true;
+  doc.shots[1].speech = [line("l2", "owner"), line("l3", "girl")];
+  const issues = () => storyboardValidationIssues(doc).map(issue => issue.message).join(" ");
+  doc.production_plan.voice_mode = "dialogue";
+  assert.match(issues(), /超过 10 秒/);
+  assert.match(issues(), /只能绑定一名/);
+  assert.match(issues(), /续拍不能切换/);
+  doc.production_plan.voice_mode = "native";
+  assert.doesNotMatch(issues(), /超过 10 秒|只能绑定一名|续拍不能切换/);
+});
+
+
+test("原声反应切与声音提前只用于可用的相邻镜头，刷新保留手工切点", () => {
+  const doc = storyboard([{id:"one",material_ids:["owner","shop"]},{id:"two",material_ids:["owner","shop"],match_previous:true}]);
+  doc.production_plan.voice_mode="native";
+  doc.production_plan.subtitle_mode="off";
+  const next=doc.shots[1]; next.handoff={reaction_cut:true, sound_cue:"雨声",sound_lead_ms:0};
+  const project=current=>storyboardVideoComposition({storyboard:doc,sourceNodeId:"board",nodes:[],current});
+  const reaction=project(); assert.equal(reaction.clips[0].transitionToNext.reactionCut,true);
+  next.handoff.reaction_cut=false;next.handoff.sound_lead_ms=300;
+  const lead=project(reaction);assert.equal(lead.clips[0].transitionToNext.soundLeadMs,300);
+  assert.equal(lead.clips[0].transitionToNext.carryRoomTone,true);
+  const hard={type:"none",durationMs:0};
+  lead.clips[0].transitionToNext=hard;assert.deepEqual(plain(project(lead).clips[0].transitionToNext),hard);
+  for(const flag of ["match_action","continue_previous"]) {
+    if(flag==="match_action") next.handoff.match_action=true; else next.continue_previous=true;
+    assert.deepEqual(plain(project().clips[0].transitionToNext),{...hard,carryRoomTone:true,matchAmbientLevel:true,...(flag==="continue_previous"?{seamlessContinuation:true}:{})});
+    next.handoff.match_action=false;next.continue_previous=false;
+  }
+  const subtitled=project();subtitled.clips[1].subtitleTracks.push({id:"manual",source:"caption",text:"雨",startTime:0,endTime:1});
+  assert.equal(project(subtitled).clips[0].transitionToNext.soundLeadMs,300);
+  doc.production_plan.voice_mode="dialogue";assert.deepEqual(plain(project().clips[0].transitionToNext),hard);
+});
+
+test("连续短片和短剧按类型解码配音，旧连续短片保留显式对白", () => {
+  const base = storyboard([{ material_ids: ["owner"], speech: [{ id: "line", kind: "dialogue", character_id: "owner", speaker_mode: "visible", text: "请进", start_time: 0, subtitle_enabled: false, subtitle_text: "" }] }]);
+  const { storyboardConfirmationProductionPlan } = load(path.join(root, "space-storyboard.ts"));
+  for (const [work_type, expected] of [["short", "native"], ["drama", "dialogue"], ["ad", "narration"], ["mv", "off"]]) {
+    const decoded = parseStoryboardOutput({ ...base, work_type, production_plan: {} });
+    assert.equal(decoded.work_type, work_type);
+    assert.equal(decoded.production_plan.voice_mode, expected);
+  }
+  const saved = parseStoryboardOutput({ ...base, work_type: "short", production_plan: { voice_mode: "dialogue" } });
+  assert.equal(storyboardConfirmationProductionPlan(saved).voice_mode, "dialogue");
 });

@@ -799,11 +799,17 @@ function withStoryboardItemContext(
       if (tail) referenceNodes.unshift(tail);
     }
   }
+  const speechNodeId = item.speechMasterItemId
+    ? resolveNodes([{ type: "speech", id: item.speechMasterItemId }])[0]?.id ||
+      "script-item-" +
+        stableToken([sourceNodeId, "speech", item.speechMasterItemId].join("\u0000"))
+    : item.speechNodeId;
   const externalReferences = item.externalReferences || [];
   const withSources = {
     ...item,
     dependencyNodeIds,
     referenceNodeIds,
+    ...(speechNodeId ? { speechNodeId } : {}),
   };
   if (
     !["character", "scene", "prop", "shot_image", "shot"].includes(item.type)
@@ -1605,6 +1611,9 @@ function storyboardItemMetadata(
     imageSequenceFrames: item.imageSequenceFrames,
     speechId: item.speechId,
     speechIds: item.speechIds,
+    speechLineId: item.speechLineId,
+    speechNodeId: item.speechNodeId,
+    masterLines: item.masterLines,
     characterId: item.characterId,
     speechKind: item.speechKind,
     speakerMode: item.speakerMode,
@@ -1642,6 +1651,10 @@ function sameItemMetadata(
     sameValueList(left.imageSequenceFrames, right.imageSequenceFrames) &&
     left.speechId === right.speechId &&
     sameValueList(left.speechIds, right.speechIds) &&
+    left.speechLineId === right.speechLineId &&
+    left.speechNodeId === right.speechNodeId &&
+    JSON.stringify(left.masterLines || null) ===
+      JSON.stringify(right.masterLines || null) &&
     left.characterId === right.characterId &&
     left.speechKind === right.speechKind &&
     left.speakerMode === right.speakerMode &&

@@ -15,7 +15,15 @@ const storyboardActionContinuityPrompt = `
 - 构图只写机位、景别、焦点与遮挡，不另设人物或物件状态。涉及位置、接触、持物或道具形态的动作只在 facts 安排一次。action_cues 写这些动作的速度、收势、先后，以及不改变既定状态的可见表演和现场声，不另编一套物理动作；已经完成的动作只保留结果。素材只描述稳定外观，不预设镜头某一刻的开合、站位或动作。`
 
 func storyboardTracksContinuity(workType string) bool {
-	return workType == botmodel.StoryboardWorkTypeShort || workType == botmodel.StoryboardWorkTypeNarrative
+	return botmodel.StoryboardUsesSceneTimeline(workType)
+}
+
+func normalizeContinuityStateKey(text string) string {
+	replacer := strings.NewReplacer(
+		" ", "", "\t", "", "\n", "", "\r", "",
+		"，", "", "。", "", "；", "", "、", "", ",", "", ".", "", ";", "",
+	)
+	return replacer.Replace(strings.TrimSpace(text))
 }
 
 func storyboardContinuitySchema() map[string]any {
@@ -54,7 +62,11 @@ func ResolveStoryboardContinuity(document map[string]any) error {
 		shot, _ := value.(map[string]any)
 		state := mapField(shot, "continuity_state")
 		if _, exists := state["facts"]; !exists {
-			clear(world)
+			// 未填写 facts 的镜头（例如空镜/反应镜或已由 scene_timeline 投影的镜头）不清空既有世界状态，
+			// 仅在显式换场/跳时（time_jump 非空）时重置。
+			if strings.TrimSpace(requiredString(state, "time_jump")) != "" {
+				clear(world)
+			}
 			continue
 		}
 		facts, ok := state["facts"].([]any)
@@ -95,7 +107,7 @@ func ResolveStoryboardContinuity(document map[string]any) error {
 			if (after == "") != (action == "") {
 				return fmt.Errorf("镜头 %d 中「%s」的状态变化必须由本镜实际演出的动作造成", index+1, name)
 			}
-			if prior, tracked := world[id]; tracked && prior != before {
+			if prior, tracked := world[id]; tracked && normalizeContinuityStateKey(prior) != normalizeContinuityStateKey(before) {
 				return fmt.Errorf("镜头 %d→%d 接不上：「%s」承接的状态为「%s」，本镜却从「%s」开始", index, index+1, name, prior, before)
 			}
 			world[id] = before

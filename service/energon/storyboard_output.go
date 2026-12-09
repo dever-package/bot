@@ -28,6 +28,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 	isMV := durationContract.WorkType == botmodel.StoryboardWorkTypeMV
 	isAd := durationContract.WorkType == botmodel.StoryboardWorkTypeAd
 	durationContract.SceneTimeline = storyboardTracksContinuity(durationContract.WorkType) && !singleShotEdit
+	durationContract.EditTimelineState = singleShotEdit && contractContext.RequestInput["_storyboard_edit_timeline_state"] == true
 	durationContract.ShotPerformance = !durationContract.SceneTimeline
 	prompt, err := storyboardOutputPrompt(durationContract)
 	if err != nil {
@@ -37,10 +38,10 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 		prompt += "\n本次只按已保存的 storyboard_screenplay.screenplay.parts 逐场生成镜头，description 是已保存的剧本唯一依据。source_passages 只供追溯，不重新改编，不扩拍后章。保留场次、对白及动作顺序。storyboard_previous 仅作第一镜的边界参考：reset 换场；match 继承人物与道具状态但按当前镜头重新构图；continue 沿同一摄影路线，等待上一章视频后取其实际末帧续拍。首镜的内部 match_previous/continue_previous 仍为 false，跨章边界由系统绑定。"
 		prompt += "\n保留 storyboard_screenplay.production_request 中适用于本集的时长、声音和字幕要求。每场的 target_duration 是该场全部镜头的时长预算，不是单镜时长。按对白和事件拆成足够多的镜头，完整覆盖整场的动作、对白和结尾，不要只给开场一个短镜。"
 	}
-	if settingVoiceMode := strings.ToLower(requiredString(contractContext.RequestInput, "storyboard_setting_voice_mode")); !isMV && (settingVoiceMode == "native" || settingVoiceMode == "auto" || settingVoiceMode == "off") {
+	if settingVoiceMode := strings.ToLower(requiredString(contractContext.RequestInput, "storyboard_setting_voice_mode")); !isMV && botmodel.IsStoryboardVoiceMode(settingVoiceMode) {
 		prompt += fmt.Sprintf("\n当前分镜关联的共用设定默认配音方式为 %s：除非本条输入明确要求切换其他配音方式，否则 production_plan.voice_mode 填 %s。", settingVoiceMode, settingVoiceMode)
-		if settingVoiceMode == "auto" {
-			prompt += "独立配音模式下，新建角色的 voice 留空字符串，不要编写自然语言声线描述。"
+		if botmodel.StoryboardVoiceModeUsesExternalTTS(settingVoiceMode) {
+			prompt += "独立配音模式下，新建角色的 voice 留空字符串或填写系统配音音色名称，不要编写自然语言声线描述。"
 		}
 	}
 	schema := storyboardOutputSchema(durationContract)
@@ -213,7 +214,7 @@ func storyboardOutputSchema(contract storyboardGenerationContract) map[string]an
 		"required":             []any{"entry", "exit"},
 		"additionalProperties": false,
 	}
-	if storyboardTracksContinuity(contract.WorkType) {
+	if storyboardTracksContinuity(contract.WorkType) && !contract.EditTimelineState {
 		continuityStateSchema = storyboardContinuitySchema()
 	}
 	storylineSchema := map[string]any{
@@ -282,8 +283,8 @@ func storyboardOutputSchema(contract storyboardGenerationContract) map[string]an
 			"production_plan": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"voice_mode":    map[string]any{"type": "string", "enum": []any{"auto", "native", "off"}, "description": "默认 native 保留人物同期声；仅明确要求独立配音时用 auto；明确不要人声时用 off。MV 固定 off。"},
-					"subtitle_mode": map[string]any{"type": "string", "enum": []any{"auto", "off"}, "description": "用户要求字幕时用 auto，否则 off。"},
+					"voice_mode":    map[string]any{"type": "string", "enum": []any{botmodel.StoryboardVoiceModeDialogue, botmodel.StoryboardVoiceModeNarration, botmodel.StoryboardVoiceModeNative, botmodel.StoryboardVoiceModeOff}, "description": storyboardVoiceModeRule(contract.WorkType)},
+					"subtitle_mode": map[string]any{"type": "string", "enum": []any{"auto", "off"}, "description": "非 MV 默认 auto 自动生成电影字幕，MV 固定 off。"},
 				},
 				"required":             []any{"voice_mode", "subtitle_mode"},
 				"additionalProperties": false,
@@ -411,7 +412,15 @@ func normalizeStoryboardOutput(
 	if err != nil {
 		return nil, err
 	}
-	if storyboardTracksContinuity(durationContract.WorkType) && !durationContract.SceneTimeline {
+	if durationContract.EditTimelineState {
+		for i, raw := range shots {
+			state := mapField(raw.(map[string]any), "continuity_state")
+			if len(state) != 2 || requiredString(state, "entry") == "" || requiredString(state, "exit") == "" {
+				return nil, fmt.Errorf("镜头 %d 须只填写连续状态 entry 和 exit", i+1)
+			}
+		}
+	}
+	if storyboardTracksContinuity(durationContract.WorkType) && !durationContract.SceneTimeline && !durationContract.EditTimelineState {
 		for index, value := range shots {
 			shot := value.(map[string]any)
 			if _, exists := mapField(shot, "continuity_state")["facts"]; !exists {
@@ -495,27 +504,45 @@ func normalizeStoryboardOutput(
 		return nil, err
 	}
 	if plan, ok := input["production_plan"].(map[string]any); ok {
+		voiceMode := strings.ToLower(requiredString(plan, "voice_mode"))
+		if !botmodel.IsStoryboardVoiceMode(voiceMode) {
+			voiceMode = botmodel.DefaultStoryboardVoiceModeForWorkType(durationContract.WorkType)
+		}
+		subtitleMode := strings.ToLower(requiredString(plan, "subtitle_mode"))
+		if subtitleMode != "auto" && subtitleMode != "off" {
+			subtitleMode = "auto"
+		}
 		productionPlan := map[string]any{
 			"output_target": "final_video", "shot_visual_strategy": "auto",
-			"voice_mode": plan["voice_mode"], "subtitle_mode": plan["subtitle_mode"],
+			"voice_mode": voiceMode, "subtitle_mode": subtitleMode,
 		}
-		if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); settingVoiceMode == "native" || settingVoiceMode == "auto" || settingVoiceMode == "off" {
-			modelVoiceMode := strings.ToLower(requiredString(plan, "voice_mode"))
-			if !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, modelVoiceMode, settingVoiceMode) {
+		if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); botmodel.IsStoryboardVoiceMode(settingVoiceMode) {
+			if !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, voiceMode, settingVoiceMode) {
 				productionPlan["voice_mode"] = settingVoiceMode
 			}
 		}
 		if durationContract.WorkType == botmodel.StoryboardWorkTypeMV {
-			productionPlan["voice_mode"] = "off"
+			productionPlan["voice_mode"] = botmodel.StoryboardVoiceModeOff
 			productionPlan["subtitle_mode"] = "off"
 		}
 		result["production_plan"] = productionPlan
-	} else if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); durationContract.WorkType != botmodel.StoryboardWorkTypeMV && (settingVoiceMode == "native" || settingVoiceMode == "auto" || settingVoiceMode == "off") {
+	} else {
+		voiceMode := botmodel.DefaultStoryboardVoiceModeForWorkType(durationContract.WorkType)
+		subtitleMode := "auto"
+		if durationContract.WorkType == botmodel.StoryboardWorkTypeMV {
+			subtitleMode = "off"
+		} else if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); botmodel.IsStoryboardVoiceMode(settingVoiceMode) {
+			voiceMode = settingVoiceMode
+		}
 		result["production_plan"] = map[string]any{
 			"output_target": "final_video", "shot_visual_strategy": "auto",
-			"voice_mode": settingVoiceMode, "subtitle_mode": "off",
+			"voice_mode": voiceMode, "subtitle_mode": subtitleMode,
 		}
 	}
+	if err := ValidateStoryboardDialogue(result); err != nil {
+		return nil, err
+	}
+
 	return result, nil
 }
 
@@ -812,12 +839,13 @@ func normalizeStoryboardShots(
 		spatialLayout := requiredString(row, "spatial_layout")
 		if matchAction {
 			handoff["match_action"] = true
-			if rawHandoff["reaction_cut"] == true && !continuesPrevious {
-				handoff["reaction_cut"] = true
-				handoff["sound_lead_ms"] = 0
-			}
+
 		} else {
 			spatialLayout = firstStoryboardText(spatialLayout, description)
+		}
+		if matchesPrevious && !matchAction && !continuesPrevious && rawHandoff["reaction_cut"] == true {
+			handoff["reaction_cut"] = true
+			handoff["sound_lead_ms"] = 0
 		}
 		captions := normalizeStoryboardCaptions(row["captions"], index, float64(duration), captionIDs)
 		if !soundPolicy.GeneratedCaptions {
@@ -1269,11 +1297,13 @@ func storyboardPromptExplicitlyRequestsVoiceMode(requestInput map[string]any, mo
 		return false
 	}
 	switch modelVoiceMode {
-	case "auto":
-		return strings.Contains(text, "独立配音") || strings.Contains(text, "另行配音") || strings.Contains(text, "单独配音") || strings.Contains(text, "后配音")
-	case "native":
+	case botmodel.StoryboardVoiceModeDialogue:
+		return strings.Contains(text, "对白") || strings.Contains(text, "对话") || strings.Contains(text, "正反打") || strings.Contains(text, "独立配音") || strings.Contains(text, "另行配音")
+	case botmodel.StoryboardVoiceModeNarration:
+		return strings.Contains(text, "独白") || strings.Contains(text, "旁白") || strings.Contains(text, "纯解说")
+	case botmodel.StoryboardVoiceModeNative:
 		return strings.Contains(text, "视频原声") || strings.Contains(text, "同期声") || strings.Contains(text, "原声对白")
-	case "off":
+	case botmodel.StoryboardVoiceModeOff:
 		return strings.Contains(text, "无配音") || strings.Contains(text, "不要配音") || strings.Contains(text, "不配音") || strings.Contains(text, "静音")
 	default:
 		return false
@@ -1546,4 +1576,37 @@ func numberValue(value any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// ValidateStoryboardDialogue checks the single audio input used by externally voiced shots.
+func ValidateStoryboardDialogue(document map[string]any) error {
+	if requiredString(mapField(document, "production_plan"), "voice_mode") != botmodel.StoryboardVoiceModeDialogue {
+		return nil
+	}
+	shots, _ := storyboardValueItems(document["shots"])
+	previous := ""
+	for index, raw := range shots {
+		shot, _ := raw.(map[string]any)
+		speech, _ := storyboardValueItems(shot["speech"])
+		speaker := ""
+		for _, item := range speech {
+			line, _ := item.(map[string]any)
+			if requiredString(line, "kind") != "dialogue" || requiredString(line, "speaker_mode") == "offscreen" {
+				continue
+			}
+			id := requiredString(line, "character_id")
+			if speaker != "" && speaker != id {
+				return fmt.Errorf("镜头 %d 的外部对白只能绑定一名出镜说话人", index+1)
+			}
+			speaker = id
+		}
+		if duration, _ := numberValue(shot["duration"]); speaker != "" && duration > 10 {
+			return fmt.Errorf("镜头 %d 的出镜配音对白不能超过 10 秒", index+1)
+		}
+		if shot["continue_previous"] == true && previous != "" && speaker != "" && previous != speaker {
+			return fmt.Errorf("镜头 %d 的外部对白续拍不能切换出镜说话人", index+1)
+		}
+		previous = speaker
+	}
+	return nil
 }

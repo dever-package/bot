@@ -84,6 +84,7 @@ export type VideoComposeAssetReference = {
   label: string;
   mediaIndex?: number;
   mediaUrl?: string;
+  slicedLineId?: string;
   mediaThumbnail?: string;
   mediaItems?: CanvasReferenceMediaItem[];
 };
@@ -98,6 +99,8 @@ export type VideoComposeSpeechTrack = {
   fit: VideoComposeAudioFit;
   kind: "dialogue" | "narration";
   characterId?: string;
+  speechMasterId?: string;
+  preNormalized?: boolean;
   text: string;
   volume: number;
 };
@@ -108,6 +111,7 @@ export type VideoComposeGlobalAudioTrack = {
   startTime: number;
   sourceStart: number;
   kind: "music" | "narration";
+  speechMasterId?: string;
   volume: number;
   fit: VideoComposeAudioFit;
   loop: boolean;
@@ -127,10 +131,12 @@ export type VideoComposeClip = {
   id: string;
   title: string;
   sourceEdgeId?: string;
+  sourceStart?: number;
   visualVideo?: VideoComposeAssetReference;
   originalAudioSource?: VideoComposeAssetReference;
   duration: number;
   originalVolume: number;
+  adrAlign?: boolean;
   speechTracks: VideoComposeSpeechTrack[];
   subtitleTracks: VideoComposeSubtitleTrack[];
   useOriginalVideo: boolean;
@@ -139,6 +145,10 @@ export type VideoComposeClip = {
     type: VideoComposeTransitionType;
     durationMs: number;
     soundLeadMs?: number;
+    carryRoomTone?: boolean;
+    reactionCut?: boolean;
+    matchAmbientLevel?: boolean;
+    seamlessContinuation?: boolean;
   };
 };
 
@@ -310,6 +320,7 @@ function normalizeVideoComposeClip(value: unknown): VideoComposeClip | null {
     id,
     title: stringValue(row.title) || visualVideo?.label || "镜头",
     ...(sourceEdgeId ? { sourceEdgeId } : {}),
+    ...(numberValue(row.sourceStart ?? row.source_start) > 0 ? {sourceStart: numberValue(row.sourceStart ?? row.source_start)} : {}),
     ...(visualVideo ? { visualVideo } : {}),
     ...(originalAudioSource ? { originalAudioSource } : {}),
     duration: normalizeTargetDuration(row.duration),
@@ -319,6 +330,7 @@ function normalizeVideoComposeClip(value: unknown): VideoComposeClip | null {
       1,
       1,
     ),
+    ...(booleanValue(row.adrAlign ?? row.adr_align) ? { adrAlign: true } : {}),
     speechTracks: speechTracks as VideoComposeSpeechTrack[],
     subtitleTracks: subtitleTracks as VideoComposeSubtitleTrack[],
     useOriginalVideo: booleanValue(
@@ -327,6 +339,9 @@ function normalizeVideoComposeClip(value: unknown): VideoComposeClip | null {
     blockingIssues: [],
     transitionToNext: {
       type: transitionType,
+      ...(transitionType === "none" && booleanValue(transition.carryRoomTone ?? transition.carry_room_tone) ? {carryRoomTone: true, ...(booleanValue(transition.reactionCut ?? transition.reaction_cut) ? { reactionCut: true } : {})} : {}),
+      ...(transitionType === "none" && booleanValue(transition.seamlessContinuation ?? transition.seamless_continuation) ? { seamlessContinuation: true } : {}),
+      ...(transitionType === "none" && booleanValue(transition.matchAmbientLevel ?? transition.match_ambient_level) ? { matchAmbientLevel: true } : {}),
       ...(transitionType === "none" && soundLeadMs >= 100 ? { soundLeadMs } : {}),
       durationMs:
         transitionType === "none"
@@ -376,6 +391,8 @@ function normalizeVideoComposeSpeechTrack(
   const audio = normalizeVideoComposeReference(row.audio);
   const kind = stringValue(row.kind) === "narration" ? "narration" : "dialogue";
   const characterId = stringValue(row.characterId ?? row.character_id);
+  const speechMasterId = stringValue(row.speechMasterId ?? row.speech_master_id);
+  const preNormalized = booleanValue(row.preNormalized ?? row.pre_normalized);
   return {
     id,
     ...(audio ? { audio } : {}),
@@ -384,6 +401,8 @@ function normalizeVideoComposeSpeechTrack(
     fit: normalizeAudioFit(row.fit, "trim"),
     kind,
     ...(characterId ? { characterId } : {}),
+    ...(speechMasterId ? { speechMasterId } : {}),
+    ...(preNormalized ? { preNormalized: true } : {}),
     text: stringValue(row.text),
     volume: clampNumber(row.volume, 0, 1, 1),
   };
@@ -399,12 +418,14 @@ function normalizeVideoComposeGlobalAudioTrack(
   }
   const audio = normalizeVideoComposeReference(row.audio);
   const kind = stringValue(row.kind) === "narration" ? "narration" : "music";
+  const speechMasterId = stringValue(row.speechMasterId ?? row.speech_master_id);
   return {
     id,
     ...(audio ? { audio } : {}),
     startTime: Math.max(0, numberValue(row.startTime ?? row.start_time)),
     sourceStart: Math.max(0, numberValue(row.sourceStart ?? row.source_start)),
     kind,
+    ...(speechMasterId ? { speechMasterId } : {}),
     volume: clampNumber(row.volume, 0, 1, kind === "music" ? 0.35 : 1),
     fit: normalizeAudioFit(row.fit, kind === "music" ? "trim" : "strict"),
     loop: kind === "music" && booleanValue(row.loop),
@@ -456,6 +477,9 @@ function normalizeVideoComposeReference(
       : {}),
     ...(stringValue(row.mediaUrl ?? row.media_url)
       ? { mediaUrl: stringValue(row.mediaUrl ?? row.media_url) }
+      : {}),
+    ...(stringValue(row.slicedLineId ?? row.sliced_line_id)
+      ? { slicedLineId: stringValue(row.slicedLineId ?? row.sliced_line_id) }
       : {}),
     ...(stringValue(
       row.mediaThumbnail ?? row.media_thumbnail ?? row.thumbnail ?? row.poster,

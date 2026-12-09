@@ -103,6 +103,15 @@ type PersistedCanvasNode = {
     }>;
     speech_id?: string;
     speech_ids?: string[];
+    speech_line_id?: string;
+    speech_node_id?: string;
+    master_lines?: Array<{
+      line_id: string;
+      shot_id: string;
+      text: string;
+      start_time?: number;
+      speaker_mode?: string;
+    }>;
     character_id?: string;
     speech_kind?: string;
     speaker_mode?: string;
@@ -255,6 +264,21 @@ function persistedCanvasNode(node: SpaceCanvasNode): PersistedCanvasNode {
         : {}),
       ...(item.speechId ? { speech_id: item.speechId } : {}),
       ...(item.speechIds?.length ? { speech_ids: item.speechIds } : {}),
+      ...(item.speechLineId ? { speech_line_id: item.speechLineId } : {}),
+      ...(item.speechNodeId ? { speech_node_id: item.speechNodeId } : {}),
+      ...(item.masterLines?.length
+        ? {
+            master_lines: item.masterLines.map((line) => ({
+              line_id: line.lineId,
+              shot_id: line.shotId,
+              text: line.text,
+              ...(Number.isFinite(line.startTime)
+                ? { start_time: line.startTime }
+                : {}),
+              ...(line.speakerMode ? { speaker_mode: line.speakerMode } : {}),
+            })),
+          }
+        : {}),
       ...(item.characterId ? { character_id: item.characterId } : {}),
       ...(item.speechKind ? { speech_kind: item.speechKind } : {}),
       ...(item.speakerMode ? { speaker_mode: item.speakerMode } : {}),

@@ -194,7 +194,7 @@ func applyCanvasStorySettingInput(ctx context.Context, projectID uint64, input m
 				return err
 			}
 			documents[storyID] = document
-			if voiceMode := strings.ToLower(textValue(document["voice_mode"])); voiceMode == storyboardProductionNative || voiceMode == storyboardProductionAuto || voiceMode == storyboardProductionOff {
+			if voiceMode := strings.ToLower(textValue(document["voice_mode"])); botmodel.IsStoryboardVoiceMode(voiceMode) {
 				input["storyboard_setting_voice_mode"] = voiceMode
 			}
 		}

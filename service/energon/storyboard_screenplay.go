@@ -3,6 +3,7 @@ package energon
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	botmodel "github.com/dever-package/bot/model/energon"
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
@@ -68,7 +69,11 @@ func storyboardScreenplayContract(input map[string]any) powerOutputContract {
 				duration += p.TargetDuration
 			}
 			script := map[string]any{"source": context["source"], "source_passages": context["source_passages"], "parts": parts}
-			result := map[string]any{"type": botmodel.OutputTypeStoryboard, "version": botmodel.StoryboardVersion, "work_type": botmodel.StoryboardWorkTypeShort, "workflow": map[string]any{"status": "draft", "confirmed_at": ""}, "title": context["title"], "summary": parts[0].Title, "target_duration": max(2, duration), "target_shot_count": 0, "min_shot_duration": botmodel.StoryboardMinShotDuration, "narrator_voice": "", "storyline": map[string]any{"setup": parts[0].Title, "development": parts[0].Description, "payoff": parts[len(parts)-1].Title}, "style_prompt": "", "visual_mode": botmodel.StoryboardVisualModePhotoreal, "aspect_ratio": "16:9", "references": []any{}, "materials": materials, "shots": []any{}, "screenplay": script}
+			workType, err := botmodel.NormalizeStoryboardWorkType(storyboardProfileInputText(request["storyboard_work_type"]))
+			if err != nil {
+				return nil, err
+			}
+			result := map[string]any{"type": botmodel.OutputTypeStoryboard, "version": botmodel.StoryboardVersion, "work_type": workType, "workflow": map[string]any{"status": "draft", "confirmed_at": ""}, "title": context["title"], "summary": parts[0].Title, "target_duration": max(2, duration), "target_shot_count": 0, "min_shot_duration": botmodel.StoryboardMinShotDuration, "narrator_voice": "", "storyline": map[string]any{"setup": parts[0].Title, "development": parts[0].Description, "payoff": parts[len(parts)-1].Title}, "style_prompt": "", "visual_mode": botmodel.StoryboardVisualModePhotoreal, "aspect_ratio": "16:9", "references": []any{}, "materials": materials, "shots": []any{}, "screenplay": script}
 			style, err := normalizeStoryboardSettingMaterials(materials, request[botmodel.StoryboardMaterialsInputKey])
 			if err != nil {
 				return nil, err
@@ -91,7 +96,16 @@ func applyStoryboardChapterBoundary(result, request map[string]any) error {
 	script := botprotocol.NormalizeMap(context["screenplay"])
 	if script != nil {
 		result["screenplay"] = script
-		result["production_plan"] = map[string]any{"output_target": "final_video", "shot_visual_strategy": "auto", "voice_mode": "native", "subtitle_mode": "off"}
+		voiceMode := botmodel.DefaultStoryboardVoiceModeForWorkType(requiredString(result, "work_type"))
+		if settingVoice := strings.ToLower(strings.TrimSpace(requiredString(request, "storyboard_setting_voice_mode"))); botmodel.IsStoryboardVoiceMode(settingVoice) {
+			voiceMode = settingVoice
+		}
+		subtitleMode := "auto"
+		if requiredString(result, "work_type") == botmodel.StoryboardWorkTypeMV {
+			voiceMode = botmodel.StoryboardVoiceModeOff
+			subtitleMode = "off"
+		}
+		result["production_plan"] = map[string]any{"output_target": "final_video", "shot_visual_strategy": "auto", "voice_mode": voiceMode, "subtitle_mode": subtitleMode}
 	}
 	previous := botprotocol.NormalizeMap(request["storyboard_previous"])
 	if previous == nil {

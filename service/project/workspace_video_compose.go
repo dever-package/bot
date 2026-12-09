@@ -65,14 +65,6 @@ func refreshCanvasVideoCompositionReferences(
 			clips = append(clips, clip)
 			continue
 		}
-		// Generated composition follows the authored timeline. Keep manual edits,
-		// but never add room-tone loops, reverse audio, or automatic reaction cuts.
-		transition := firstPresent(clip["transition_to_next"], clip["transitionToNext"])
-		baselineTransition := firstPresent(baselineClip["transition_to_next"], baselineClip["transitionToNext"])
-		if reflect.DeepEqual(transition, baselineTransition) {
-			clip["transition_to_next"] = map[string]any{"type": botprotocol.VideoTransitionNone, "duration_ms": 0}
-			delete(clip, "transitionToNext")
-		}
 		shotReference, hasShot := canvasStoryboardItemAssetReference(
 			itemNodeIDs,
 			"shot",
@@ -103,19 +95,25 @@ func refreshCanvasVideoCompositionReferences(
 		tracks := make([]any, 0, len(sliceValue(firstPresent(clip["speech_tracks"], clip["speechTracks"]))))
 		for _, trackValue := range sliceValue(firstPresent(clip["speech_tracks"], clip["speechTracks"])) {
 			track := cloneInput(mapValue(trackValue))
-			baselineTrack, generated := baselineTracks[textValue(track["id"])]
+			lineID := textValue(track["id"])
+			baselineTrack, generated := baselineTracks[lineID]
 			if !generated || !canvasVideoCompositionReferencesEqual(track["audio"], baselineTrack["audio"]) {
 				tracks = append(tracks, track)
 				continue
 			}
-			if reference, ok := canvasStoryboardItemAssetReference(
+			masterID := firstText(track["speech_master_id"], track["speechMasterId"])
+			if reference, ok := canvasStoryboardSpeechLineAssetReference(
 				itemNodeIDs,
-				"speech",
-				textValue(track["id"]),
+				lineID,
+				masterID,
 				results,
 				canvas,
 			); ok {
-				track["audio"] = canvasVideoCompositionReference(reference)
+				refMap := canvasVideoCompositionReference(reference)
+				if masterID != "" {
+					refMap["sliced_line_id"] = lineID
+				}
+				track["audio"] = refMap
 			}
 			tracks = append(tracks, track)
 		}
@@ -136,13 +134,20 @@ func refreshCanvasVideoCompositionReferences(
 			baselineTrack, generated := baselineTracks[id]
 			if generated && textValue(track["kind"]) == "narration" && textValue(baselineTrack["kind"]) == "narration" &&
 				canvasVideoCompositionReferencesEqual(track["audio"], baselineTrack["audio"]) {
-				if reference, ok := canvasStoryboardItemAssetReference(itemNodeIDs, "speech", id, results, canvas); ok {
-					track["audio"] = canvasVideoCompositionReference(reference)
+				masterID := firstText(track["speech_master_id"], track["speechMasterId"])
+				if reference, ok := canvasStoryboardSpeechLineAssetReference(itemNodeIDs, id, masterID, results, canvas); ok {
+					refMap := canvasVideoCompositionReference(reference)
+					if masterID != "" {
+						refMap["sliced_line_id"] = id
+					}
+					track["audio"] = refMap
 				}
 				if canvasFloat64Value(firstPresent(track["start_time"], track["startTime"])) == canvasFloat64Value(firstPresent(baselineTrack["start_time"], baselineTrack["startTime"])) {
-					item := mapValue(canvasNodeByID(itemNodeIDs["speech\x00"+id], canvas)["storyboard_item"])
-					track["storyboard_shot_id"] = textValue(item["shot_id"])
-					track["storyboard_shot_start"] = canvasFloat64Value(item["start_time"])
+					if nodeID := itemNodeIDs["speech\x00"+id]; nodeID != "" {
+						item := mapValue(canvasNodeByID(nodeID, canvas)["storyboard_item"])
+						track["storyboard_shot_id"] = textValue(item["shot_id"])
+						track["storyboard_shot_start"] = canvasFloat64Value(item["start_time"])
+					}
 				}
 			}
 			tracks = append(tracks, track)
@@ -150,7 +155,116 @@ func refreshCanvasVideoCompositionReferences(
 		composition["audio_tracks"] = tracks
 		delete(composition, "audioTracks")
 	}
+	if baseClips := sliceValue(baseline["clips"]); len(baseClips) > 0 {
+		source := canvasNodeByID(sourceNodeID, canvas)
+		document, _ := findWorkspaceDocument(firstPresent(valueAtPath(source, "asset", "version", "content"), source["result_output"], source["resultOutput"], valueAtPath(source, "result", "output"), valueAtPath(source, "result_ref", "output")), storyboardType, storyboardWrapperKeys[:])
+		updatedBaseline := cloneInput(baseline)
+		updatedRows := make([]any, len(baseClips))
+		for i, raw := range baseClips {
+			updatedRows[i] = cloneInput(mapValue(raw))
+		}
+		updatedBaseline["clips"] = updatedRows
+		applyStoryboardAudioCuts(clips, rawTracks, document, updatedRows)
+		composition["storyboardBaseline"] = updatedBaseline
+	}
 	return composition
+}
+
+// Project the incoming shot's sound plan onto the outgoing clip after manual edits and reordering.
+func applyStoryboardAudioCuts(clips, audioTracks []any, document map[string]any, baselineRows []any) {
+	baseline := canvasVideoCompositionItemsByID(baselineRows)
+	nextBaseline := map[string]string{}
+	for i := 1; i < len(baselineRows); i++ {
+		nextBaseline[textValue(mapValue(baselineRows[i-1])["id"])] = textValue(mapValue(baselineRows[i])["id"])
+	}
+	shots := sliceValue(document["shots"])
+	positions := make(map[string]int, len(shots))
+	for i, raw := range shots {
+		positions[textValue(mapValue(raw)["id"])] = i
+	}
+	musicOnly := true
+	for _, raw := range audioTracks {
+		if textValue(mapValue(raw)["kind"]) != "music" {
+			musicOnly = false
+			break
+		}
+	}
+	for i, raw := range clips {
+		clip := mapValue(raw)
+		id := textValue(clip["id"])
+		prior, generated := baseline[id]
+		transition := firstPresent(clip["transition_to_next"], clip["transitionToNext"])
+		old := firstPresent(prior["transition_to_next"], prior["transitionToNext"])
+		if baselineRows != nil && (!generated || !reflect.DeepEqual(transition, old)) {
+			continue
+		}
+		cut := map[string]any{"type": botprotocol.VideoTransitionNone, "duration_ms": 0}
+		clip["transition_to_next"] = cut
+		delete(clip, "transitionToNext")
+		if generated {
+			prior["transition_to_next"] = cut
+			delete(prior, "transitionToNext")
+		}
+		if i+1 >= len(clips) {
+			continue
+		}
+		next := mapValue(clips[i+1])
+		nativePair := musicOnly && storyboardNativeClipAudio(clip) && storyboardNativeClipAudio(next)
+		if document == nil {
+			// A runtime snapshot can contain only materialized nodes. Its generated baseline already records the plan.
+			if generated && old != nil && nextBaseline[id] == textValue(next["id"]) {
+				if nativePair {
+					clip["transition_to_next"] = old
+					prior["transition_to_next"] = old
+				} else if boolValue(firstPresent(mapValue(old)["seamless_continuation"], mapValue(old)["seamlessContinuation"])) {
+					cut["seamless_continuation"] = true
+				}
+			}
+			continue
+		}
+		pos, ok := positions[id]
+		if !ok || pos+1 >= len(shots) {
+			continue
+		}
+		incoming := mapValue(shots[pos+1])
+		handoff := mapValue(incoming["handoff"])
+		if textValue(next["id"]) != textValue(incoming["id"]) {
+			continue
+		}
+		continues := boolValue(incoming["continue_previous"])
+		if continues {
+			cut["seamless_continuation"] = true
+		}
+		if !nativePair || textValue(valueAtPath(document, "production_plan", "voice_mode")) != storyboardProductionNative || (!continues && !boolValue(incoming["match_previous"])) {
+			continue
+		}
+		cut["carry_room_tone"], cut["match_ambient_level"] = true, true
+		if continues || boolValue(handoff["match_action"]) {
+			continue
+		}
+		if boolValue(handoff["reaction_cut"]) {
+			delete(cut, "match_ambient_level")
+			cut["reaction_cut"] = true
+		} else if lead := intValue(handoff["sound_lead_ms"]); lead >= 100 && lead <= 900 && textValue(handoff["sound_cue"]) != "" && len(sliceValue(mapValue(shots[pos])["speech"])) == 0 {
+			clearLead := true
+			for _, line := range sliceValue(incoming["speech"]) {
+				if canvasFloat64Value(mapValue(line)["start_time"])*1000 < float64(lead) {
+					clearLead = false
+					break
+				}
+			}
+			if clearLead {
+				delete(cut, "match_ambient_level")
+				cut["sound_lead_ms"] = lead
+			}
+		}
+	}
+}
+
+func storyboardNativeClipAudio(clip map[string]any) bool {
+	visual := firstPresent(clip["visual_video"], clip["visualVideo"])
+	audio := firstPresent(clip["original_audio_source"], clip["originalAudioSource"])
+	return canvasFloat64Value(firstPresent(clip["original_volume"], clip["originalVolume"])) > 0 && canvasFloat64Value(clip["duration"]) >= 1 && canvasFloat64Value(firstPresent(clip["source_start"], clip["sourceStart"])) == 0 && !boolValue(firstPresent(clip["adr_align"], clip["adrAlign"])) && len(sliceValue(firstPresent(clip["speech_tracks"], clip["speechTracks"]))) == 0 && canvasVideoCompositionReferencesEqual(visual, audio)
 }
 
 func canvasVideoCompositionSourceNodeIDs(node canvasRunNode, canvas map[string]any) []string {
@@ -231,6 +345,36 @@ func canvasStoryboardItemAssetReference(
 		return canvasPromptReference{}, false
 	}
 	return canvasNodeCurrentAssetReference(nodeID, results, canvas)
+}
+
+func canvasStoryboardSpeechLineAssetReference(
+	itemNodeIDs map[string]string,
+	lineID string,
+	masterID string,
+	results []canvasNodeResult,
+	canvas map[string]any,
+) (canvasPromptReference, bool) {
+	if masterID != "" {
+		if ref, ok := canvasStoryboardItemAssetReference(itemNodeIDs, "speech", masterID, results, canvas); ok {
+			return ref, true
+		}
+	}
+	if ref, ok := canvasStoryboardItemAssetReference(itemNodeIDs, "speech", lineID, results, canvas); ok {
+		return ref, true
+	}
+	for key, nodeID := range itemNodeIDs {
+		if !strings.HasPrefix(key, "speech\x00master:") {
+			continue
+		}
+		node := canvasNodeByID(nodeID, canvas)
+		metadata := mapValue(firstPresent(node["storyboard_item"], node["storyboardItem"]))
+		for _, rawLine := range sliceValue(firstPresent(metadata["master_lines"], metadata["masterLines"])) {
+			if firstText(mapValue(rawLine)["line_id"], mapValue(rawLine)["lineId"]) == lineID {
+				return canvasNodeCurrentAssetReference(nodeID, results, canvas)
+			}
+		}
+	}
+	return canvasPromptReference{}, false
 }
 
 func canvasVideoCompositionReference(reference canvasPromptReference) map[string]any {
@@ -448,6 +592,7 @@ func resolveCanvasVideoClip(
 		"duration":           duration,
 		"source_start":       canvasFloat64Value(firstPresent(raw["source_start"], raw["sourceStart"])),
 		"original_volume":    boundedCanvasVolume(firstPresent(raw["original_volume"], raw["originalVolume"]), 1),
+		"adr_align":          boolValue(firstPresent(raw["adr_align"], raw["adrAlign"])),
 		"speech_tracks":      []any{},
 		"subtitle_tracks":    []any{},
 		"transition_to_next": transition,
@@ -524,15 +669,16 @@ func resolveCanvasVideoSpeechTracks(
 			return nil, fmt.Errorf("%s第 %d 条语音类型无效", clipLabel, index+1)
 		}
 		tracks = append(tracks, map[string]any{
-			"id":           trackID,
-			"audio":        audioURL,
-			"start_time":   startTime,
-			"source_start": sourceStart,
-			"fit":          fit,
-			"kind":         kind,
-			"character_id": textValue(firstPresent(raw["character_id"], raw["characterId"])),
-			"text":         textValue(raw["text"]),
-			"volume":       boundedCanvasVolume(raw["volume"], 1),
+			"id":             trackID,
+			"audio":          audioURL,
+			"start_time":     startTime,
+			"source_start":   sourceStart,
+			"fit":            fit,
+			"kind":           kind,
+			"character_id":   textValue(firstPresent(raw["character_id"], raw["characterId"])),
+			"text":           textValue(raw["text"]),
+			"volume":         boundedCanvasVolume(raw["volume"], 1),
+			"pre_normalized": boolValue(firstPresent(raw["pre_normalized"], raw["preNormalized"])),
 		})
 	}
 	return tracks, nil
@@ -659,16 +805,19 @@ func resolveCanvasVideoTransition(label string, raw map[string]any) (map[string]
 		return nil, fmt.Errorf("%s的转场时长必须在 0.1 到 5 秒之间", label)
 	}
 	transition := map[string]any{"type": transitionType, "duration_ms": durationMS}
+	if transitionType == botprotocol.VideoTransitionNone && boolValue(firstPresent(raw["seamless_continuation"], raw["seamlessContinuation"])) {
+		transition["seamless_continuation"] = true
+	}
 	lead := uint64Value(firstPresent(raw["sound_lead_ms"], raw["soundLeadMs"]))
 	if transitionType == botprotocol.VideoTransitionNone && lead >= 100 && lead <= 900 {
 		transition["sound_lead_ms"] = lead
 	}
-	if transitionType == botprotocol.VideoTransitionNone && boolValue(raw["carry_room_tone"]) {
+	if transitionType == botprotocol.VideoTransitionNone && boolValue(firstPresent(raw["carry_room_tone"], raw["carryRoomTone"])) {
 		transition["carry_room_tone"] = true
-		if boolValue(raw["reaction_cut"]) {
+		if boolValue(firstPresent(raw["reaction_cut"], raw["reactionCut"])) {
 			transition["reaction_cut"] = true
 		}
-		if boolValue(raw["match_ambient_level"]) {
+		if boolValue(firstPresent(raw["match_ambient_level"], raw["matchAmbientLevel"])) {
 			transition["match_ambient_level"] = true
 		}
 	}
@@ -722,6 +871,13 @@ func (resolver canvasCompositionReferenceResolver) resolveMediaURLsFromTypes(
 	resolved, ok := resolver.references[reference.ReferenceID]
 	if !ok || resolved.Content == nil {
 		return nil, fmt.Errorf("%s不可用", label)
+	}
+	if slicedLineID := firstText(raw["sliced_line_id"], raw["slicedLineId"]); slicedLineID != "" {
+		if slicedMap := mapValue(mapValue(resolved.Content)["sliced_lines"]); slicedMap != nil {
+			if lineURL := textValue(mapValue(slicedMap[slicedLineID])["url"]); lineURL != "" {
+				return []string{lineURL}, nil
+			}
+		}
 	}
 	mediaReferences := make([]energoninput.MediaReference, 0)
 	seen := map[string]bool{}

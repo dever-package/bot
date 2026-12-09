@@ -26,6 +26,7 @@ import {
   storyboardContentSummary,
   storyboardMaterialUsage,
   storyboardTotalDuration,
+  storyboardVoiceModeUsesExternalTTS,
   withStoryboardStylePrompt,
   type StoryboardDocument,
   type StoryboardMaterial,
@@ -207,7 +208,7 @@ export function StoryboardView({
   const [voiceOptionsError, setVoiceOptionsError] = useState("");
   const needsVoiceOptions =
     Boolean(loadVoiceOptions) &&
-    (draft.production_plan.voice_mode === "auto" ||
+    (storyboardVoiceModeUsesExternalTTS(draft.production_plan.voice_mode) ||
       hasNarration ||
       Boolean(draft.narrator_voice));
 
@@ -697,8 +698,8 @@ export function StoryboardView({
                     draft.work_type === "mv"
                       ? "MV 分镜由主歌曲音轨承载，不单独配音"
                       : sharedSetting
-                        ? "默认继承共用设定，可按当前分镜单独覆盖。独立配音会在保留视频环境底声的同时由语音能力单独生成对白。"
-                        : "视频原声直接由视频模型生成同期对白；独立配音仅保留视频背景与环境底声，由语音能力单独生成清晰对白。"
+                        ? "默认继承共用设定，可按当前分镜单独覆盖。角色对白配音按角色整段生成母带并自动 ADR 对口型；全片旁白配音由单轨旁白配合静音演绎镜头。"
+                        : "角色对白配音按角色单次生成配音母带并自动 ADR 对口型；全片旁白配音适合独白/广告；视频原声直接由视频模型生成同期声。"
                   }
                 >
                   <span>配音方式</span>
@@ -716,15 +717,16 @@ export function StoryboardView({
                       voiceOptions && voiceOptions.length > 0
                         ? new Set(voiceOptions.map((option) => option.value))
                         : null;
+                    const usesTTS = storyboardVoiceModeUsesExternalTTS(nextMode);
                     updateDraft((current) => ({
                       ...current,
-                      ...(nextMode === "auto" &&
+                      ...(usesTTS &&
                       validSet &&
                       current.narrator_voice &&
                       !validSet.has(current.narrator_voice)
                         ? { narrator_voice: "" }
                         : {}),
-                      ...(nextMode === "auto" && validSet
+                      ...(usesTTS && validSet
                         ? {
                             materials: current.materials.map((item) =>
                               item.type === "character" &&
@@ -754,7 +756,7 @@ export function StoryboardView({
                 </span>
               )}
             </label>
-            {draft.production_plan.voice_mode === "auto"
+            {draft.production_plan.voice_mode === "dialogue"
               ? speakingCharacters.map((character) => {
                   const matchedOption = voiceOptions?.find(
                     (option) => option.value === character.voice,

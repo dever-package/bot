@@ -1141,6 +1141,13 @@ func enrichMediaDocument(document map[string]any, kind string, raw any, urls ...
 		if lyrics := botprotocol.ExtractLyrics(raw); lyrics != "" {
 			document["lyrics"] = lyrics
 		}
+		if slicedLines := botprotocol.NormalizeMap(output["sliced_lines"]); len(slicedLines) > 0 {
+			document["sliced_lines"] = slicedLines
+		} else if rawMap := botprotocol.NormalizeMap(raw); len(rawMap) > 0 {
+			if directSliced := botprotocol.NormalizeMap(rawMap["sliced_lines"]); len(directSliced) > 0 {
+				document["sliced_lines"] = directSliced
+			}
+		}
 	}
 	if kind != assetmodel.KindAudio && kind != assetmodel.KindVideo {
 		return document

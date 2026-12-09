@@ -495,7 +495,7 @@ func (repo storyboardPreparedAudioRepository) ServiceParamsByService(ctx context
 func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 	for _, workType := range []string{
 		botmodel.StoryboardWorkTypeShort,
-		botmodel.StoryboardWorkTypeNarrative,
+		botmodel.StoryboardWorkTypeDrama,
 		botmodel.StoryboardWorkTypeAd,
 		botmodel.StoryboardWorkTypeMV,
 	} {
@@ -542,7 +542,12 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 				}
 			}
 			shotFields := []string{"spatial_layout", "material_ids", "start_framing", "end_framing", "shot_image_mode"}
-			if workType == botmodel.StoryboardWorkTypeShort || workType == botmodel.StoryboardWorkTypeNarrative {
+			if workType == "short" || workType == "drama" {
+				mode := map[string]string{"short": "native", "drama": "dialogue"}[workType]
+				planFields := mapField(mapField(mapField(contract.Schema, "properties"), "production_plan"), "properties")
+				if !strings.Contains(contract.Prompt, "voice_mode="+mode) || !strings.Contains(requiredString(mapField(planFields, "voice_mode"), "description"), "voice_mode="+mode) {
+					t.Fatalf("%s missing default %s in prompt or schema", workType, mode)
+				}
 				if mapField(contract.Schema, "properties")["scene_timeline"] == nil || fields["duration"] != nil || fields["continuity_state"] != nil {
 					t.Fatal("narrative shots must derive duration and state from the scene timeline")
 				}

@@ -495,6 +495,15 @@ export type CanvasStoryboardItemConfig = {
   imageSequenceFrames?: StoryboardImageSequenceFrame[];
   speechId?: string;
   speechIds?: string[];
+  speechLineId?: string;
+  speechNodeId?: string;
+  masterLines?: Array<{
+    lineId: string;
+    shotId: string;
+    text: string;
+    startTime?: number;
+    speakerMode?: "visible" | "offscreen";
+  }>;
   characterId?: string;
   speechKind?: "dialogue" | "narration";
   speakerMode?: "visible" | "offscreen";

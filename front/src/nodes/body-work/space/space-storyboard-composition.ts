@@ -6,10 +6,12 @@ import {
   storyboardProductionUsesNativeAudio,
   storyboardUsesSoundtrackOnlyAudio,
   storyboardNarrationSpeech,
+  storyboardSoundLeadMs,
   type StoryboardDocument,
   type StoryboardShot,
   type StoryboardSpeech,
 } from "./space-storyboard";
+import { storyboardSpeechMasterItemID } from "./space-storyboard-derived-specs";
 import { orderItemsByIds } from "./space-ordered-list";
 import {
   asPlainRecord as recordValue,
@@ -19,6 +21,7 @@ import type { SpaceCanvasNode } from "./types";
 import {
   normalizeVideoComposition,
   videoComposeClipBlockingIssues,
+  videoComposeMediaReferenceKey,
   type CanvasVideoComposition,
   type VideoComposeAssetReference,
   type VideoComposeClip,
@@ -28,7 +31,6 @@ import {
 } from "./space-video-compose";
 
 const STORYBOARD_SOUNDTRACK_ID = "storyboard-soundtrack";
-const STORYBOARD_AMBIENCE_VOLUME = 0.35;
 
 /** 资产水合后刷新已有合成草稿，不创建制作节点或覆盖手工剪辑。 */
 export function refreshStoryboardVideoCompositionNodes(
@@ -126,6 +128,19 @@ export function storyboardVideoComposition(input: {
         "fadeOut",
       ]),
   );
+  const positions = new Map(input.storyboard.shots.map((shot, i) => [shot.id, i]));
+  const oldClips = new Map(baseline?.clips.map(clip => [clip.id, clip]));
+  const generatedById = new Map(generated.clips.map(clip => [clip.id, clip]));
+  clips.forEach((clip, i) => {
+    const generatedClip = generatedById.get(clip.id);
+    if (!generatedClip) return;
+    const current = currentClips.get(clip.id);
+    const old = oldClips.get(clip.id);
+    const transition = storyboardAudioCut(input.storyboard, positions.get(clip.id)!, clip, clips[i + 1], audioTracks.some(track => track.kind !== "music"));
+    const manual = current && old && JSON.stringify(current.transitionToNext) !== JSON.stringify(old.transitionToNext);
+    generatedClip.transitionToNext = transition;
+    clip.transitionToNext = manual ? current.transitionToNext : transition;
+  });
   return {
     ...generated,
     clips: soundtrackOnly
@@ -148,6 +163,23 @@ export function storyboardVideoComposition(input: {
   };
 }
 
+function storyboardAudioCut(storyboard: StoryboardDocument, index: number, clip: VideoComposeClip, next: VideoComposeClip | undefined, hasExternalVoice: boolean): VideoComposeClip["transitionToNext"] {
+  const cut: VideoComposeClip["transitionToNext"] = { type: "none", durationMs: 0 };
+  const incoming = storyboard.shots[index + 1];
+  if (!next || next.id !== incoming?.id) return cut;
+  if (incoming.continue_previous) cut.seamlessContinuation = true;
+  if (!storyboardProductionUsesNativeAudio(storyboard) || hasExternalVoice || (!incoming.match_previous && !incoming.continue_previous)) return cut;
+  if ([clip, next].some(item => item.duration < 1 || item.sourceStart || item.originalVolume <= 0 || item.adrAlign || item.speechTracks.length ||
+      videoComposeMediaReferenceKey(item.visualVideo) !== videoComposeMediaReferenceKey(item.originalAudioSource))) return cut;
+  cut.carryRoomTone = true;
+  if (!incoming.continue_previous && !incoming.handoff?.match_action) {
+    if (incoming.handoff?.reaction_cut) return { ...cut, reactionCut: true };
+    const lead = storyboardSoundLeadMs(storyboard, index);
+    if (incoming.handoff?.sound_cue && lead >= 100 && lead <= 900) return { ...cut, soundLeadMs: lead };
+  }
+  return { ...cut, matchAmbientLevel: true };
+}
+
 function mergeStoryboardVideoClip(
   next: VideoComposeClip,
   previous: VideoComposeClip | undefined,
@@ -158,6 +190,7 @@ function mergeStoryboardVideoClip(
     "title",
     "visualVideo",
     "originalAudioSource",
+    "sourceStart",
     "duration",
     "originalVolume",
     "useOriginalVideo",
@@ -180,7 +213,7 @@ function mergeStoryboardVideoClip(
             "volume",
           ]),
       );
-  merged.subtitleTracks = next.subtitleTracks;
+  merged.subtitleTracks = mergeStoryboardCompositionItems(next.subtitleTracks, previous?.subtitleTracks || [], current.subtitleTracks, (track, old, edited) => mergeStoryboardCompositionFields(track, old, edited, ["text", "startTime", "endTime", "source", "speechId"]));
   return finalizeStoryboardVideoClip(merged);
 }
 
@@ -277,11 +310,44 @@ function storyboardNarrationTracks(
   nodes: SpaceCanvasNode[],
 ): VideoComposeGlobalAudioTrack[] {
   if (!storyboardProductionIncludesVoice(storyboard)) return [];
-  return storyboardNarrationSpeech(storyboard).map(({ speech, startTime }) => {
-    const audio = assetReference(findStoryboardItemNode(nodes, sourceNodeId, "speech", speech.id));
+  const voiceMode = storyboard.production_plan.voice_mode;
+  const masterNode = findStoryboardItemNode(
+    nodes,
+    sourceNodeId,
+    "speech",
+    "master:narration",
+  );
+  const masterAudio = assetReference(masterNode);
+  const items =
+    voiceMode === "narration"
+      ? (() => {
+          let elapsed = 0;
+          const result: Array<{ speech: StoryboardSpeech; startTime: number }> = [];
+          for (const shot of storyboard.shots) {
+            for (const speech of shot.speech) {
+              if (speech.text.trim()) {
+                result.push({
+                  speech,
+                  startTime: elapsed + speech.start_time,
+                });
+              }
+            }
+            elapsed += shot.duration;
+          }
+          return result;
+        })()
+      : storyboardNarrationSpeech(storyboard);
+  return items.map(({ speech, startTime }) => {
+    const directAudio = assetReference(
+      findStoryboardItemNode(nodes, sourceNodeId, "speech", speech.id),
+    );
+    const audio = masterAudio
+      ? { ...masterAudio, slicedLineId: speech.id }
+      : directAudio;
     return {
       id: speech.id,
       ...(audio ? { audio } : {}),
+      speechMasterId: "master:narration",
       startTime,
       sourceStart: 0,
       kind: "narration",
@@ -351,13 +417,29 @@ function storyboardVideoClip(input: {
   const originalVideo = assetReference(originalNode);
   const useOriginalVideo = Boolean(input.current?.useOriginalVideo);
   const usesSeparateVoice = storyboardProductionIncludesVoice(input.storyboard);
-  const speechTracks = usesSeparateVoice
-    ? input.shot.speech
-        .filter((speech) => speech.kind === "dialogue" && speech.text.trim())
-        .map((speech) =>
-          storyboardSpeechTrack(input.nodes, input.sourceNodeId, speech),
-        )
-    : [];
+  const voiceMode = input.storyboard.production_plan.voice_mode;
+  const speechTracks =
+    usesSeparateVoice && voiceMode === "dialogue"
+      ? input.shot.speech
+          .filter((speech) => speech.kind === "dialogue" && speech.text.trim())
+          .map((speech) =>
+            storyboardSpeechTrack(
+              input.storyboard,
+              input.nodes,
+              input.sourceNodeId,
+              speech,
+            ),
+          )
+      : [];
+  const hasVisibleDialogue =
+    usesSeparateVoice &&
+    voiceMode === "dialogue" &&
+    input.shot.speech.some(
+      (speech) =>
+        speech.kind === "dialogue" &&
+        speech.speaker_mode !== "offscreen" &&
+        Boolean(speech.text.trim()),
+    );
   const subtitleTracks = storyboardProductionIncludesSubtitles(input.storyboard)
     ? storyboardSubtitleTracks(input.nodes, input.sourceNodeId, input.shot.id)
     : [];
@@ -374,12 +456,8 @@ function storyboardVideoClip(input: {
     ...(visualVideo ? { visualVideo } : {}),
     ...(originalVideo ? { originalAudioSource: originalVideo } : {}),
     duration: input.shot.duration,
-    // The shot contains ambience and effects; separate speech is mixed above them.
-    originalVolume: nativeAudio
-      ? 1
-      : usesSeparateVoice
-        ? STORYBOARD_AMBIENCE_VOLUME
-        : 0,
+    originalVolume: nativeAudio ? 1 : 0,
+    ...(hasVisibleDialogue ? { adrAlign: true } : {}),
     speechTracks,
     subtitleTracks,
     useOriginalVideo,
@@ -450,15 +528,33 @@ function storyboardSubtitleTracks(
 }
 
 function storyboardSpeechTrack(
+  storyboard: StoryboardDocument,
   nodes: SpaceCanvasNode[],
   sourceNodeId: string,
   speech: StoryboardSpeech,
 ): VideoComposeSpeechTrack {
-  const node = findStoryboardItemNode(nodes, sourceNodeId, "speech", speech.id);
-  const audio = assetReference(node);
+  const masterId = storyboardSpeechMasterItemID(storyboard, speech);
+  const masterNode = findStoryboardItemNode(
+    nodes,
+    sourceNodeId,
+    "speech",
+    masterId,
+  );
+  const directNode = findStoryboardItemNode(
+    nodes,
+    sourceNodeId,
+    "speech",
+    speech.id,
+  );
+  const masterAudio = assetReference(masterNode);
+  const audio = masterAudio
+    ? { ...masterAudio, slicedLineId: speech.id }
+    : assetReference(directNode);
   return {
     id: speech.id,
     ...(audio ? { audio } : {}),
+    speechMasterId: masterId,
+    preNormalized: true,
     startTime: speech.start_time,
     sourceStart: 0,
     fit: "strict",

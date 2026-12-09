@@ -303,7 +303,7 @@ func TestStoryboardReferencePromptContinuationValidation(t *testing.T) {
 			document := map[string]any{
 				"version": 9, "title": "灯塔续拍", "target_shot_count": 9, "target_duration": 60,
 				"narrator_voice": "narrator", "visual_mode": "photoreal", "style_prompt": "自然光", "aspect_ratio": "16:9",
-				"production_plan": map[string]any{"output_target": "final_video", "voice_mode": "auto", "subtitle_mode": "off", "shot_visual_strategy": "auto"},
+				"production_plan": map[string]any{"output_target": "final_video", "voice_mode": "narration", "subtitle_mode": "off", "shot_visual_strategy": "auto"},
 				"references":      []any{}, "materials": materials, "shots": shots,
 			}
 			err := validateStoryboard(document)
@@ -1149,16 +1149,18 @@ func TestStoryboardReferencePromptProductionAudioRouting(t *testing.T) {
 	}{
 		{"voice disabled", "short", "off", "", false},
 		{"edited voice disabled", "short", "off", "安静室内，低声雨声不间断，接触纸张时轻响。", false},
-		{"separate dubbing", "short", "auto", "", false},
+		{"dialogue dubbing", "short", "dialogue", "", false},
+		{"narration dubbing", "short", "narration", "", false},
 		{"native dialogue", "short", "native", "", true},
 		{"edited native dialogue", "short", "native", "室内远处雨声低而稳定，递信时有轻微纸响。", true},
 		{"MV soundtrack", "mv", "off", "", false},
 		{"MV ignores native speech", "mv", "native", "", false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			plan, err := normalizeStoryboardProductionPlan(map[string]any{"output_target": "final_video", "shot_visual_strategy": "auto", "voice_mode": scenario.voiceMode, "subtitle_mode": "off"})
-			if err != nil || storyboardValidationScopeForPlan(plan).voice != (scenario.voiceMode == "auto") {
-				t.Fatal("native audio unexpectedly required a separate voice assignment", plan, err)
+			plan, err := normalizeStoryboardProductionPlan(map[string]any{"output_target": "final_video", "shot_visual_strategy": "auto", "voice_mode": scenario.voiceMode, "subtitle_mode": "off"}, scenario.workType)
+			wantExternalVoice := scenario.voiceMode == "dialogue" || scenario.voiceMode == "narration"
+			if err != nil || storyboardValidationScopeForPlan(plan).voice != wantExternalVoice {
+				t.Fatal("voice mode validation scope mismatch", plan, err)
 			}
 			document := map[string]any{
 				"work_type": scenario.workType, "aspect_ratio": "16:9",
@@ -1181,12 +1183,24 @@ func TestStoryboardReferencePromptProductionAudioRouting(t *testing.T) {
 			if prompt != prepared.ComposerPrompt || prepared.ParamValues["duration"] != 5 {
 				t.Fatal("audio routing changed the request projection")
 			}
-			for _, text := range []string{"给你这封信。", "台词起点 1 秒", "旅人（出镜对白", "轻柔女声"} {
+			for _, text := range []string{"台词起点 1 秒", "旅人（出镜对白", "轻柔女声"} {
 				if strings.Contains(prompt, text) != scenario.native {
 					t.Fatalf("native=%v: speech detail %q: %s", scenario.native, text, prompt)
 				}
 			}
-			if strings.Contains(prompt, "不生成可辨识对白") == scenario.native {
+			wantLineText := scenario.native || (scenario.workType != "mv" && scenario.voiceMode == "dialogue")
+			if strings.Contains(prompt, "给你这封信。") != wantLineText {
+				t.Fatalf("mode=%s: line text presence mismatch: %s", scenario.voiceMode, prompt)
+			}
+			if scenario.workType != "mv" && scenario.voiceMode == "dialogue" {
+				if !strings.Contains(prompt, "画面一开始立刻开口不要提前沉默停顿") {
+					t.Fatal("dialogue mode missing audio-driven opening cue", prompt)
+				}
+			} else if scenario.workType != "mv" && scenario.voiceMode == "narration" {
+				if !strings.Contains(prompt, "完全静默表演") {
+					t.Fatal("narration mode missing silent acting cue", prompt)
+				}
+			} else if strings.Contains(prompt, "不生成可辨识对白") == scenario.native {
 				t.Fatal("native speech conflicts with the final request", prompt)
 			}
 			expected := scenario.edited

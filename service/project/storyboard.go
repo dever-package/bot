@@ -121,7 +121,7 @@ func (s Service) ConfirmStoryboard(ctx context.Context, projectID uint64, req Co
 }
 
 func confirmStoryboardDocument(document map[string]any, plan any) error {
-	productionPlan, err := normalizeStoryboardProductionPlan(plan)
+	productionPlan, err := normalizeStoryboardProductionPlan(firstPresent(plan, document["production_plan"]), storyboardText(document["work_type"]))
 	if err != nil {
 		return err
 	}
@@ -254,7 +254,7 @@ func (s Service) editableAssetVersionContent(ctx context.Context, projectID uint
 		return nil, err
 	}
 	if productionPlan, exists := incoming["production_plan"]; exists {
-		normalized, err := normalizeStoryboardProductionPlan(productionPlan)
+		normalized, err := normalizeStoryboardProductionPlan(productionPlan, storyboardText(incoming["work_type"]))
 		if err != nil {
 			return nil, err
 		}
@@ -330,7 +330,7 @@ func validateStoryboard(document map[string]any) error {
 		return fmt.Errorf("分镜画幅必须是 16:9、9:16、1:1、4:3、3:4 或 21:9")
 	}
 	document["aspect_ratio"] = aspectRatio
-	productionPlan, err := normalizeStoryboardProductionPlan(document["production_plan"])
+	productionPlan, err := normalizeStoryboardProductionPlan(document["production_plan"], storyboardText(document["work_type"]))
 	if err != nil {
 		return err
 	}
@@ -464,14 +464,15 @@ func validateStoryboard(document map[string]any) error {
 			return err
 		}
 		if validationScope.speech {
-			if _, err := validateStoryboardSpeech(
+			err := validateStoryboardSpeech(
 				shot,
 				shotIndex,
 				duration,
 				speechIDs,
 				materialTypes,
 				materialIDs,
-			); err != nil {
+			)
+			if err != nil {
 				return err
 			}
 		}
@@ -528,6 +529,9 @@ func validateStoryboard(document map[string]any) error {
 		document["summary"] = summary
 	}
 	if err := validateStoredStoryboardReferences(document); err != nil {
+		return err
+	}
+	if err := energonservice.ValidateStoryboardDialogue(document); err != nil {
 		return err
 	}
 	return energonservice.ResolveStoryboardContinuity(document)
@@ -614,7 +618,7 @@ func storyboardValidationScopeForPlan(plan map[string]any) storyboardValidationS
 	outputTarget := storyboardText(plan["output_target"])
 	shotVideos := outputTarget == storyboardOutputShots || outputTarget == storyboardOutputFinal
 	voiceMode := storyboardText(plan["voice_mode"])
-	voice := shotVideos && voiceMode == storyboardProductionAuto
+	voice := shotVideos && botmodel.StoryboardVoiceModeUsesExternalTTS(voiceMode)
 	subtitles := shotVideos && storyboardText(plan["subtitle_mode"]) == storyboardProductionAuto
 	return storyboardValidationScope{
 		referenceImages: outputTarget != storyboardOutputOnly,
@@ -636,9 +640,9 @@ func normalizeStoredStoryboardContinuityState(shot map[string]any, shotIndex int
 	return entry, exit, nil
 }
 
-func normalizeStoryboardProductionPlan(value any) (map[string]any, error) {
+func normalizeStoryboardProductionPlan(value any, workType string) (map[string]any, error) {
 	if value == nil {
-		return defaultStoryboardProductionPlan(), nil
+		return defaultStoryboardProductionPlan(workType), nil
 	}
 	plan, ok := value.(map[string]any)
 	if !ok {
@@ -649,7 +653,7 @@ func normalizeStoryboardProductionPlan(value any) (map[string]any, error) {
 		return nil, fmt.Errorf("分镜制作方案的产出目标无效")
 	}
 	voiceMode := strings.ToLower(storyboardText(plan["voice_mode"]))
-	if voiceMode != storyboardProductionAuto && voiceMode != storyboardProductionNative && voiceMode != storyboardProductionOff {
+	if !botmodel.IsStoryboardVoiceMode(voiceMode) {
 		return nil, fmt.Errorf("分镜制作方案的声音配置无效")
 	}
 	subtitleMode, err := storyboardProductionMode(plan["subtitle_mode"], "字幕")
@@ -668,11 +672,11 @@ func normalizeStoryboardProductionPlan(value any) (map[string]any, error) {
 	}, nil
 }
 
-func defaultStoryboardProductionPlan() map[string]any {
+func defaultStoryboardProductionPlan(workType string) map[string]any {
 	return map[string]any{
 		"output_target":        storyboardOutputFinal,
-		"voice_mode":           storyboardProductionNative,
-		"subtitle_mode":        storyboardProductionOff,
+		"voice_mode":           botmodel.DefaultStoryboardVoiceModeForWorkType(workType),
+		"subtitle_mode":        storyboardProductionAuto,
 		"shot_visual_strategy": "auto",
 	}
 }
@@ -778,41 +782,40 @@ func validateStoryboardSpeech(
 	usedIDs map[string]struct{},
 	materialTypes map[string]string,
 	shotMaterialIDs map[string]struct{},
-) (bool, error) {
+) error {
 	speech, ok := shot["speech"].([]any)
 	if !ok {
-		return false, fmt.Errorf("镜头 %d 的语音必须是数组", shotIndex+1)
+		return fmt.Errorf("镜头 %d 的语音必须是数组", shotIndex+1)
 	}
-	visibleCharacterID := ""
 	for speechIndex, value := range speech {
 		item, ok := value.(map[string]any)
 		if !ok {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 格式无效", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 格式无效", shotIndex+1, speechIndex+1)
 		}
 		id := storyboardText(item["id"])
 		if id == "" {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 缺少稳定 ID", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 缺少稳定 ID", shotIndex+1, speechIndex+1)
 		}
 		if _, exists := usedIDs[id]; exists {
-			return false, fmt.Errorf("语音 ID %s 重复", id)
+			return fmt.Errorf("语音 ID %s 重复", id)
 		}
 		usedIDs[id] = struct{}{}
 		kind := strings.ToLower(storyboardText(item["kind"]))
 		if kind != "dialogue" && kind != "narration" {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 类型无效", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 类型无效", shotIndex+1, speechIndex+1)
 		}
 		if storyboardText(item["text"]) == "" {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 文本不能为空", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 文本不能为空", shotIndex+1, speechIndex+1)
 		}
 		startTime, ok := storyboardNumber(item["start_time"])
 		if !ok || startTime < 0 || startTime >= duration {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 开始时间超出镜头范围", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 开始时间超出镜头范围", shotIndex+1, speechIndex+1)
 		}
 		if _, ok := item["subtitle_enabled"].(bool); !ok {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 字幕开关格式无效", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 字幕开关格式无效", shotIndex+1, speechIndex+1)
 		}
 		if _, ok := item["subtitle_text"].(string); !ok {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 字幕文本格式无效", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 字幕文本格式无效", shotIndex+1, speechIndex+1)
 		}
 		if kind != "dialogue" {
 			continue
@@ -820,25 +823,22 @@ func validateStoryboardSpeech(
 		characterID := storyboardText(item["character_id"])
 		speakerMode := strings.ToLower(storyboardText(item["speaker_mode"]))
 		if speakerMode != "visible" && speakerMode != "offscreen" {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 说话方式无效", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 说话方式无效", shotIndex+1, speechIndex+1)
 		}
 		if speakerMode == "offscreen" && characterID == "" && storyboardText(item["offscreen_speaker"]) != "" {
 			continue
 		}
 		if materialTypes[characterID] != "character" {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 未选择有效角色", shotIndex+1, speechIndex+1)
+			return fmt.Errorf("镜头 %d 的语音 %d 未选择有效角色", shotIndex+1, speechIndex+1)
 		}
 		if speakerMode != "visible" {
 			continue
 		}
 		if _, exists := shotMaterialIDs[characterID]; !exists {
-			return false, fmt.Errorf("镜头 %d 的语音 %d 角色未包含在镜头素材中", shotIndex+1, speechIndex+1)
-		}
-		if visibleCharacterID == "" {
-			visibleCharacterID = characterID
+			return fmt.Errorf("镜头 %d 的语音 %d 角色未包含在镜头素材中", shotIndex+1, speechIndex+1)
 		}
 	}
-	return visibleCharacterID != "", nil
+	return nil
 }
 
 func validateStoryboardCaptions(

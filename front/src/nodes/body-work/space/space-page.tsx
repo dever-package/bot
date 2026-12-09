@@ -357,6 +357,7 @@ import {
   isStoryboardConfirmed,
   parseStoryboardOutput,
   storyboardConfirmationProductionPlan,
+  storyboardVoiceModeUsesExternalTTS,
   type StoryboardEditorFocus,
   type StoryboardMaterial,
   type StoryboardVoiceMode,
@@ -1825,7 +1826,7 @@ export function WorkSpacePage({
       setOperationError("");
       try {
         const productionPlan = storyboardConfirmationProductionPlan(document);
-        if (productionPlan.voice_mode === "auto") {
+        if (storyboardVoiceModeUsesExternalTTS(productionPlan.voice_mode)) {
           const voiceOptions = await loadSpeechVoiceOptions().catch(() => []);
           const validVoices = new Set(
             voiceOptions.map((option) => option.value).filter(Boolean),

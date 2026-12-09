@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -232,6 +233,10 @@ func TestStoryboardContinuitySoundLeadInRenderedVideo(t *testing.T) {
 				}
 				return probe.Duration
 			}
+			if test.mode == ffmpegCompositionModeTranscode {
+				composition.AudioTracks = []ffmpegCompositionGlobalAudio{{ID: "music", Audio: opening, Kind: "music", Volume: 0.01, Loop: true}}
+				composition.Clips[1].SubtitleTracks = []ffmpegCompositionSubtitle{{Source: "caption", Text: "sound", StartTime: 1, EndTime: 1.5}}
+			}
 			baseline := render(filepath.Join(workspace, "baseline.mp4"))
 			composition.Clips[0].TransitionToNext.SoundLeadMS = 500
 			if actual := render(output); math.Abs(actual-baseline) > .001 {
@@ -372,9 +377,16 @@ func TestStoryboardContinuityNativeReactionCutsPictureBeforeSound(t *testing.T) 
 	}
 	clips[0].TransitionToNext = ffmpegCompositionTransition{Type: "none", CarryRoomTone: true, ReactionCut: true}
 	output := filepath.Join(dir, "reaction.mp4")
-	args, mode, err := buildFFmpegLocalCompositionArgs(ctx, dir, output, ffprobe, ffmpegComposition{Clips: clips})
+	clips[0].SubtitleTracks = []ffmpegCompositionSubtitle{{Source: "caption", Text: "tail", StartTime: 1.6, EndTime: 2}}
+	clips[1].SubtitleTracks = []ffmpegCompositionSubtitle{{Source: "caption", Text: "head", StartTime: 0.2, EndTime: 0.8}}
+	music := []ffmpegCompositionGlobalAudio{{ID: "music", Kind: "music", Audio: clips[0].VisualVideo, Volume: 0.01, Loop: true}}
+	args, mode, err := buildFFmpegLocalCompositionArgs(ctx, dir, output, ffprobe, ffmpegComposition{Clips: clips, AudioTracks: music})
 	if err != nil || mode != ffmpegCompositionModeTranscode {
 		t.Fatalf("reaction edit: %v, %s", err, mode)
+	}
+	ass, err := os.ReadFile(filepath.Join(dir, "composition.ass"))
+	if err != nil || !strings.Contains(string(ass), "0:00:01.60,0:00:02.00") || !strings.Contains(string(ass), "0:00:02.00,0:00:02.55") {
+		t.Fatalf("reaction subtitle timing: %v: %s", err, ass)
 	}
 	run(args...)
 	pixel := run("-ss", "1.85", "-i", output, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
@@ -825,5 +837,111 @@ func TestStoryboardContinuitySeparateDubbingEliminatesOriginalVocals(t *testing.
 	run(singleArgs...)
 	if fallbackVocal := toneAmp(singleOut, "3.6", "1.0", 750); fallbackVocal > 0.015 {
 		t.Fatalf("expected fallback vocal filter to heavily suppress 750Hz speech, got %.5f", fallbackVocal)
+	}
+}
+
+func TestStoryboardContinuityPlannedFrameAndSeamTrim(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "ffmpeg", append([]string{"-v", "error", "-y"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return out
+	}
+	source := filepath.Join(dir, "source.mp4")
+	run("-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=5", "-c:v", "libx264", source)
+	media := ffmpegVideoReviewMedia{ffmpegPath: "ffmpeg", videoPath: source, duration: 5}
+	for _, tc := range []struct {
+		end      float64
+		selector string
+	}{{4, "select=eq(n\\,99)"}, {0, "select=eq(n\\,124)"}} {
+		frame := filepath.Join(dir, "end.png")
+		if err := media.writeLastFrame(ctx, frame, tc.end); err != nil {
+			t.Fatal(err)
+		}
+		got := run("-i", frame, "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+		want := run("-i", source, "-vf", tc.selector, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+		if !bytes.Equal(got, want) {
+			t.Fatalf("wrong last frame at %v", tc.end)
+		}
+	}
+	for _, tc := range []struct {
+		name, sound string
+		trim        float64
+	}{{"silent", "anullsrc=r=48000", .12}, {"onset", "sine=f=1000:r=48000", .04}} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := filepath.Join(dir, tc.name+".mp4")
+			run("-f", "lavfi", "-i", "color=red:s=96x64:r=25:d=1,drawbox=x=0:y=0:w=iw:h=ih:color=blue:t=fill:enable='gte(t,0.12)'", "-f", "lavfi", "-i", tc.sound, "-t", "1", "-c:v", "libx264", "-c:a", "aac", input)
+			out := filepath.Join(dir, tc.name+"-joined.mp4")
+			clip := ffmpegCompositionClip{VisualVideo: input, OriginalAudio: input, OriginalVolume: 1, Duration: 1}
+			first := clip
+			first.VisualVideo = filepath.Join(dir, tc.name+"-opening.mp4")
+			run("-f", "lavfi", "-i", "color=red:s=96x64:r=25:d=1", "-f", "lavfi", "-i", tc.sound, "-t", "1", "-c:v", "libx264", "-c:a", "aac", first.VisualVideo)
+			first.OriginalAudio = first.VisualVideo
+			first.TransitionToNext = ffmpegCompositionTransition{Type: "none", SeamlessContinuation: true}
+			clip.SubtitleTracks = []ffmpegCompositionSubtitle{{Source: "caption", Text: "later", StartTime: .3, EndTime: .6}}
+			args, _, err := buildFFmpegLocalCompositionArgs(ctx, dir, out, "ffprobe", ffmpegComposition{Clips: []ffmpegCompositionClip{first, clip}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run(args...)
+			probe, err := probeFFmpegMedia(ctx, "ffprobe", out)
+			if err != nil || math.Abs(probe.VideoDuration-(2-tc.trim)) > .008 {
+				t.Fatalf("unexpected trim %v %v", probe.VideoDuration, err)
+			}
+			pixel := run("-ss", "1", "-i", out, "-vf", "scale=1:1", "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+			if (pixel[2] > 200) != (tc.trim == .12) {
+				t.Fatal("wrong first retained picture", pixel)
+			}
+			ass, err := os.ReadFile(filepath.Join(dir, "composition.ass"))
+			if err != nil || !strings.Contains(string(ass), formatFFmpegASSTime(1.3-tc.trim)+","+formatFFmpegASSTime(1.6-tc.trim)) {
+				t.Fatal("subtitle trim", string(ass), err)
+			}
+		})
+	}
+}
+
+func TestStoryboardContinuityClickRampInRenderedAudio(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) []byte {
+		t.Helper()
+		raw, err := exec.CommandContext(ctx, "ffmpeg", append([]string{"-v", "error"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, raw)
+		}
+		return raw
+	}
+	path := filepath.Join(dir, "tone.mp4")
+	run("-f", "lavfi", "-i", "color=green:s=96x64:r=25:d=1", "-f", "lavfi", "-i", "sine=f=1000:r=48000:d=1", "-c:v", "libx264", "-c:a", "aac", path)
+	clip := ffmpegCompositionClip{VisualVideo: path, OriginalAudio: path, OriginalVolume: 1, Duration: 1}
+	copyOutput := filepath.Join(dir, "copy.mp4")
+	copyArgs, copyMode, err := buildFFmpegLocalCompositionArgs(ctx, dir, copyOutput, "ffprobe", ffmpegComposition{Clips: []ffmpegCompositionClip{clip, clip}})
+	if err != nil || copyMode != ffmpegCompositionModeStreamCopy {
+		t.Fatalf("unmarked clips must support stream copy: %s, %v", copyMode, err)
+	}
+	run(copyArgs...)
+	first := clip
+	first.TransitionToNext = ffmpegCompositionTransition{Type: "none", CarryRoomTone: true, MatchAmbientLevel: true}
+	out := filepath.Join(dir, "mix.mp4")
+	args, mode, err := buildFFmpegLocalCompositionArgs(ctx, dir, out, "ffprobe", ffmpegComposition{Clips: []ffmpegCompositionClip{first, clip}})
+	if err != nil || mode != ffmpegCompositionModeCopyVideoMixAudio {
+		t.Fatal(mode, err)
+	}
+	run(args...)
+	pcm := run("-i", out, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-")
+	peak := func(at float64) float64 {
+		var v float64
+		for i := int(at * 48000); i < int((at+.002)*48000); i++ {
+			v = max(v, math.Abs(float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[4*i:])))))
+		}
+		return v
+	}
+	if peak(.998) > .035 || peak(1) > .035 || peak(.97) < .07 || peak(1.02) < .07 {
+		t.Fatalf("unexpected edge envelope: %v %v %v %v", peak(.97), peak(.998), peak(1), peak(1.02))
 	}
 }

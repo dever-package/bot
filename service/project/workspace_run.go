@@ -790,6 +790,18 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	); err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
+	mediaReferences, err = applyCanvasStoryboardDialogueAudioInput(
+		ctx,
+		projectID,
+		req,
+		node,
+		results,
+		params,
+		mediaReferences,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
+	}
 	if canvasContextText(input["prompt"]) != "" && canvasContextText(params["prompt"]) == "" {
 		delete(params, "prompt")
 	}
@@ -825,6 +837,10 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 			result = cloneInput(result)
 			result["asset"], result["version"] = stage["asset"], stage["version"]
 		}
+		return canvasNodeRunPayload(req, run, node, nodeRunID, result), err
+	}
+	result, err = postprocessCanvasStoryboardMasterSpeech(ctx, req, node, result)
+	if err != nil {
 		return canvasNodeRunPayload(req, run, node, nodeRunID, result), err
 	}
 	result, err = s.saveWorkspaceCanvasMaterial(ctx, projectID, req, run, node, nodeRunID, result)
@@ -1806,7 +1822,7 @@ func canvasPowerRequiresMediaBinding(node map[string]any) bool {
 func canvasStoryboardSourceReferences(node map[string]any, results []canvasNodeResult, canvas map[string]any) ([]canvasPromptReference, error) {
 	metadata := mapValue(firstPresent(node["storyboard_item"], node["storyboardItem"]))
 	itemType := firstText(metadata["item_type"], metadata["itemType"])
-	if itemType != "shot_image" && itemType != "shot" {
+	if itemType != "shot_image" && itemType != "shot" && itemType != "character" {
 		return nil, nil
 	}
 
@@ -2921,22 +2937,35 @@ func (s WorkspaceService) saveWorkspaceCanvasMaterial(ctx context.Context, proje
 }
 
 func workspaceCanvasAssetContent(payload map[string]any, fallback any) any {
-	if content := firstPresent(
+	var content any
+	if found := firstPresent(
 		valueAtPath(payload, "asset", "version", "content"),
 		valueAtPath(payload, "version", "content"),
-	); content != nil {
-		return content
-	}
-	for _, value := range sliceValue(payload["node_results"]) {
-		result := mapValue(value)
-		if content := firstPresent(
-			valueAtPath(result, "asset", "version", "content"),
-			valueAtPath(result, "version", "content"),
-		); content != nil {
-			return content
+	); found != nil {
+		content = found
+	} else {
+		for _, value := range sliceValue(payload["node_results"]) {
+			result := mapValue(value)
+			if found := firstPresent(
+				valueAtPath(result, "asset", "version", "content"),
+				valueAtPath(result, "version", "content"),
+			); found != nil {
+				content = found
+				break
+			}
 		}
 	}
-	return fallback
+	if content == nil {
+		return fallback
+	}
+	if sliced := mapValue(mapValue(fallback)["sliced_lines"]); len(sliced) > 0 {
+		if contentMap := mapValue(content); contentMap != nil {
+			cloned := cloneInput(contentMap)
+			cloned["sliced_lines"] = sliced
+			return cloned
+		}
+	}
+	return content
 }
 
 func workspaceCanvasCollection(node canvasRunNode, output any) (string, string) {

@@ -204,12 +204,21 @@ func (s WorkspaceService) refreshWorkspaceRun(ctx context.Context, run *teammode
 			payload["output"] = final
 			firstCanvasNodeResult(payload)["output"] = final
 		} else if childStatus == teammodel.RunStatusSuccess {
-			if saved, err := s.saveWorkspaceCanvasMaterial(ctx, run.ProjectID, req, run, fullNode, parentNodeRunID, payload); err == nil {
-				payload = saved
+			if processed, procErr := postprocessCanvasStoryboardMasterSpeech(ctx, req, fullNode, payload); procErr == nil {
+				payload = processed
 			} else {
 				childStatus = teammodel.RunStatusFail
 				payload["status"] = childStatus
-				payload["error"] = err.Error()
+				payload["error"] = procErr.Error()
+			}
+			if childStatus == teammodel.RunStatusSuccess {
+				if saved, err := s.saveWorkspaceCanvasMaterial(ctx, run.ProjectID, req, run, fullNode, parentNodeRunID, payload); err == nil {
+					payload = saved
+				} else {
+					childStatus = teammodel.RunStatusFail
+					payload["status"] = childStatus
+					payload["error"] = err.Error()
+				}
 			}
 		}
 		if err := s.recordCanvasNodeRunResult(ctx, req, run, fullNode, parentNodeRunID, childStatus, payload, nil); err != nil {

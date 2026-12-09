@@ -102,6 +102,7 @@ export function storyboardValidationIssues(
     return issues;
   }
 
+  let previousSpeaker = "";
   const shotIds = new Set<string>();
   storyboard.shots.forEach((shot, index) => {
     const shotNumber = index + 1;
@@ -163,6 +164,14 @@ export function storyboardValidationIssues(
       materialIds.add(materialId);
     }
 
+    if (storyboard.production_plan.voice_mode === "dialogue") {
+      const speakers = new Set(shot.speech.filter(line => line.kind === "dialogue" && line.speaker_mode !== "offscreen").map(line => line.character_id).filter(Boolean));
+      const speaker = speakers.values().next().value || "";
+      if (speakers.size > 1) issues.push(shotIssue(shot, shotNumber, "外部对白只能绑定一名出镜说话人"));
+      if (speaker && shot.duration > 10) issues.push(shotIssue(shot, shotNumber, "出镜配音对白不能超过 10 秒"));
+      if (shot.continue_previous && previousSpeaker && speaker && previousSpeaker !== speaker) issues.push(shotIssue(shot, shotNumber, "外部对白续拍不能切换出镜说话人"));
+      previousSpeaker = speaker;
+    }
     if (index === 0 && shot.continue_previous) {
       issues.push(shotIssue(shot, shotNumber, "第一个镜头不能承接上一镜头"));
     }

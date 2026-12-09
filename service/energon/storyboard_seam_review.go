@@ -14,6 +14,7 @@ const storyboardSeamReviewTool = "submit_storyboard_cut"
 
 const storyboardSeamReviewRole = "你判断两个已生成的视频片段的实际切点。第一张是上一镜末段，第二张是下一镜开头。每行三格，先左到右，再从上到下，忽略未列时点的空格。分镜计划不是观察证据。先尝试不裁剪的切点。只在有具体可见问题时，从允许格号中改选能接住动作或视线的切点；被弃用的画面不能包含剧情必要的动作或反应。续拍要承接运动方向和阶段；换机位可以改变构图，不能重演动作、移动道具或跳过反应。不因正常出画或视角变化判失败。看不清关键事实就报 unobservable。模型没有收到声音；不得声称听过声音或判对白通过。必须给出实际看到的依据。"
 
+// ReviewStoryboardSeam 按需离线调用计费视觉模型核验安全切点。常规成片流程直接使用已确认的镜头时间线。
 func (s GatewayService) ReviewStoryboardSeam(ctx context.Context, requestID, plan string, tail, head botprocessor.VideoReviewEdge, billing botprotocol.BillingContext) (float64, float64, error) {
 	power, err := ResolveDefaultGeneralTextPower(ctx)
 	if err != nil {

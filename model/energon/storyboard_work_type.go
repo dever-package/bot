@@ -6,10 +6,17 @@ import (
 )
 
 const (
-	StoryboardWorkTypeShort     = "short"
-	StoryboardWorkTypeMV        = "mv"
-	StoryboardWorkTypeAd        = "ad"
-	StoryboardWorkTypeNarrative = "narrative"
+	StoryboardWorkTypeShort = "short"
+	StoryboardWorkTypeDrama = "drama"
+	StoryboardWorkTypeMV    = "mv"
+	StoryboardWorkTypeAd    = "ad"
+)
+
+const (
+	StoryboardVoiceModeDialogue  = "dialogue"
+	StoryboardVoiceModeNarration = "narration"
+	StoryboardVoiceModeNative    = "native"
+	StoryboardVoiceModeOff       = "off"
 )
 
 type StoryboardWorkTypeSpec struct {
@@ -25,7 +32,8 @@ type StoryboardSoundPolicy struct {
 }
 
 var storyboardWorkTypeSpecs = []StoryboardWorkTypeSpec{
-	{Key: StoryboardWorkTypeShort, Name: "短片", Sort: 10},
+	{Key: StoryboardWorkTypeShort, Name: "连续短片", Sort: 10},
+	{Key: StoryboardWorkTypeDrama, Name: "短剧", Sort: 15},
 	{
 		Key:                       StoryboardWorkTypeMV,
 		Name:                      "MV",
@@ -33,7 +41,41 @@ var storyboardWorkTypeSpecs = []StoryboardWorkTypeSpec{
 		RequiredReferencePurposes: []string{StoryboardReferencePurposeSoundtrack},
 	},
 	{Key: StoryboardWorkTypeAd, Name: "广告片", Sort: 30},
-	{Key: StoryboardWorkTypeNarrative, Name: "剧情片", Sort: 40},
+}
+
+func StoryboardUsesSceneTimeline(workType string) bool {
+	return workType == StoryboardWorkTypeShort || workType == StoryboardWorkTypeDrama
+}
+
+func IsStoryboardVoiceMode(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case StoryboardVoiceModeDialogue, StoryboardVoiceModeNarration, StoryboardVoiceModeNative, StoryboardVoiceModeOff:
+		return true
+	default:
+		return false
+	}
+}
+
+func StoryboardVoiceModeUsesExternalTTS(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case StoryboardVoiceModeDialogue, StoryboardVoiceModeNarration:
+		return true
+	default:
+		return false
+	}
+}
+
+func DefaultStoryboardVoiceModeForWorkType(workType string) string {
+	switch strings.ToLower(strings.TrimSpace(workType)) {
+	case StoryboardWorkTypeMV:
+		return StoryboardVoiceModeOff
+	case StoryboardWorkTypeAd:
+		return StoryboardVoiceModeNarration
+	case StoryboardWorkTypeDrama:
+		return StoryboardVoiceModeDialogue
+	default:
+		return StoryboardVoiceModeNative
+	}
 }
 
 func StoryboardWorkTypeSpecs() []StoryboardWorkTypeSpec {

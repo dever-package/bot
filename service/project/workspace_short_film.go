@@ -29,9 +29,8 @@ func prepareCanvasShortFilmRun(req CanvasRunRequest) (CanvasRunRequest, error) {
 		return req, err
 	}
 	outputType := botmodel.NormalizeOutputType(firstText(source["output_type"], valueAtPath(source, "power", "output_type")))
-	if outputType != botmodel.OutputTypeStoryboard ||
-		(workType != botmodel.StoryboardWorkTypeShort && workType != botmodel.StoryboardWorkTypeNarrative) {
-		return req, fmt.Errorf("生成短片需要短片或剧情片类型的分镜节点")
+	if outputType != botmodel.OutputTypeStoryboard || !botmodel.StoryboardUsesSceneTimeline(workType) {
+		return req, fmt.Errorf("生成短片需要连续短片或短剧类型的分镜节点")
 	}
 	startID, productionID := "short-film-start:"+sourceID, "short-film-produce:"+sourceID
 	if canvasNodeByID(startID, req.Canvas) != nil || canvasNodeByID(productionID, req.Canvas) != nil {
@@ -158,23 +157,169 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 	imageDraft := map[string]any{"param_values": map[string]any{"aspectRatio": aspectRatio}}
 	references := sliceValue(document["references"])
 	materialNodes := map[string]string{}
+	materialTypes := map[string]string{}
+	materialNames := map[string]string{}
 	voices := map[string]string{}
-	for _, raw := range sliceValue(document["materials"]) {
+
+	// Two-stage material continuity: generate scenes first, then anchor each
+	// character portrait to the primary scene it appears in so lighting/palette match.
+	shots := sliceValue(document["shots"])
+	rawMaterials := sliceValue(document["materials"])
+	for _, raw := range rawMaterials {
 		material := mapValue(raw)
 		id := textValue(material["id"])
-		draft, metadata := cloneInput(imageDraft), map[string]any{}
-		attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(material["reference_keys"]), "image", true)
-		materialNodes[id] = add(imagePower, textValue(material["type"]), id, textValue(material["name"]), metadata, draft)
+		mType := textValue(material["type"])
+		materialTypes[id] = mType
+		materialNames[id] = textValue(material["name"])
 		voices[id] = textValue(material["voice"])
 	}
+	charSceneIDs := map[string][]string{}
+	for _, rawShot := range shots {
+		shot := mapValue(rawShot)
+		mids := canvasStringList(shot["material_ids"])
+		var shotScenes, shotChars []string
+		for _, mid := range mids {
+			switch materialTypes[mid] {
+			case "scene":
+				shotScenes = append(shotScenes, mid)
+			case "character":
+				shotChars = append(shotChars, mid)
+			}
+		}
+		for _, cid := range shotChars {
+			for _, sid := range shotScenes {
+				if !slices.Contains(charSceneIDs[cid], sid) {
+					charSceneIDs[cid] = append(charSceneIDs[cid], sid)
+				}
+			}
+		}
+	}
+	for _, pass := range []string{"scene", "other"} {
+		for _, raw := range rawMaterials {
+			material := mapValue(raw)
+			id := textValue(material["id"])
+			mType := textValue(material["type"])
+			if (pass == "scene") != (mType == "scene") {
+				continue
+			}
+			draft, metadata := cloneInput(imageDraft), map[string]any{}
+			if mType == "character" && len(charSceneIDs[id]) > 0 {
+				var sceneRefs []any
+				for _, sid := range charSceneIDs[id] {
+					if nodeID := materialNodes[sid]; nodeID != "" {
+						sceneRefs = append(sceneRefs, nodeID)
+					}
+				}
+				if len(sceneRefs) > 0 {
+					metadata["reference_node_ids"] = sceneRefs
+				}
+			}
+			attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(material["reference_keys"]), "image", true)
+			materialNodes[id] = add(imagePower, mType, id, textValue(material["name"]), metadata, draft)
+		}
+	}
+
 	plan := mapValue(document["production_plan"])
 	voiceMode := textValue(plan["voice_mode"])
+	usesExternalTTS := botmodel.StoryboardVoiceModeUsesExternalTTS(voiceMode)
 	subtitles := textValue(plan["subtitle_mode"]) == storyboardProductionAuto
-	shots := sliceValue(document["shots"])
+
+	// Single-pass per-character (and single narration) master speech nodes:
+	// one TTS call per speaker guarantees consistent voice timbre and global loudness.
+	type masterGroup struct {
+		itemID string
+		title  string
+		voice  string
+		kind   string
+		lines  []any
+	}
+	masterOrder := []string{}
+	masterGroups := map[string]*masterGroup{}
+	lineToMasterItemID := map[string]string{}
+	lineToMasterNodeID := map[string]string{}
+	if usesExternalTTS {
+		for _, rawShot := range shots {
+			shot := mapValue(rawShot)
+			shotID := textValue(shot["id"])
+			for _, rawLine := range sliceValue(shot["speech"]) {
+				line := mapValue(rawLine)
+				lineID := textValue(line["id"])
+				text := textValue(line["text"])
+				if lineID == "" || text == "" {
+					continue
+				}
+				kind := textValue(line["kind"])
+				var masterItemID, groupTitle, voice string
+				if kind == "narration" || voiceMode == botmodel.StoryboardVoiceModeNarration {
+					masterItemID = "master:narration"
+					groupTitle = "旁白配音母带"
+					voice = textValue(document["narrator_voice"])
+					kind = "narration"
+				} else if charID := textValue(line["character_id"]); charID != "" {
+					masterItemID = "master:char:" + charID
+					name := firstText(materialNames[charID], charID)
+					groupTitle = name + " 配音母带"
+					voice = firstText(voices[charID], document["narrator_voice"])
+				} else {
+					speaker := firstText(line["offscreen_speaker"], lineID)
+					masterItemID = "master:offscreen:" + speaker
+					groupTitle = speaker + " 配音母带"
+					voice = textValue(document["narrator_voice"])
+				}
+				group, exists := masterGroups[masterItemID]
+				if !exists {
+					group = &masterGroup{
+						itemID: masterItemID,
+						title:  groupTitle,
+						voice:  voice,
+						kind:   kind,
+					}
+					masterGroups[masterItemID] = group
+					masterOrder = append(masterOrder, masterItemID)
+				}
+				group.lines = append(group.lines, map[string]any{
+					"line_id":      lineID,
+					"shot_id":      shotID,
+					"text":         text,
+					"start_time":   line["start_time"],
+					"speaker_mode": line["speaker_mode"],
+				})
+				lineToMasterItemID[lineID] = masterItemID
+			}
+		}
+		if len(masterOrder) > 0 {
+			if speechPower.ID == 0 {
+				return nil, fmt.Errorf("分镜要求另行配音，请配置语音合成能力")
+			}
+			for _, itemID := range masterOrder {
+				group := masterGroups[itemID]
+				paramValues := map[string]any{
+					"speechMode": "单人配音",
+					"language":   "中文",
+					"speed":      "标准",
+				}
+				if group.voice != "" {
+					paramValues["voice"] = group.voice
+				}
+				nodeID := add(speechPower, "speech", group.itemID, group.title,
+					map[string]any{
+						"speech_kind":  group.kind,
+						"master_lines": group.lines,
+					},
+					map[string]any{"param_values": paramValues},
+				)
+				for _, rawLine := range group.lines {
+					lineToMasterNodeID[textValue(mapValue(rawLine)["line_id"])] = nodeID
+				}
+			}
+		}
+	}
+
 	clips := make([]any, 0, len(shots))
 	audioTracks := []any{}
 	var elapsed float64
 	var previousShotID, previousEnd, previousImage, previousVideoID string
+	plannedFrames := make([]string, len(shots))
 	for index, raw := range shots {
 		shot := mapValue(raw)
 		shotID := textValue(shot["id"])
@@ -185,21 +330,88 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		}
 		mode := framePlan.Mode
 		continues := boolValue(shot["continue_previous"])
+		duration := shot["duration"]
+		capture := firstPresent(shot["capture_duration"], duration)
+		videoDependencies := []any{}
+		if continues {
+			videoDependencies = append(videoDependencies, previousVideoID)
+		}
+		speechTracks, subtitleTracks := []any{}, []any{}
+		var primarySpeechLineID, primarySpeechNodeID string
+		hasVisibleDialogue := false
+		for _, raw := range sliceValue(shot["speech"]) {
+			line := mapValue(raw)
+			lineID := textValue(line["id"])
+			if line["kind"] == "dialogue" && textValue(line["speaker_mode"]) != "offscreen" && textValue(line["text"]) != "" {
+				hasVisibleDialogue = true
+			}
+			if usesExternalTTS && lineID != "" {
+				masterNodeID := lineToMasterNodeID[lineID]
+				masterItemID := lineToMasterItemID[lineID]
+				if line["kind"] == "narration" || voiceMode == botmodel.StoryboardVoiceModeNarration {
+					audioTracks = append(audioTracks, map[string]any{
+						"id": lineID, "kind": "narration", "volume": 1, "fit": "strict",
+						"start_time":            elapsed + canvasFloat64Value(line["start_time"]),
+						"speech_master_id":      masterItemID,
+						"storyboard_shot_id":    shotID,
+						"storyboard_shot_start": canvasFloat64Value(line["start_time"]),
+					})
+				} else {
+					if textValue(line["speaker_mode"]) != "offscreen" && masterNodeID != "" {
+						hasVisibleDialogue = true
+						if !slices.Contains(videoDependencies, any(masterNodeID)) {
+							videoDependencies = append(videoDependencies, masterNodeID)
+						}
+						if primarySpeechLineID == "" {
+							primarySpeechLineID = lineID
+							primarySpeechNodeID = masterNodeID
+						}
+					}
+					speechTracks = append(speechTracks, map[string]any{
+						"id": lineID, "kind": "dialogue", "text": line["text"], "fit": "strict",
+						"character_id": line["character_id"], "start_time": line["start_time"],
+						"speech_master_id": masterItemID, "pre_normalized": true,
+					})
+				}
+			}
+			if subtitles && boolValue(line["subtitle_enabled"]) {
+				sub := map[string]any{
+					"id": "speech:" + lineID, "source": "speech",
+					"text": firstText(line["subtitle_text"], line["text"]), "start_time": line["start_time"],
+				}
+				if usesExternalTTS && line["kind"] != "narration" && voiceMode == botmodel.StoryboardVoiceModeDialogue {
+					sub["speech_id"] = lineID
+				} else {
+					sub["end_time"] = canvasFloat64Value(duration)
+				}
+				subtitleTracks = append(subtitleTracks, sub)
+			}
+		}
+		shotMaterialIDs := canvasStringList(shot["material_ids"])
 		refs := []any{}
-		for _, id := range canvasStringList(shot["material_ids"]) {
-			refs = append(refs, materialNodes[id])
+		for _, id := range shotMaterialIDs {
+			if nodeID := materialNodes[id]; nodeID != "" {
+				refs = append(refs, nodeID)
+			}
 		}
 		start, shared := previousImage, previousShotID
 		if !continues {
 			startRefs := refs
-			if boolValue(valueAtPath(shot, "handoff", "match_action")) && previousEnd != "" {
-				startRefs = append([]any{previousEnd}, refs...)
+			anchor := ""
+			if boolValue(valueAtPath(shot, "handoff", "match_action")) {
+				anchor = previousEnd
+			} else if boolValue(shot["match_previous"]) {
+				anchor = shortFilmMatchFrame(shots, index, plannedFrames, materialTypes)
+			}
+			if anchor != "" {
+				startRefs = append([]any{anchor}, refs...)
 			}
 			draft := cloneInput(imageDraft)
 			metadata := canvasShortFilmFrameMetadata(shotID, "start", startRefs)
-			attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(shot["reference_keys"]), "image", len(refs) == 0)
+			attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(shot["reference_keys"]), "image", len(startRefs) == 0)
 			start = add(imagePower, "shot_image", "start:"+shotID, title+" 首帧", metadata, draft)
 			shared = ""
+			plannedFrames[index] = start
 		}
 		end := ""
 		frames := []any{}
@@ -211,54 +423,17 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 				canvasShortFilmFrameMetadata(shotID, "end", append([]any{start}, refs...)), imageDraft)
 			frames = append(frames, end)
 		}
-		duration := shot["duration"]
-		capture := firstPresent(shot["capture_duration"], duration)
-		videoDependencies := []any{}
-		if continues {
-			videoDependencies = append(videoDependencies, previousVideoID)
-		}
-		speechTracks, subtitleTracks := []any{}, []any{}
-		for _, raw := range sliceValue(shot["speech"]) {
-			line := mapValue(raw)
-			lineID := textValue(line["id"])
-			if voiceMode == storyboardProductionAuto {
-				if speechPower.ID == 0 {
-					return nil, fmt.Errorf("分镜要求另行配音，请配置语音合成能力")
-				}
-				voice := firstText(voices[textValue(line["character_id"])], document["narrator_voice"])
-				speechNodeID := add(speechPower, "speech", lineID, title+" 配音",
-					map[string]any{
-						"shot_id":      shotID,
-						"start_time":   line["start_time"],
-						"speech_kind":  line["kind"],
-						"speaker_mode": line["speaker_mode"],
-					},
-					map[string]any{"param_values": map[string]any{"voice": voice}})
-				if line["kind"] == "narration" {
-					audioTracks = append(audioTracks, map[string]any{
-						"id": lineID, "kind": "narration", "volume": 1, "fit": "strict",
-						"start_time": elapsed + canvasFloat64Value(line["start_time"]),
-					})
-				} else {
-					if textValue(line["speaker_mode"]) != "offscreen" {
-						videoDependencies = append(videoDependencies, speechNodeID)
-					}
-					speechTracks = append(speechTracks, map[string]any{
-						"id": lineID, "kind": "dialogue", "text": line["text"], "fit": "strict",
-						"character_id": line["character_id"], "start_time": line["start_time"],
-					})
-				}
-			}
-			if subtitles && boolValue(line["subtitle_enabled"]) {
-				subtitleTracks = append(subtitleTracks, map[string]any{
-					"id": "speech:" + lineID, "source": "speech", "speech_id": lineID,
-					"text": firstText(line["subtitle_text"], line["text"]), "start_time": line["start_time"],
-				})
-			}
-		}
+		// Pass ONLY the shot's locked start (and optional end) frame(s) to the video model.
+		// Never append mixed character/scene material stills onto audio-driven dialogue shots,
+		// which causes face morphing and multi-subject identity drift.
+		videoRefs := append([]any(nil), frames...)
 		videoMetadata := map[string]any{
-			"shot_id": shotID, "shot_image_mode": mode, "reference_node_ids": frames,
+			"shot_id": shotID, "shot_image_mode": mode, "reference_node_ids": videoRefs,
 			"shared_start_shot_id": shared, "required_duration_values": []any{capture},
+		}
+		if primarySpeechLineID != "" && primarySpeechNodeID != "" {
+			videoMetadata["speech_line_id"] = primarySpeechLineID
+			videoMetadata["speech_node_id"] = primarySpeechNodeID
 		}
 		if len(videoDependencies) > 0 {
 			videoMetadata["dependency_node_ids"] = videoDependencies
@@ -271,8 +446,9 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		clip := map[string]any{"id": shotID, "title": title, "duration": duration, "original_volume": 0}
 		if voiceMode == storyboardProductionNative {
 			clip["original_volume"] = 1
-		} else if voiceMode == storyboardProductionAuto {
-			clip["original_volume"] = 0.35
+		} else if voiceMode == botmodel.StoryboardVoiceModeDialogue && hasVisibleDialogue {
+			clip["original_volume"] = 0
+			clip["adr_align"] = true
 		}
 		if subtitles {
 			for _, raw := range sliceValue(shot["captions"]) {
@@ -287,6 +463,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		previousShotID, previousEnd = shotID, end
 		previousImage = start
 		if end != "" {
+			plannedFrames[index] = end
 			previousImage = end
 		}
 	}
@@ -298,6 +475,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 			})
 		}
 	}
+	applyStoryboardAudioCuts(clips, audioTracks, document, nil)
 	add(composePower, "video_compose", "composition", "视频合成", nil, map[string]any{
 		"video_composition": map[string]any{
 			"version": canvasVideoCompositionVersion, "clips": clips, "audio_tracks": audioTracks,
@@ -358,4 +536,43 @@ func canvasShortFilmItemID(sourceID, itemType, itemID string) string {
 		hash = (hash ^ uint32(char)) * 16777619
 	}
 	return prefix + strconv.FormatUint(uint64(hash), 36)
+}
+
+func shortFilmMatchFrame(shots []any, index int, frames []string, types map[string]string) string {
+	byType := func(shot map[string]any, kind string) []string {
+		var ids []string
+		for _, id := range canvasStringList(shot["material_ids"]) {
+			if types[id] == kind {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	shot := mapValue(shots[index])
+	scenes := byType(shot, "scene")
+	subjects := byType(shot, "character")
+	if len(subjects) == 0 {
+		subjects = byType(shot, "prop")
+	}
+	if len(subjects) == 0 {
+		subjects = scenes
+	}
+	for i := index - 1; i >= 0; i-- {
+		incoming, candidate := mapValue(shots[i+1]), mapValue(shots[i])
+		if !boolValue(incoming["match_previous"]) && !boolValue(incoming["continue_previous"]) {
+			break
+		}
+		candidateScenes := byType(candidate, "scene")
+		if len(scenes) > 0 && len(candidateScenes) > 0 && (len(scenes) != len(candidateScenes) || slices.ContainsFunc(scenes, func(id string) bool { return !slices.Contains(candidateScenes, id) })) {
+			break
+		}
+		if len(scenes) > 0 && len(candidateScenes) == 0 {
+			continue
+		}
+		ids := canvasStringList(candidate["material_ids"])
+		if frames[i] != "" && slices.ContainsFunc(subjects, func(id string) bool { return slices.Contains(ids, id) }) {
+			return frames[i]
+		}
+	}
+	return ""
 }

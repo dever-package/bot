@@ -93,7 +93,7 @@ func NormalizeSettingDocument(output map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("设定必须包含标题、画风、有效画幅和至少一个角色、场景或道具")
 	}
 	voiceMode := strings.ToLower(requiredString(output, "voice_mode"))
-	if voiceMode != "" && voiceMode != "native" && voiceMode != "auto" && voiceMode != "off" {
+	if voiceMode != "" && !botmodel.IsStoryboardVoiceMode(voiceMode) {
 		return nil, fmt.Errorf("无效的设定配音方式: %s", voiceMode)
 	}
 	result := map[string]any{

@@ -8,7 +8,6 @@ import {
   storyboardShotSubtitleTracks,
   storyboardShotMaterials,
   storyboardSoundLeadMs,
-  storyboardNarrationSpeech,
   type StoryboardDocument,
   type StoryboardMaterial,
   type StoryboardMaterialType,
@@ -62,6 +61,16 @@ export type StoryboardDerivedItem = {
   imageSequenceFrames?: StoryboardImageSequenceFrame[];
   speechId?: string;
   speechIds?: string[];
+  speechLineId?: string;
+  speechMasterItemId?: string;
+  speechNodeId?: string;
+  masterLines?: Array<{
+    lineId: string;
+    shotId: string;
+    text: string;
+    startTime?: number;
+    speakerMode?: "visible" | "offscreen";
+  }>;
   characterId?: string;
   speechKind?: "dialogue" | "narration";
   speakerMode?: "visible" | "offscreen";
@@ -179,10 +188,31 @@ function storyboardHandsOffMotion(next?: StoryboardShot) {
   return next?.continue_previous || (next?.match_previous && next.handoff?.match_action);
 }
 
+export function storyboardSpeechMasterItemID(
+  storyboard: StoryboardDocument,
+  speech: StoryboardSpeech,
+) {
+  if (
+    speech.kind === "narration" ||
+    storyboard.production_plan.voice_mode === "narration"
+  ) {
+    return "master:narration";
+  }
+  const charId = (speech.character_id || "").trim();
+  if (charId) {
+    return `master:char:${charId}`;
+  }
+  const speaker = (speech.offscreen_speaker || "").trim() || speech.id;
+  return `master:offscreen:${speaker}`;
+}
+
 function storyboardShotVideoItems(
   storyboard: StoryboardDocument,
 ) {
   const requiredDurationValues = storyboardRequiredDurationValues(storyboard);
+  const voiceMode = storyboard.production_plan.voice_mode;
+  const usesDialogueAudio =
+    storyboardProductionIncludesVoice(storyboard) && voiceMode === "dialogue";
   return storyboard.shots.map((shot, index) => {
     const captureDuration = storyboardCaptureDuration(shot);
     const { start, end } = storyboardVideoFrameBindings(storyboard.shots, index, storyboard.chapter_boundary?.connection === "continue");
@@ -191,14 +221,40 @@ function storyboardShotVideoItems(
     const mode = next?.match_previous && next.handoff?.match_action ? "first_last" : shot.shot_image_mode;
     const frames = start && !continuationShotID ? [start] : [];
     if (mode === "first_last") frames.push(end);
+    const dependencyItems: StoryboardDerivedSourceItem[] = continuationShotID
+      ? [{ type: "shot", id: continuationShotID }]
+      : [];
+    // Pass ONLY the shot's locked start (and optional end) frame(s) to the video model.
+    // Never append mixed character/scene material stills onto dialogue shots.
+    const referenceItems: StoryboardDerivedSourceItem[] = frames.map((frame) =>
+      storyboardFrameSource(frame.shotId, frame.role),
+    );
+    let speechLineId: string | undefined;
+    let speechMasterItemId: string | undefined;
+    if (usesDialogueAudio) {
+      const visibleDialogue = shot.speech.find(
+        (speech) =>
+          speech.kind === "dialogue" &&
+          speech.speaker_mode !== "offscreen" &&
+          Boolean(speech.text.trim()),
+      );
+      if (visibleDialogue) {
+        speechLineId = visibleDialogue.id;
+        speechMasterItemId = storyboardSpeechMasterItemID(
+          storyboard,
+          visibleDialogue,
+        );
+        dependencyItems.push({ type: "speech", id: speechMasterItemId });
+      }
+    }
     return {
       type: "shot" as const,
       visualContext: storyboardVisualContext(storyboard, storyboardShotMaterials(storyboard, shot)),
       id: shot.id,
       title: "镜头 " + (shot.order || index + 1),
       prompt: storyboardVideoPrompt(storyboard, shot, index),
-      dependencyItems: continuationShotID ? [{ type: "shot" as const, id: continuationShotID }] : [],
-      referenceItems: frames.map((frame) => storyboardFrameSource(frame.shotId, frame.role)),
+      dependencyItems,
+      referenceItems,
       externalReferences: storyboardShotVideoReferences(storyboard, shot),
       paramValues: {
         aspectRatio: storyboard.aspect_ratio,
@@ -210,6 +266,8 @@ function storyboardShotVideoItems(
       shotDuration: captureDuration,
       requiredDurationValues,
       continuityAnchor: shot.continuity_anchor,
+      ...(speechLineId ? { speechLineId } : {}),
+      ...(speechMasterItemId ? { speechMasterItemId } : {}),
     };
   });
 }
@@ -225,7 +283,8 @@ function storyboardPlannedShotImageItems(
   const frames = storyboard.shots.flatMap((shot, index) => {
     const chapterContinues = index === 0 && storyboard.chapter_boundary?.connection === "continue";
     const { start } = storyboardVideoFrameBindings(storyboard.shots, index, chapterContinues);
-    const roles: StoryboardFrameRole[] = start?.shotId === shot.id ? ["start", "end"] : ["end"];
+    const roles: StoryboardFrameRole[] =
+      start?.shotId === shot.id ? ["start", "end"] : ["end"];
     return roles.map((role) => {
       const mode = role === "end" ? "last_frame" : "first_frame";
       const sources = storyboardPlannedShotFrameSources(storyboard, shot, index, role, chapterContinues);
@@ -308,61 +367,83 @@ function ownsMaterial(
     );
 }
 
-function storyboardSpeechItems(storyboard: StoryboardDocument) {
-  const voice = storyboard.narrator_voice.trim();
-  const narrationItems: StoryboardDerivedItem[] = storyboardNarrationSpeech(storyboard)
-    .map(({ speech, shotId }, index) => ({
-      type: "speech",
-      id: speech.id,
-      title: `旁白 ${index + 1}`,
-      prompt: speech.text.trim(),
-      ...(voice ? { paramValues: { voice } } : {}),
-      shotId,
-      speechId: speech.id,
-      speechKind: "narration",
-      startTime: speech.start_time,
-    }));
-  return [...narrationItems, ...storyboard.shots.flatMap((shot, shotIndex) =>
-    shot.speech
-      .filter((speech) => speech.kind === "dialogue" && speech.text.trim())
-      .map((speech, speechIndex) => {
-        const voice = storyboardSpeechVoice(storyboard, speech);
-        return {
-          type: "speech" as const,
-          id: speech.id,
-          title: storyboardSpeechTitle(
-            storyboard,
-            speech,
-            shot.order || shotIndex + 1,
-            speechIndex,
-          ),
-          prompt: speech.text.trim(),
-          ...(voice ? { paramValues: { voice } } : {}),
-          shotId: shot.id,
-          speechId: speech.id,
-          characterId: speech.character_id,
-          speechKind: speech.kind,
-          speakerMode: speech.speaker_mode,
-          startTime: speech.start_time,
-          shotDuration: shot.duration,
-        };
-      }),
-  )];
-}
+function storyboardSpeechItems(storyboard: StoryboardDocument): StoryboardDerivedItem[] {
+  type MasterBucket = {
+    id: string;
+    title: string;
+    voice: string;
+    kind: "dialogue" | "narration";
+    characterId?: string;
+    lines: NonNullable<StoryboardDerivedItem["masterLines"]>;
+  };
+  const buckets = new Map<string, MasterBucket>();
+  const order: string[] = [];
+  const narratorVoice = storyboard.narrator_voice.trim();
+  const voiceMode = storyboard.production_plan.voice_mode;
 
-function storyboardSpeechVoice(
-  storyboard: StoryboardDocument,
-  speech: StoryboardSpeech,
-) {
-  if (speech.kind === "narration") {
-    return storyboard.narrator_voice.trim();
+  for (const shot of storyboard.shots) {
+    for (const speech of shot.speech) {
+      const text = speech.text.trim();
+      if (!text) continue;
+      const masterId = storyboardSpeechMasterItemID(storyboard, speech);
+      const isNarration = masterId === "master:narration" || voiceMode === "narration";
+      let bucket = buckets.get(masterId);
+      if (!bucket) {
+        let title = "旁白配音母带";
+        let voice = narratorVoice;
+        let characterId: string | undefined;
+        if (!isNarration) {
+          characterId = (speech.character_id || "").trim() || undefined;
+          const actor = characterId
+            ? storyboard.materials.find(
+                (material) =>
+                  material.type === "character" && material.id === characterId,
+              )
+            : undefined;
+          const label = actor?.name || speech.offscreen_speaker || "角色";
+          title = `${label} 配音母带`;
+          voice = (actor?.voice || "").trim() || narratorVoice;
+        }
+        bucket = {
+          id: masterId,
+          title,
+          voice,
+          kind: isNarration ? "narration" : "dialogue",
+          characterId,
+          lines: [],
+        };
+        buckets.set(masterId, bucket);
+        order.push(masterId);
+      }
+      bucket.lines.push({
+        lineId: speech.id,
+        shotId: shot.id,
+        text,
+        startTime: speech.start_time,
+        speakerMode: speech.speaker_mode,
+      });
+    }
   }
-  return (
-    storyboard.materials.find(
-      (material) =>
-        material.type === "character" && material.id === speech.character_id,
-    )?.voice || ""
-  ).trim();
+
+  return order.map((masterId) => {
+    const bucket = buckets.get(masterId)!;
+    return {
+      type: "speech",
+      id: bucket.id,
+      title: bucket.title,
+      prompt: bucket.lines.map((line) => line.text).join("\n\n"),
+      paramValues: {
+        speechMode: "单人配音",
+        language: "中文",
+        speed: "标准",
+        ...(bucket.voice ? { voice: bucket.voice } : {}),
+      },
+      speechIds: bucket.lines.map((line) => line.lineId),
+      masterLines: bucket.lines,
+      ...(bucket.characterId ? { characterId: bucket.characterId } : {}),
+      speechKind: bucket.kind,
+    };
+  });
 }
 
 function storyboardSubtitleItems(storyboard: StoryboardDocument) {
@@ -387,21 +468,6 @@ function storyboardSubtitleItems(storyboard: StoryboardDocument) {
       },
     ];
   });
-}
-
-function storyboardSpeechTitle(
-  storyboard: StoryboardDocument,
-  speech: StoryboardSpeech,
-  shotOrder: number,
-  speechIndex: number,
-) {
-  if (speech.kind === "narration") {
-    return `镜头 ${shotOrder} 旁白 ${speechIndex + 1}`;
-  }
-  const character = storyboard.materials.find(
-    (item) => item.type === "character" && item.id === speech.character_id,
-  );
-  return `镜头 ${shotOrder} ${character?.name || speech.offscreen_speaker || "角色"}配音`;
 }
 
 function storyboardVisualContext(storyboard: StoryboardDocument, materials: StoryboardMaterial[]) {
@@ -548,18 +614,35 @@ function storyboardVideoPrompt(
             return `${speech.start_time}秒，${speaker}（${speech.kind === "narration" || speech.speaker_mode === "offscreen" ? "画外" : "出镜"}）：${speech.text}${voice ? `；声线：${voice}` : ""}`;
           }),
         ]
-      : storyboardProductionIncludesVoice(storyboard)
-        ? [
-            "声音方式：独立配音（仅保留环境底声与动作音效，严禁生成人声对白）",
-            ...shot.speech
-              .filter((speech) => speech.text.trim() && speech.kind === "dialogue" && speech.speaker_mode !== "offscreen")
-              .map((speech) => {
-                const actor = storyboard.materials.find((material) => material.id === speech.character_id);
-                const speaker = actor?.name || speech.offscreen_speaker || speech.character_id;
-                return `${speech.start_time}秒，${speaker}自然做无声说话口型（不发人声）`;
-              }),
-          ]
-        : []),
+      : storyboardProductionIncludesVoice(storyboard) &&
+          storyboard.production_plan.voice_mode === "dialogue"
+        ? (() => {
+            const visible = shot.speech.filter(
+              (speech) =>
+                speech.text.trim() &&
+                speech.kind === "dialogue" &&
+                speech.speaker_mode !== "offscreen",
+            );
+            return visible.length > 0
+              ? [
+                  "声音方式：角色对白音频驱动（画面一开始立刻自然开口说完整台词，不要提前沉默停顿，边说边做自然动作与表情，后期自动 ADR 替换原声）",
+                  ...visible.map((speech) => {
+                    const actor = storyboard.materials.find(
+                      (material) => material.id === speech.character_id,
+                    );
+                    const speaker =
+                      actor?.name ||
+                      speech.offscreen_speaker ||
+                      speech.character_id;
+                    return `${speaker}出镜清晰说出：「${speech.text.trim()}」`;
+                  }),
+                ]
+              : ["声音方式：空镜/反应静音镜头（人物闭口不说话，仅做眼神与神态表演）"];
+          })()
+        : storyboardProductionIncludesVoice(storyboard) &&
+            storyboard.production_plan.voice_mode === "narration"
+          ? ["声音方式：全片旁白配音（画面角色全程闭口不说话、不对口型，只做肢体与表情表演）"]
+          : []),
   ]);
 }
 
