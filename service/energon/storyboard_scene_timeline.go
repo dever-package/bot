@@ -370,6 +370,10 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 		from, fromOK := numberValue(move["start_time"])
 		through, throughOK := numberValue(move["end_time"])
 		duration := float64(duration)
+		if fromOK && throughOK && fromSecond > 0 && from >= fromSecond && through > from && through <= cutSecond {
+			from = math.Round((from-fromSecond)*1000) / 1000
+			through = math.Round((through-fromSecond)*1000) / 1000
+		}
 		route := requiredString(move, "route")
 		if !fromOK || !throughOK || from < 0 || through <= from || through > duration || route == "" {
 			return fmt.Errorf("运镜须指定本镜 0 至 %g 秒内的起止时间和路线", duration)
