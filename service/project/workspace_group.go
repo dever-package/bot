@@ -3,6 +3,8 @@ package project
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 
 	teammodel "github.com/dever-package/bot/model/team"
@@ -462,6 +464,8 @@ func (s WorkspaceService) executeCanvasGroupNodeBatch(
 		}
 	}
 
+	sheetBatches := storyboardSheetBatches(req.Canvas, runnableNodes)
+	sheetFrames := map[string]string{}
 	completed := make(chan canvasRunnableNodeResult, canvasGroupExecutionParallel)
 	active := 0
 	var stopPayload map[string]any
@@ -528,7 +532,33 @@ func (s WorkspaceService) executeCanvasGroupNodeBatch(
 			}
 			// Results are append-only; each node sees the completed prefix at dispatch.
 			snapshot := results[:len(results):len(results)]
+			for i, batch := range sheetBatches {
+				// Resume and partial retries may already have materialized a frame.
+				batch.members = slices.DeleteFunc(batch.members, func(m storyboardSheetMember) bool { return !pending[m.node.ID] })
+				sheetBatches[i] = batch
+				if len(batch.members) < 2 {
+					continue
+				}
+				if !batch.ready(req, plan, pending, statusByID, nodeByID) {
+					// Other scene members can still be waiting for their material references.
+					batch.members = slices.DeleteFunc(slices.Clone(batch.members), func(m storyboardSheetMember) bool {
+						return !slices.ContainsFunc(ready, func(n canvasRunNode) bool { return n.ID == m.node.ID })
+					})
+					if len(batch.members) < 2 {
+						continue
+					}
+				}
+				sheetBatches[i].members = slices.DeleteFunc(slices.Clone(sheetBatches[i].members), func(m storyboardSheetMember) bool {
+					return slices.ContainsFunc(batch.members, func(n storyboardSheetMember) bool { return n.node.ID == m.node.ID })
+				})
+				if err := batch.collect(sheetFrames, func(b storyboardSheetBatch) ([]string, error) {
+					return s.renderStoryboardSheet(ctx, req, run, b, snapshot)
+				}); err != nil {
+					slog.WarnContext(ctx, "分镜宫格生成失败，恢复逐镜首帧", "run_id", run.ID, "shots", len(batch.members), "error", err)
+				}
+			}
 			for _, node := range ready[:min(len(ready), canvasGroupExecutionParallel-active)] {
+				node.storyboardSheetFrame = sheetFrames[node.ID]
 				delete(pending, node.ID)
 				active++
 				go func() {

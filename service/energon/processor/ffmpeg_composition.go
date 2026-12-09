@@ -91,6 +91,7 @@ type ffmpegCompositionSubtitle struct {
 }
 
 type ffmpegCompositionTransition struct {
+	MatchColor           bool   `json:"match_color"`
 	Type                 string `json:"type"`
 	DurationMS           int    `json:"duration_ms"`
 	SoundLeadMS          int    `json:"sound_lead_ms"`
@@ -107,6 +108,7 @@ type ffmpegCompositionSettings struct {
 }
 
 type ffmpegPreparedClip struct {
+	ColorFilter             string
 	Clip                    ffmpegCompositionClip
 	VisualVideoInputIndex   int
 	OriginalAudioInputIndex int
@@ -310,6 +312,9 @@ func buildFFmpegLocalCompositionArgs(
 			p.FadeTail = true
 			n.FadeHead = true
 		}
+	}
+	if err := prepareFFmpegColorMatches(ctx, prepared); err != nil {
+		return nil, "", err
 	}
 	if resolution == "" {
 		resolution, err = ffmpegCompositionAutoResolution(prepared[0])
@@ -882,7 +887,7 @@ func buildFFmpegCompositionFilters(
 			videoPadFilter,
 			formatFFmpegSeconds(clip.Clip.SourceStart),
 			formatFFmpegSeconds(clip.Duration),
-			ffmpegCompositionVideoNormalizeFilter(clip.VisualProbe, resolution, fps),
+			ffmpegCompositionVideoNormalizeFilter(clip.VisualProbe, resolution, fps)+clip.ColorFilter,
 			index,
 		))
 		filters = appendFFmpegCompositionClipAudioFilters(filters, clips, index)

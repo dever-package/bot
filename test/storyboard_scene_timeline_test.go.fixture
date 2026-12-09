@@ -66,7 +66,7 @@ func TestStoryboardSceneTimelineKeepsVisibleRespondent(t *testing.T) {
 	if line := speech[3].(map[string]any); line["kind"] != "dialogue" || line["character_id"] != "" || line["start_time"] != 4.5 {
 		t.Fatalf("unbound offscreen dialogue was reassigned: %v", line)
 	}
-	prompt := storyboardNativeAudioPrompt(storyboardProductionContext{}, map[string]any{"speech": speech})
+	prompt := storyboardNativeAudioPrompt(storyboardProductionContext{}, map[string]any{"speech": speech}, "")
 	for _, want := range []string{"father（出镜对白", "daughter（出镜对白", "parent（画外对白", "隔壁摊主（画外对白", "关门轻点！"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("missing %q in %s", want, prompt)
@@ -917,5 +917,25 @@ func TestStoryboardSceneTimelineStagesPropInLaterOpening(t *testing.T) {
 	ids := storyboardStringItems(opening["material_ids"])
 	if len(ids) != 1 || ids[0] != "cup" || requiredString(mapField(opening, "continuity_state"), "entry") != "茶杯在窗台上" {
 		t.Fatalf("wrong later staging: %+v", opening)
+	}
+}
+
+func TestStoryboardSceneTimelinePropScaleAndNativeAccent(t *testing.T) {
+	shot := map[string]any{"material_ids": []any{"watch"}, "match_previous": true, "start_framing": "手握怀表", "speech": []any{map[string]any{"kind": "dialogue", "text": "几点了？", "character_id": "actor"}}}
+	ctx := storyboardProductionContext{materials: map[string]map[string]any{"watch": {"type": "prop"}, "actor": {"type": "character"}}}
+	image := storyboardShotImageProductionPrompt(ctx, shot, "start", "first_frame", "")
+	video := storyboardShotVideoProductionPrompt(ctx, shot, "first_frame", "", "", true, storyboardCutPoints{})
+	for _, p := range []string{image, video} {
+		if !strings.Contains(p, "五官、桌面的物理比例") {
+			t.Fatal(p)
+		}
+	}
+	if !strings.Contains(image, "曝光") || !strings.Contains(video, "大陆标准普通话") {
+		t.Fatal(image, video)
+	}
+	for _, custom := range []string{"用四川话演", "保持台湾腔"} {
+		if strings.Contains(storyboardNativeAudioPrompt(ctx, shot, custom), "大陆标准普通话") {
+			t.Fatal(custom)
+		}
 	}
 }

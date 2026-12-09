@@ -162,6 +162,7 @@ function storyboardAudioCut(storyboard: StoryboardDocument, index: number, clip:
   const cut: VideoComposeClip["transitionToNext"] = { type: "none", durationMs: 0 };
   const incoming = storyboard.shots[index + 1];
   if (!next || next.id !== incoming?.id) return cut;
+  if ((incoming.continue_previous || incoming.match_previous) && !incoming.continuity_state?.time_jump) cut.matchColor = true;
   if (incoming.continue_previous) cut.seamlessContinuation = true;
   if (!storyboardProductionUsesNativeAudio(storyboard) || hasExternalVoice || (!incoming.match_previous && !incoming.continue_previous)) return cut;
   if ([clip, next].some(item => item.duration < 1 || item.sourceStart || item.originalVolume <= 0 || item.adrAlign || item.speechTracks.length ||

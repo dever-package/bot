@@ -202,12 +202,12 @@ func TestStoryboardBoundFramesLeaveSetDressingToImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"走到桌边，动作自然", "木盒随右手向前移动", "右手穿过桌沿", "中景固定机位", "短发，深色外套", "放在桌面上的物件", "不生成字幕"} {
+	for _, required := range []string{"走到桌边，动作自然", "木盒随右手向前移动", "右手穿过桌沿", "中景固定机位", "短发，深色外套", "放在桌面上的物件", "不生成字幕", "与人手、五官、桌面的物理比例"} {
 		if !strings.Contains(video.Prompt, required) {
 			t.Fatalf("missing motion or identity %q: %s", required, video.Prompt)
 		}
 	}
-	for _, redundant := range []string{"有门窗和桌子的室内", "本镜素材设定", "画面占比不代表对象间真实大小"} {
+	for _, redundant := range []string{"有门窗和桌子的室内", "本镜素材设定"} {
 		if strings.Contains(video.Prompt, redundant) {
 			t.Fatalf("hard endpoint pair repeated static direction %q", redundant)
 		}

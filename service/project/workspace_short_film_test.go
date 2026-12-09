@@ -385,7 +385,7 @@ func TestCanvasShortFilmNativeCutRefresh(t *testing.T) {
 	assertHard := func() {
 		t.Helper()
 		got := refresh()
-		if len(got) != 2 || got["type"] != "none" {
+		if len(got) != 3 || got["type"] != "none" || got["match_color"] != true {
 			t.Fatalf("unexpected auto transition: %v", got)
 		}
 	}

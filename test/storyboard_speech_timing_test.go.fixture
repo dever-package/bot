@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image/jpeg"
 	"math"
 	"os"
@@ -943,5 +944,57 @@ func TestStoryboardContinuityClickRampInRenderedAudio(t *testing.T) {
 	}
 	if peak(.998) > .035 || peak(1) > .035 || peak(.97) < .07 || peak(1.02) < .07 {
 		t.Fatalf("unexpected edge envelope: %v %v %v %v", peak(.97), peak(.998), peak(1), peak(1.02))
+	}
+}
+
+func TestStoryboardContinuityRenderedSceneColorMatch(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(ctx, "ffmpeg", append([]string{"-v", "error"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	var clips []ffmpegCompositionClip
+	for i, color := range []string{"0x707070", "0x8b7972"} {
+		path := filepath.Join(dir, fmt.Sprintf("source%d.mp4", i))
+		run("-f", "lavfi", "-i", "color=c="+color+":s=96x64:r=25:d=1", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:v", "libx264", "-c:a", "aac", path)
+		clips = append(clips, ffmpegCompositionClip{VisualVideo: path, OriginalAudio: path, OriginalVolume: 1, Duration: 1})
+	}
+	measure := func(path string, start float64) [3]float64 {
+		v, err := sampleFFmpegColor(ctx, ffmpegPreparedClip{Clip: ffmpegCompositionClip{SourceStart: start}, VisualVideoPath: path, Duration: .4}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	render := func(name string) ([3]float64, string) {
+		path := filepath.Join(dir, name+".mp4")
+		args, mode, err := buildFFmpegLocalCompositionArgs(ctx, dir, path, "ffprobe", ffmpegComposition{Clips: clips})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(args...)
+		a, b := measure(path, .6), measure(path, 1)
+		for i := range b {
+			b[i] = math.Abs(a[i] - b[i])
+		}
+		return b, mode
+	}
+	before, mode := render("plain")
+	if mode != ffmpegCompositionModeStreamCopy {
+		t.Fatal(mode)
+	}
+	clips[0].TransitionToNext = ffmpegCompositionTransition{MatchColor: true, Type: "none"}
+	after, mode := render("matched")
+	t.Logf("YUV seam differences before %v after %v", before, after)
+	if mode == ffmpegCompositionModeStreamCopy {
+		t.Fatal(mode)
+	}
+	for i := range before {
+		if before[i] < 2 || after[i] > before[i]*.5 {
+			t.Fatal(before, after)
+		}
 	}
 }

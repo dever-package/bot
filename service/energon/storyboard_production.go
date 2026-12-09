@@ -2,9 +2,11 @@ package energon
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	botmodel "github.com/dever-package/bot/model/energon"
 )
@@ -377,6 +379,13 @@ func storyboardMaterialProductionRule(materialType string) string {
 	}
 }
 
+func storyboardPropScale(context storyboardProductionContext, shot map[string]any) string {
+	if len(storyboardStringItems(shot["material_ids"])) == 0 && len(storyboardStringItems(shot["reference_keys"])) == 0 && len(context.references) == 0 {
+		return ""
+	}
+	return "道具参考图仅用于外观、材质与细节参考，参考图的画面占比不代表对象间真实大小；手持或摆放时必须严格遵循现实中与人手、五官、桌面的物理比例，严禁为了看清表盘、文字或图案而把小物件画大。"
+}
+
 func storyboardShotImageProductionPrompt(
 	context storyboardProductionContext,
 	shot map[string]any,
@@ -405,6 +414,7 @@ func storyboardShotImageProductionPrompt(
 	}
 	parts := []string{
 		fmt.Sprintf("生成镜头 %s 的单张%s", storyboardProductionShotOrder(shot), frameLabel),
+		storyboardPropScale(context, shot),
 		storyboardProductionClause("静态构图", framing),
 		storyboardProductionClause(stateLabel, state),
 	}
@@ -433,7 +443,7 @@ func storyboardShotImageProductionPrompt(
 		parts = append(parts, "按指定景别裁切，素材设定不要求完整入画，不为展示素材而扩大取景")
 	}
 	if !isEnd && shot["match_previous"] == true {
-		parts = append(parts, "沿用参考画面中仍适用的人物、道具、光线和空间关系，按本镜首帧构图重新取景")
+		parts = append(parts, "沿用参考画面中仍适用的人物、道具与空间关系，按本镜首帧构图重新取景。严格继承同场既有画面的曝光度、色温、暗部层次和对比度，不擅自提亮或拉高饱和度。")
 	}
 	parts = append(parts, storyboardProductionVisualStyle(context), storyboardProductionMaterialClause(context, shot, false, nil))
 	parts = append(parts,
@@ -507,7 +517,7 @@ func storyboardShotVideoProductionPrompt(
 			storyboardProductionClause("开场构图", requiredString(shot, "start_framing")), storyboardProductionClause("运镜", requiredString(shot, "camera_instruction")),
 			storyboardProductionClause("空间关系", requiredString(shot, "spatial_layout")), firstStoryboardText(editablePrompt, action),
 			storyboardProductionClause("结束状态", requiredString(mapField(shot, "continuity_state"), "exit")), storyboardProductionClause("现场声", points.sound),
-			storyboardDialogueAudioDrivenPrompt(context, shot), storyboardProductionDurationClause(shot))
+			storyboardPropScale(context, shot), storyboardDialogueAudioDrivenPrompt(context, shot), storyboardProductionDurationClause(shot))
 	}
 	parts := []string{}
 	if points.matchAction {
@@ -580,9 +590,7 @@ func storyboardShotVideoProductionPrompt(
 		storyboardProductionMaterialClause(context, shot, hasStart, points.previousMaterials, action, end, editablePrompt),
 		storyboardProductionReferenceClause(context, storyboardStringItems(shot["reference_keys"])),
 	)
-	if !hasStart {
-		parts = append(parts, "参考图画面占比不代表对象间真实大小，保持设定的相对尺度稳定与接触关系。")
-	}
+	parts = append(parts, storyboardPropScale(context, shot))
 	if referenceMode == botmodel.ReferenceModeReferences || referenceMode == botmodel.ReferenceModeTransition {
 		if !continues {
 			parts = append(parts, storyboardProductionClause("开场构图", requiredString(shot, "start_framing")))
@@ -592,7 +600,7 @@ func storyboardShotVideoProductionPrompt(
 		}
 	}
 	if nativeAudio && context.workType != botmodel.StoryboardWorkTypeMV {
-		parts = append(parts, storyboardNativeAudioPrompt(context, shot))
+		parts = append(parts, storyboardNativeAudioPrompt(context, shot, editablePrompt))
 	} else if context.voiceMode == botmodel.StoryboardVoiceModeDialogue && context.workType != botmodel.StoryboardWorkTypeMV {
 		parts = append(parts, storyboardDialogueAudioDrivenPrompt(context, shot))
 	} else if context.voiceMode == botmodel.StoryboardVoiceModeNarration && context.workType != botmodel.StoryboardWorkTypeMV {
@@ -610,7 +618,13 @@ func storyboardShotVideoProductionPrompt(
 	return storyboardProductionJoin(parts...)
 }
 
-func storyboardNativeAudioPrompt(context storyboardProductionContext, shot map[string]any) string {
+var storyboardAccent = regexp.MustCompile("方言|口音|外语|粤语|粤普|广东话|四川话|川话|上海话|沪语|闽南|客家|东北话|北京话|京片子|陕西话|河南话|台湾腔|台湾话|台灣腔|港台腔|港腔|英语|英文|日语|法语|韩语|德语|俄语|腔调|译制腔|播音腔")
+
+func storyboardChineseSpeech(text string) bool {
+	return strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 && strings.IndexFunc(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana, unicode.Hangul) }) < 0
+}
+
+func storyboardNativeAudioPrompt(context storyboardProductionContext, shot map[string]any, editablePrompt string) string {
 	parts := []string{"原声只录人声和表演声，无背景音乐或环境底声。"}
 	if requiredString(mapField(shot, "handoff"), "sound_cue") != "" {
 		parts[0] = "原声按指定的现场声音收音，无背景音乐。"
@@ -632,6 +646,9 @@ func storyboardNativeAudioPrompt(context storyboardProductionContext, shot map[s
 			if requiredString(line, "speaker_mode") == "offscreen" {
 				mode = "画外对白，说话人不因此入画，画内人物不代说"
 			}
+		}
+		if storyboardChineseSpeech(text) && !storyboardAccent.MatchString(strings.Join([]string{voice, editablePrompt, requiredString(shot, "video_prompt"), requiredString(shot, "description"), requiredString(mapField(shot, "prompt_overrides"), "video")}, " ")) {
+			mode += "；中文对白必须使用地道中国大陆标准普通话，自然日常松弛口语发声，严禁台湾腔、港台腔、外国人口音或译制片播音腔；同一角色跨镜保持音色、年龄感与语速稳定"
 		}
 		if voice != "" {
 			mode += "；声音设定：" + voice

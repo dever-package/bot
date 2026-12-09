@@ -149,6 +149,7 @@ export type VideoComposeClip = {
     reactionCut?: boolean;
     matchAmbientLevel?: boolean;
     seamlessContinuation?: boolean;
+    matchColor?: boolean;
   };
 };
 
@@ -340,6 +341,7 @@ function normalizeVideoComposeClip(value: unknown): VideoComposeClip | null {
     transitionToNext: {
       type: transitionType,
       ...(transitionType === "none" && booleanValue(transition.carryRoomTone ?? transition.carry_room_tone) ? {carryRoomTone: true, ...(booleanValue(transition.reactionCut ?? transition.reaction_cut) ? { reactionCut: true } : {})} : {}),
+      ...(transitionType === "none" && booleanValue(transition.matchColor ?? transition.match_color) ? { matchColor: true } : {}),
       ...(transitionType === "none" && booleanValue(transition.seamlessContinuation ?? transition.seamless_continuation) ? { seamlessContinuation: true } : {}),
       ...(transitionType === "none" && booleanValue(transition.matchAmbientLevel ?? transition.match_ambient_level) ? { matchAmbientLevel: true } : {}),
       ...(transitionType === "none" && soundLeadMs >= 100 ? { soundLeadMs } : {}),

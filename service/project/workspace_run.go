@@ -36,6 +36,7 @@ type CanvasRunRequest struct {
 }
 
 type canvasRunNode struct {
+	storyboardSheetFrame          string
 	ID                            string
 	Type                          string
 	Title                         string
@@ -821,17 +822,22 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 			return canvasNodeRunPayload(req, run, node, nodeRunID, result), err
 		}
 	}
-	result, err := s.runCanvasPowerRequests(
-		ctx,
-		projectID,
-		req,
-		run,
-		node,
-		nodeRunID,
-		input,
-		params,
-		mediaReferences,
-	)
+	var result map[string]any
+	if node.storyboardSheetFrame != "" {
+		result = map[string]any{"status": teammodel.RunStatusSuccess, "output": map[string]any{"images": []string{node.storyboardSheetFrame}}}
+	} else {
+		result, err = s.runCanvasPowerRequests(
+			ctx,
+			projectID,
+			req,
+			run,
+			node,
+			nodeRunID,
+			input,
+			params,
+			mediaReferences,
+		)
+	}
 	if err != nil {
 		if stage != nil {
 			result = cloneInput(result)

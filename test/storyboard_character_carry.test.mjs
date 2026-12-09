@@ -446,7 +446,7 @@ test("接点有同期台词就不用环境声渐接，也不叠加独立配音",
   assert.deepEqual(plain(composition.clips.map((clip) => clip.visualVideo.assetId)), [21, 22]);
   assert.ok(composition.clips.every((clip) => clip.originalVolume === 1 && !clip.speechTracks.length && !clip.subtitleTracks.length));
   assert.equal(composition.audioTracks.length, 0);
-  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0, carryRoomTone: true, matchAmbientLevel: true });
+  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0, matchColor: true, carryRoomTone: true, matchAmbientLevel: true });
   composition.clips[0].transitionToNext = { type: "crossfade", durationMs: 700 };
   const refreshed = storyboardVideoComposition({ storyboard: parsed, sourceNodeId: "board", nodes, current: composition });
   assert.deepEqual(plain(refreshed.clips[0].transitionToNext), { type: "crossfade", durationMs: 700 });
@@ -464,12 +464,12 @@ test("同场五秒续拍保留原声音轨，不自动添加重叠或改动台�
   const input = { storyboard: document, sourceNodeId: "board", nodes: [] };
   const composition = storyboardVideoComposition(input);
   assert.deepEqual(plain(composition.clips.map((clip) => clip.duration)), [5, 5]);
-  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0, carryRoomTone: true, matchAmbientLevel: true, seamlessContinuation: true });
+  assert.deepEqual(plain(composition.clips[0].transitionToNext), { type: "none", durationMs: 0, matchColor: true, carryRoomTone: true, matchAmbientLevel: true, seamlessContinuation: true });
   assert.ok(composition.clips.every((clip) => clip.originalVolume === 1 && !clip.speechTracks.length && !clip.subtitleTracks.length));
   const items = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items;
   assert.ok(!items(document)[0].prompt.includes("结束前 200 毫秒只延续底声"));
   document.shots[1].speech[0].start_time = 0.1;
-  assert.deepEqual(plain(storyboardVideoComposition(input).clips[0].transitionToNext), { type: "none", durationMs: 0, carryRoomTone: true, matchAmbientLevel: true, seamlessContinuation: true });
+  assert.deepEqual(plain(storyboardVideoComposition(input).clips[0].transitionToNext), { type: "none", durationMs: 0, matchColor: true, carryRoomTone: true, matchAmbientLevel: true, seamlessContinuation: true });
   assert.ok(!items(document)[0].prompt.includes("结束前 200 毫秒只延续底声"));
 });
 
@@ -622,12 +622,12 @@ test("原声反应切与声音提前只用于可用的相邻镜头，刷新保�
   lead.clips[0].transitionToNext=hard;assert.deepEqual(plain(project(lead).clips[0].transitionToNext),hard);
   for(const flag of ["match_action","continue_previous"]) {
     if(flag==="match_action") next.handoff.match_action=true; else next.continue_previous=true;
-    assert.deepEqual(plain(project().clips[0].transitionToNext),{...hard,carryRoomTone:true,matchAmbientLevel:true,...(flag==="continue_previous"?{seamlessContinuation:true}:{})});
+    assert.deepEqual(plain(project().clips[0].transitionToNext),{...hard,matchColor:true,carryRoomTone:true,matchAmbientLevel:true,...(flag==="continue_previous"?{seamlessContinuation:true}:{})});
     next.handoff.match_action=false;next.continue_previous=false;
   }
   const subtitled=project();subtitled.clips[1].subtitleTracks.push({id:"manual",source:"caption",text:"雨",startTime:0,endTime:1});
   assert.equal(project(subtitled).clips[0].transitionToNext.soundLeadMs,300);
-  doc.production_plan.voice_mode="dialogue";assert.deepEqual(plain(project().clips[0].transitionToNext),hard);
+  doc.production_plan.voice_mode="dialogue";assert.deepEqual(plain(project().clips[0].transitionToNext),{...hard,matchColor:true});
 });
 
 test("短片和短剧按类型解码配音，旧短片保留显式对白", () => {
@@ -651,4 +651,16 @@ test("分镜按配音方案派生本集配音且默认关闭字幕", () => {
     assert.equal(spec.enabled(doc),mode === "dialogue" || mode === "narration");
     assert.equal(storyboardVideoComposition({storyboard:doc,sourceNodeId:"board",nodes:[]}).clips[0].subtitleTracks.length,0);
   }
+});
+
+test("中文原声使用大陆普通话，尊重角色方言与外语台词", () => {
+  const doc = storyboard([{ id: "line", material_ids: ["owner", "shop"], speech: [{ id: "s", kind: "dialogue", character_id: "owner", speaker_mode: "visible", text: "你来了。", start_time: 0, subtitle_enabled: false, subtitle_text: "" }] }]);
+  doc.production_plan.voice_mode = "native";
+  const prompt = () => STORYBOARD_DERIVED_GROUP_SPECS.find(spec => spec.key === "shots").items(doc)[0].prompt;
+  assert.match(prompt(), /中国大陆标准普通话/);
+  doc.materials.find(material => material.id === "owner").voice = "粤语";
+  assert.doesNotMatch(prompt(), /中国大陆标准普通话/);
+  doc.materials.find(material => material.id === "owner").voice = "";
+  doc.shots[0].speech[0].text = "Hello!";
+  assert.doesNotMatch(prompt(), /中国大陆标准普通话/);
 });

@@ -573,7 +573,12 @@ function storyboardVideoPrompt(
             const actor = storyboard.materials.find((material) => material.id === speech.character_id);
             const speaker = speech.kind === "narration" ? "旁白" : actor?.name || speech.offscreen_speaker || speech.character_id;
             const voice = speech.kind === "narration" ? storyboard.narrator_voice : actor?.voice;
-            return `${speech.start_time}秒，${speaker}（${speech.kind === "narration" || speech.speaker_mode === "offscreen" ? "画外" : "出镜"}）：${speech.text}${voice ? `；声线：${voice}` : ""}`;
+            const customAccent = /方言|口音|外语|粤语|粤普|广东话|四川话|川话|上海话|沪语|闽南|客家|东北话|北京话|京片子|陕西话|河南话|台湾腔|台湾话|台灣腔|港台腔|港腔|英语|英文|日语|法语|韩语|德语|俄语|腔调|译制腔|播音腔/.test([voice, motion, shot.description].join(" "));
+            const chinese = /\p{Script=Han}/u.test(speech.text) && !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(speech.text);
+            const standard = chinese && !customAccent
+              ? "；中文对白必须使用地道中国大陆标准普通话，自然日常松弛口语发声，严禁台湾腔、港台腔、外国人口音或译制片播音腔；同一角色跨镜保持音色、年龄感与语速稳定"
+              : "";
+            return `${speech.start_time}秒，${speaker}（${speech.kind === "narration" || speech.speaker_mode === "offscreen" ? "画外" : "出镜"}）：${speech.text}${voice ? `；声线：${voice}` : ""}` + standard;
           }),
         ]
       : storyboardProductionIncludesVoice(storyboard) &&

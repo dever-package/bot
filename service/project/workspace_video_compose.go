@@ -213,6 +213,9 @@ func applyStoryboardAudioCuts(clips, audioTracks []any, document map[string]any,
 		if document == nil {
 			// A runtime snapshot can contain only materialized nodes. Its generated baseline already records the plan.
 			if generated && old != nil && nextBaseline[id] == textValue(next["id"]) {
+				if boolValue(firstPresent(mapValue(old)["match_color"], mapValue(old)["matchColor"])) {
+					cut["match_color"] = true
+				}
 				if nativePair {
 					clip["transition_to_next"] = old
 					prior["transition_to_next"] = old
@@ -232,6 +235,9 @@ func applyStoryboardAudioCuts(clips, audioTracks []any, document map[string]any,
 			continue
 		}
 		continues := boolValue(incoming["continue_previous"])
+		if (continues || boolValue(incoming["match_previous"])) && textValue(valueAtPath(incoming, "continuity_state", "time_jump")) == "" {
+			cut["match_color"] = true
+		}
 		if continues {
 			cut["seamless_continuation"] = true
 		}
@@ -805,6 +811,9 @@ func resolveCanvasVideoTransition(label string, raw map[string]any) (map[string]
 		return nil, fmt.Errorf("%s的转场时长必须在 0.1 到 5 秒之间", label)
 	}
 	transition := map[string]any{"type": transitionType, "duration_ms": durationMS}
+	if transitionType == botprotocol.VideoTransitionNone && boolValue(firstPresent(raw["match_color"], raw["matchColor"])) {
+		transition["match_color"] = true
+	}
 	if transitionType == botprotocol.VideoTransitionNone && boolValue(firstPresent(raw["seamless_continuation"], raw["seamlessContinuation"])) {
 		transition["seamless_continuation"] = true
 	}

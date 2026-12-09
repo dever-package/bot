@@ -64,7 +64,8 @@ const storyboardCommonShotRules = `分镜规划：
 
 `
 
-const storyboardMaterialRules = `素材与空间：
+const storyboardMaterialRules = `每个 prop.prompt 明确相对人体、手掌或环境的实际尺寸，例如直径约 4–5 厘米、小于半个掌心，或标准 A4 文件大小。中文角色声线保留明确的方言和语言要求；未指定时在原声设定中记录大陆标准普通话的年龄感、音色、自然口语节奏。
+素材与空间：
 - style_prompt 只写统一的媒介、画风、色彩、质感和光线；不混入人物、剧情或单镜构图。visual_mode 为 photoreal 或 stylized；aspect_ratio 全片一致，只能使用系统允许的值。
 - materials 按 character、scene、prop 分别建立当前需要的素材，独立主体分别定义。同一人物、生物、地点或剧情物件跨镜复用同一个 id；material.prompt 只记录该素材的稳定外观、结构和必要尺度，不夹带其他素材或独立素材图构图。多角色同片出场时，各角色必须在发型、发色、服装配色、面料款式与配饰上形成鲜明视觉对比（严禁两名角色穿同色系或相近款式服装），且全部使用具体可复现的固定外观锚点，不用空泛形容词。角色 prompt 严禁夹带已有独立 prop 或手持道具（避免人物图与道具图叠加多出一份）；道具 prompt 严禁写死开合、手持、放置等单镜瞬时状态。只有贯穿多镜、剧情关键或用户提供了参考图的物件/产品才单独建立 prop 素材；普通随身小物或仅局部出现的一次性物件直接写进场景和镜头描述，不单独建立 prop 素材。
 - 输入含 storyboard_materials 时，它是全片已确定的角色、场景和道具设定。本段出现其中的人物、地点或道具时，必须原样使用它的 id、type 和 name 建立 materials，prompt 沿用其设定中的稳定外观，不得为同一对象另建新 id 或改名；本段没有出现的设定不写入 materials，设定之外的新对象才新建素材。

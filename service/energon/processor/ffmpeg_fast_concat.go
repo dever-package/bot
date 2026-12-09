@@ -54,6 +54,9 @@ func canFFmpegFastConcat(clips []ffmpegPreparedClip, resolution string, fps int)
 		return false
 	}
 	for index, clip := range clips {
+		if clip.ColorFilter != "" {
+			return false
+		}
 		if len(clip.SpeechTracks) > 0 || len(clip.Clip.SubtitleTracks) > 0 {
 			return false
 		}
