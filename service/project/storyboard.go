@@ -676,7 +676,7 @@ func defaultStoryboardProductionPlan(workType string) map[string]any {
 	return map[string]any{
 		"output_target":        storyboardOutputFinal,
 		"voice_mode":           botmodel.DefaultStoryboardVoiceModeForWorkType(workType),
-		"subtitle_mode":        storyboardProductionAuto,
+		"subtitle_mode":        storyboardProductionOff,
 		"shot_visual_strategy": "auto",
 	}
 }

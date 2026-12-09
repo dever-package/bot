@@ -1,0 +1,30 @@
+package hook
+
+import "testing"
+
+func TestStoryboardReferencePromptServiceAudioMode(t *testing.T) {
+	current := map[string]any{"type": "video", "video_audio_mode": "silent"}
+	for _, mode := range []string{"", "native", "external_tts", "silent"} {
+		record := map[string]any{"video_audio_mode": "  " + mode + "  "}
+		normalizeServiceVideoAudioMode(record, current, true)
+		if record["video_audio_mode"] != mode {
+			t.Fatal(record)
+		}
+	}
+	partial := map[string]any{"name": "renamed"}
+	normalizeServiceVideoAudioMode(partial, current, true)
+	if _, exists := partial["video_audio_mode"]; exists {
+		t.Fatal("unrelated edit changed audio mode")
+	}
+	changed := map[string]any{"type": "image"}
+	normalizeServiceVideoAudioMode(changed, current, true)
+	if changed["video_audio_mode"] != "" {
+		t.Fatal(changed)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("invalid audio mode accepted")
+		}
+	}()
+	normalizeServiceVideoAudioMode(map[string]any{"video_audio_mode": "other"}, current, true)
+}

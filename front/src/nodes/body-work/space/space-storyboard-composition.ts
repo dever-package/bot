@@ -1,7 +1,6 @@
 import {
   parseStoryboardOutput,
   isStoryboardConfirmed,
-  storyboardProductionIncludesSubtitles,
   storyboardProductionIncludesVoice,
   storyboardProductionUsesNativeAudio,
   storyboardUsesSoundtrackOnlyAudio,
@@ -13,10 +12,6 @@ import {
 } from "./space-storyboard";
 import { storyboardSpeechMasterItemID } from "./space-storyboard-derived-specs";
 import { orderItemsByIds } from "./space-ordered-list";
-import {
-  asPlainRecord as recordValue,
-  trimmedString as textValue,
-} from "../shared/structured-json";
 import type { SpaceCanvasNode } from "./types";
 import {
   normalizeVideoComposition,
@@ -440,9 +435,6 @@ function storyboardVideoClip(input: {
         speech.speaker_mode !== "offscreen" &&
         Boolean(speech.text.trim()),
     );
-  const subtitleTracks = storyboardProductionIncludesSubtitles(input.storyboard)
-    ? storyboardSubtitleTracks(input.nodes, input.sourceNodeId, input.shot.id)
-    : [];
   const visualVideo = originalVideo;
   const nativeAudio = storyboardProductionUsesNativeAudio(input.storyboard);
   const storyboardTransition = {
@@ -459,7 +451,7 @@ function storyboardVideoClip(input: {
     originalVolume: nativeAudio ? 1 : 0,
     ...(hasVisibleDialogue ? { adrAlign: true } : {}),
     speechTracks,
-    subtitleTracks,
+    subtitleTracks: [],
     useOriginalVideo,
     blockingIssues: [],
     transitionToNext: storyboardTransition,
@@ -491,39 +483,6 @@ function storyboardCompositionSubtitles(
         .map((next) => next.startTime),
     );
     return { ...subtitle, endTime: track.endTime ?? nextStart };
-  });
-}
-
-function storyboardSubtitleTracks(
-  nodes: SpaceCanvasNode[],
-  sourceNodeId: string,
-  shotId: string,
-): VideoComposeSubtitleTrack[] {
-  const node = findStoryboardItemNode(nodes, sourceNodeId, "subtitle", shotId);
-  const output = recordValue(node?.resultOutput);
-  const tracks = Array.isArray(output.tracks) ? output.tracks : [];
-  return tracks.flatMap((value): VideoComposeSubtitleTrack[] => {
-    const track = recordValue(value);
-    const id = textValue(track.id);
-    const text = textValue(track.text);
-    if (!id || !text) {
-      return [];
-    }
-    const endTime = numberValue(track.end_time ?? track.endTime);
-    const speechId = textValue(track.speech_id ?? track.speechId);
-    return [
-      {
-        id,
-        text,
-        startTime: Math.max(
-          0,
-          numberValue(track.start_time ?? track.startTime),
-        ),
-        ...(endTime > 0 ? { endTime } : {}),
-        ...(speechId ? { speechId } : {}),
-        source: textValue(track.source) === "speech" ? "speech" : "caption",
-      },
-    ];
   });
 }
 
@@ -600,9 +559,4 @@ function assetReference(
     versionId,
     label: node?.title || "素材",
   };
-}
-
-function numberValue(value: unknown) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : 0;
 }

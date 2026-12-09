@@ -211,6 +211,7 @@ export type PowerParam = {
 };
 
 export type PowerParamSource = {
+  video_audio_mode?: "native" | "external_tts" | "silent" | "";
   id: number;
   target_id: number;
   service_id: number;

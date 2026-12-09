@@ -800,3 +800,21 @@ test("故事节点显示生成设定和生成分镜，选章默认空选且未�
   await new Promise(setImmediate);
   assert.deepEqual(submitted[1], { kind: "storyboard", settingId: f.settingId, unitIds: ["u1"] });
 });
+
+test("本集配音归设定标签，共用设定隔离本集配音", () => {
+  const components = loader({ react: { ...testReact, memo: value => value }, "react-dom": {}, "./space-optional-components": {}, "./space-node-visibility": {}, "./space-tooltip": {} })(path.join(root,"space-storyboard-workspace.tsx"));
+  const speech = {id:"episode-speech",title:"配音组",speechGroup:true,results:[],completedCount:0,memberCount:1};
+  const props = {groups:[speech], variant:"detail",activeSectionId:components.STORYBOARD_SETTING_SECTION_ID, renderNode:()=>null};
+  function descendants(tree) {
+    if (Array.isArray(tree)) return tree.flatMap(descendants);
+    if (!tree || typeof tree !== "object") return [];
+    return [tree,...descendants(tree.props?.children)];
+  }
+  for (const shared of [false,true]) {
+    const nodes=descendants(components.StoryboardWorkspace({...props,settingOnly:shared}));
+    const gallery=nodes.find(node=>node.type===components.StoryboardSettingGallery);
+    const buttons=descendants(components.StoryboardSettingGallery(gallery.props)).filter(node=>node.type==="button");
+    assert.equal(buttons.some(node=>node.props.children?.[0]==="配音"), !shared);
+    assert.ok(!nodes.some(node=>node.props?.group?.id===speech.id));
+  }
+});

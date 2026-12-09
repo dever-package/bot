@@ -11,6 +11,7 @@ type Service struct {
 	ProviderID          uint64    `dorm:"type:bigint;not null;default:0;comment:来源"`
 	Name                string    `dorm:"type:varchar(128);not null;comment:名称"`
 	Type                string    `dorm:"type:varchar(64);not null;comment:类型"`
+	VideoAudioMode      string    `dorm:"type:varchar(32);not null;default:'';comment:视频配音模式"`
 	ImageOutputMode     string    `dorm:"type:varchar(32);not null;default:'single';comment:图片输出模式"`
 	MaxImagesPerRequest int       `dorm:"type:int;not null;default:0;comment:单次最多图片数"`
 	ContextWindowTokens int       `dorm:"type:int;not null;default:0;comment:上下文窗口Token数"`
@@ -23,8 +24,11 @@ type Service struct {
 }
 
 const (
-	ImageOutputModeSingle = "single"
-	ImageOutputModeGroup  = "group"
+	VideoAudioModeNative      = "native"
+	VideoAudioModeExternalTTS = "external_tts"
+	VideoAudioModeSilent      = "silent"
+	ImageOutputModeSingle     = "single"
+	ImageOutputModeGroup      = "group"
 )
 
 type ServiceIndex struct {
@@ -265,7 +269,8 @@ func NewServiceModel() *orm.Model[Service] {
 		Order:    "sort asc,id asc",
 		Database: "default",
 		Options: map[string]any{
-			"type": kindOptions,
+			"type":             kindOptions,
+			"video_audio_mode": []map[string]any{{"id": VideoAudioModeNative, "value": "原生有声"}, {"id": VideoAudioModeExternalTTS, "value": "需单独配音"}, {"id": VideoAudioModeSilent, "value": "无声画面"}},
 			"image_output_mode": []map[string]any{
 				{"id": ImageOutputModeSingle, "value": "单图"},
 				{"id": ImageOutputModeGroup, "value": "组图"},

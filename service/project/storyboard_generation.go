@@ -52,6 +52,9 @@ func (s Service) GenerateStoryboardShot(ctx context.Context, projectID uint64, r
 	if err != nil {
 		return nil, err
 	}
+	if voice := storyboardText(valueAtPath(document, "production_plan", "voice_mode")); botmodel.IsStoryboardVoiceMode(voice) {
+		input["storyboard_setting_voice_mode"] = voice
+	}
 	input["_storyboard_edit_timeline_state"] = storyboardUsesEntryExit(document)
 	minShotDuration, maxShotDuration, err := storyboardSingleShotDurationLimit(document, shotIndex)
 	if err != nil {
@@ -134,6 +137,7 @@ func (s Service) startStoryboardShotRun(ctx context.Context, projectID uint64, r
 
 	input["prompt"] = prompt
 	input["storyboard_work_type"] = workType
+
 	input[botmodel.StoryboardMinShotDurationKey] = minShotDuration
 	params := storyboardShotGenerationParams(req.Params, textValue(form["primary_param_key"]), prompt)
 	input["_storyboard_shot_edit"] = editKey

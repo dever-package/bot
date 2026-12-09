@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	botmodel "github.com/dever-package/bot/model/energon"
+	botprotocol "github.com/dever-package/bot/service/energon/protocol"
 )
 
 func storyboardOutputContract(contractContext powerOutputContractContext) (powerOutputContract, error) {
@@ -283,8 +284,8 @@ func storyboardOutputSchema(contract storyboardGenerationContract) map[string]an
 			"production_plan": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"voice_mode":    map[string]any{"type": "string", "enum": []any{botmodel.StoryboardVoiceModeDialogue, botmodel.StoryboardVoiceModeNarration, botmodel.StoryboardVoiceModeNative, botmodel.StoryboardVoiceModeOff}, "description": storyboardVoiceModeRule(contract.WorkType)},
-					"subtitle_mode": map[string]any{"type": "string", "enum": []any{"auto", "off"}, "description": "非 MV 默认 auto 自动生成电影字幕，MV 固定 off。"},
+					"voice_mode":    map[string]any{"type": "string", "enum": []any{botmodel.StoryboardVoiceModeDialogue, botmodel.StoryboardVoiceModeNarration, botmodel.StoryboardVoiceModeNative, botmodel.StoryboardVoiceModeOff}, "description": storyboardVoiceModeRule(contract)},
+					"subtitle_mode": map[string]any{"type": "string", "enum": []any{"off"}, "description": "分镜成片默认关闭字幕。"},
 				},
 				"required":             []any{"voice_mode", "subtitle_mode"},
 				"additionalProperties": false,
@@ -503,42 +504,31 @@ func normalizeStoryboardOutput(
 	if err := ResolveStoryboardContinuity(result); err != nil {
 		return nil, err
 	}
-	if plan, ok := input["production_plan"].(map[string]any); ok {
-		voiceMode := strings.ToLower(requiredString(plan, "voice_mode"))
-		if !botmodel.IsStoryboardVoiceMode(voiceMode) {
-			voiceMode = botmodel.DefaultStoryboardVoiceModeForWorkType(durationContract.WorkType)
-		}
-		subtitleMode := strings.ToLower(requiredString(plan, "subtitle_mode"))
-		if subtitleMode != "auto" && subtitleMode != "off" {
-			subtitleMode = "auto"
-		}
-		productionPlan := map[string]any{
-			"output_target": "final_video", "shot_visual_strategy": "auto",
-			"voice_mode": voiceMode, "subtitle_mode": subtitleMode,
-		}
-		if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); botmodel.IsStoryboardVoiceMode(settingVoiceMode) {
-			if !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, voiceMode, settingVoiceMode) {
-				productionPlan["voice_mode"] = settingVoiceMode
+	voiceMode := durationContract.defaultVoiceMode()
+	setting := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode"))
+	if botmodel.IsStoryboardVoiceMode(setting) {
+		voiceMode = setting
+	}
+	suggested := strings.ToLower(requiredString(mapField(input, "production_plan"), "voice_mode"))
+	if botmodel.IsStoryboardVoiceMode(suggested) && (setting == "" && durationContract.VideoAudioMode == "" || storyboardPromptExplicitlyRequestsVoiceMode(requestInput, suggested, voiceMode)) {
+		voiceMode = suggested
+	}
+	if durationContract.VideoAudioMode == botmodel.VideoAudioModeSilent && botmodel.StoryboardUsesSceneTimeline(durationContract.WorkType) && setting == "" && !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, voiceMode, "") {
+		voiceMode = "off"
+		for _, raw := range shots {
+			for _, line := range botprotocol.NormalizeAnyList(botprotocol.NormalizeMap(raw)["speech"]) {
+				if requiredString(botprotocol.NormalizeMap(line), "kind") == "dialogue" {
+					voiceMode = "dialogue"
+				} else if voiceMode == "off" {
+					voiceMode = "narration"
+				}
 			}
 		}
-		if durationContract.WorkType == botmodel.StoryboardWorkTypeMV {
-			productionPlan["voice_mode"] = botmodel.StoryboardVoiceModeOff
-			productionPlan["subtitle_mode"] = "off"
-		}
-		result["production_plan"] = productionPlan
-	} else {
-		voiceMode := botmodel.DefaultStoryboardVoiceModeForWorkType(durationContract.WorkType)
-		subtitleMode := "auto"
-		if durationContract.WorkType == botmodel.StoryboardWorkTypeMV {
-			subtitleMode = "off"
-		} else if settingVoiceMode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); botmodel.IsStoryboardVoiceMode(settingVoiceMode) {
-			voiceMode = settingVoiceMode
-		}
-		result["production_plan"] = map[string]any{
-			"output_target": "final_video", "shot_visual_strategy": "auto",
-			"voice_mode": voiceMode, "subtitle_mode": subtitleMode,
-		}
 	}
+	if durationContract.WorkType == botmodel.StoryboardWorkTypeMV {
+		voiceMode = "off"
+	}
+	result["production_plan"] = map[string]any{"output_target": "final_video", "shot_visual_strategy": "auto", "voice_mode": voiceMode, "subtitle_mode": "off"}
 	if err := ValidateStoryboardDialogue(result); err != nil {
 		return nil, err
 	}
@@ -1098,10 +1088,7 @@ func normalizeStoryboardSpeech(
 		} else {
 			startTime = math.Round(startTime*1000) / 1000
 		}
-		subtitleEnabled, ok := row["subtitle_enabled"].(bool)
-		if !ok {
-			subtitleEnabled = true
-		}
+		subtitleEnabled, _ := row["subtitle_enabled"].(bool)
 		normalized := map[string]any{
 			"id":               id,
 			"kind":             kind,
@@ -1298,7 +1285,7 @@ func storyboardPromptExplicitlyRequestsVoiceMode(requestInput map[string]any, mo
 	}
 	switch modelVoiceMode {
 	case botmodel.StoryboardVoiceModeDialogue:
-		return strings.Contains(text, "对白") || strings.Contains(text, "对话") || strings.Contains(text, "正反打") || strings.Contains(text, "独立配音") || strings.Contains(text, "另行配音")
+		return strings.Contains(text, "对白配音") || strings.Contains(text, "外配") || strings.Contains(text, "dialogue") || strings.Contains(text, "独立配音") || strings.Contains(text, "另行配音")
 	case botmodel.StoryboardVoiceModeNarration:
 		return strings.Contains(text, "独白") || strings.Contains(text, "旁白") || strings.Contains(text, "纯解说")
 	case botmodel.StoryboardVoiceModeNative:

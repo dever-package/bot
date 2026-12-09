@@ -332,14 +332,15 @@ func (s GatewayService) powerSources(ctx context.Context, power botmodel.Power, 
 		service := available.Service
 		provider := available.Provider
 		source := PowerSource{
-			ID:           target.ID,
-			TargetID:     target.ID,
-			ServiceID:    service.ID,
-			ServiceName:  service.Name,
-			ProviderID:   provider.ID,
-			ProviderName: provider.Name,
-			Name:         powerSourceName(provider.Name, service.Name),
-			Sort:         target.Sort,
+			ID:             target.ID,
+			TargetID:       target.ID,
+			ServiceID:      service.ID,
+			ServiceName:    service.Name,
+			VideoAudioMode: service.VideoAudioMode,
+			ProviderID:     provider.ID,
+			ProviderName:   provider.Name,
+			Name:           powerSourceName(provider.Name, service.Name),
+			Sort:           target.Sort,
 		}
 		sources = append(sources, source)
 		if firstTargetID == 0 {

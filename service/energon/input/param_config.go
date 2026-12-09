@@ -55,6 +55,7 @@ type PowerParamConfig struct {
 }
 
 type PowerSource struct {
+	VideoAudioMode   string              `json:"video_audio_mode,omitempty"`
 	ID               uint64              `json:"id"`
 	TargetID         uint64              `json:"target_id"`
 	ServiceID        uint64              `json:"service_id"`
@@ -902,4 +903,21 @@ func optionLabel(option botmodel.ParamOption) string {
 		return name
 	}
 	return strings.TrimSpace(option.Value)
+}
+
+func (source PowerSource) EffectiveVideoAudioMode(params []PowerParam) string {
+	if source.VideoAudioMode != "" {
+		return source.VideoAudioMode
+	}
+	audio := false
+	for _, param := range params {
+		if param.Key == "h3SoundMode" {
+			return botmodel.VideoAudioModeNative
+		}
+		audio = audio || MediaParamSupports(param, "audio")
+	}
+	if audio {
+		return botmodel.VideoAudioModeExternalTTS
+	}
+	return botmodel.VideoAudioModeNative
 }

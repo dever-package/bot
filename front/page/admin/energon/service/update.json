@@ -102,6 +102,16 @@
         }
       },
       {
+        "id": "service-video-audio-mode",
+        "type": "form-radio",
+        "name": "视频配音模式",
+        "value": "form.video_audio_mode",
+        "mode": "form",
+        "meta": {
+          "showWhen": [{ "path": "form.type", "operator": "equals", "value": "video" }]
+        }
+      },
+      {
         "id": "service-image-output-mode",
         "type": "form-radio",
         "name": "图片输出模式",
@@ -201,6 +211,7 @@
         "account_ids",
         "name",
         "type",
+        "video_audio_mode",
         "image_output_mode",
         "max_images_per_request",
         "context_window_tokens",
@@ -214,6 +225,7 @@
       "provider_id": "",
       "account_ids": [],
       "type": "text",
+      "video_audio_mode": "native",
       "image_output_mode": "single",
       "max_images_per_request": 0,
       "context_window_tokens": "0",

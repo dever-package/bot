@@ -2,10 +2,8 @@ import type { StoryboardGroupDirection } from "./space-storyboard-derived-layout
 import {
   storyboardProductionIncludesReferenceImages,
   storyboardProductionIncludesShotVideos,
-  storyboardProductionIncludesSubtitles,
   storyboardProductionIncludesVoice,
   storyboardProductionUsesNativeAudio,
-  storyboardShotSubtitleTracks,
   storyboardShotMaterials,
   storyboardSoundLeadMs,
   type StoryboardDocument,
@@ -90,7 +88,6 @@ export type StoryboardDerivedGroupKey =
   | "shot_images"
   | "shots"
   | "speech"
-  | "subtitles"
   | "setting";
 
 export type StoryboardDerivedGroupSpec = {
@@ -170,18 +167,7 @@ export const STORYBOARD_DERIVED_GROUP_SPECS: StoryboardDerivedGroupSpec[] = [
     enabled: storyboardProductionIncludesVoice,
     items: storyboardSpeechItems,
   },
-  {
-    key: "subtitles",
-    title: "字幕组",
-    itemType: "subtitle",
-    powerKind: "text",
-    outputType: "general",
-    local: true,
-    direction: "downstream",
-    layoutIndex: 3,
-    enabled: storyboardProductionIncludesSubtitles,
-    items: storyboardSubtitleItems,
-  },
+
 ];
 
 function storyboardHandsOffMotion(next?: StoryboardShot) {
@@ -443,30 +429,6 @@ function storyboardSpeechItems(storyboard: StoryboardDocument): StoryboardDerive
       ...(bucket.characterId ? { characterId: bucket.characterId } : {}),
       speechKind: bucket.kind,
     };
-  });
-}
-
-function storyboardSubtitleItems(storyboard: StoryboardDocument) {
-  return storyboard.shots.flatMap((shot, index) => {
-    const tracks = storyboardShotSubtitleTracks(shot);
-    if (!tracks.length) {
-      return [];
-    }
-    return [
-      {
-        type: "subtitle" as const,
-        id: shot.id,
-        title: `镜头 ${shot.order || index + 1} 字幕`,
-        prompt: tracks.map((track) => track.text).join(" / "),
-        localOutput: {
-          type: "storyboard_subtitles",
-          shot_id: shot.id,
-          tracks,
-        },
-        shotId: shot.id,
-        shotDuration: shot.duration,
-      },
-    ];
   });
 }
 

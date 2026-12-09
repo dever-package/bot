@@ -146,6 +146,7 @@ export type StoryboardWorkspaceResultData = {
 };
 
 export type StoryboardWorkspaceGroupData = {
+  speechGroup?: boolean;
   id: string;
   title: string;
   materialType?: "character" | "scene" | "prop";

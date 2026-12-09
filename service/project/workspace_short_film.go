@@ -30,7 +30,7 @@ func prepareCanvasShortFilmRun(req CanvasRunRequest) (CanvasRunRequest, error) {
 	}
 	outputType := botmodel.NormalizeOutputType(firstText(source["output_type"], valueAtPath(source, "power", "output_type")))
 	if outputType != botmodel.OutputTypeStoryboard || !botmodel.StoryboardUsesSceneTimeline(workType) {
-		return req, fmt.Errorf("生成短片需要连续短片或短剧类型的分镜节点")
+		return req, fmt.Errorf("生成短片需要短片或短剧类型的分镜节点")
 	}
 	startID, productionID := "short-film-start:"+sourceID, "short-film-produce:"+sourceID
 	if canvasNodeByID(startID, req.Canvas) != nil || canvasNodeByID(productionID, req.Canvas) != nil {
@@ -222,7 +222,6 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 	plan := mapValue(document["production_plan"])
 	voiceMode := textValue(plan["voice_mode"])
 	usesExternalTTS := botmodel.StoryboardVoiceModeUsesExternalTTS(voiceMode)
-	subtitles := textValue(plan["subtitle_mode"]) == storyboardProductionAuto
 
 	// Single-pass per-character (and single narration) master speech nodes:
 	// one TTS call per speaker guarantees consistent voice timbre and global loudness.
@@ -336,7 +335,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		if continues {
 			videoDependencies = append(videoDependencies, previousVideoID)
 		}
-		speechTracks, subtitleTracks := []any{}, []any{}
+		speechTracks := []any{}
 		var primarySpeechLineID, primarySpeechNodeID string
 		hasVisibleDialogue := false
 		for _, raw := range sliceValue(shot["speech"]) {
@@ -373,18 +372,6 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 						"speech_master_id": masterItemID, "pre_normalized": true,
 					})
 				}
-			}
-			if subtitles && boolValue(line["subtitle_enabled"]) {
-				sub := map[string]any{
-					"id": "speech:" + lineID, "source": "speech",
-					"text": firstText(line["subtitle_text"], line["text"]), "start_time": line["start_time"],
-				}
-				if usesExternalTTS && line["kind"] != "narration" && voiceMode == botmodel.StoryboardVoiceModeDialogue {
-					sub["speech_id"] = lineID
-				} else {
-					sub["end_time"] = canvasFloat64Value(duration)
-				}
-				subtitleTracks = append(subtitleTracks, sub)
 			}
 		}
 		shotMaterialIDs := canvasStringList(shot["material_ids"])
@@ -450,14 +437,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 			clip["original_volume"] = 0
 			clip["adr_align"] = true
 		}
-		if subtitles {
-			for _, raw := range sliceValue(shot["captions"]) {
-				caption := cloneInput(mapValue(raw))
-				caption["source"] = "caption"
-				subtitleTracks = append(subtitleTracks, caption)
-			}
-		}
-		clip["speech_tracks"], clip["subtitle_tracks"] = speechTracks, subtitleTracks
+		clip["speech_tracks"], clip["subtitle_tracks"] = speechTracks, []any{}
 		clips = append(clips, clip)
 		elapsed += canvasFloat64Value(duration)
 		previousShotID, previousEnd = shotID, end

@@ -93,6 +93,7 @@ func (ServiceHook) ProviderBeforeSaveService(c *server.Context, params []any) an
 	}
 	normalizeServiceModelLimits(record, current, partial)
 	normalizeServiceImageOutput(record, current, partial)
+	normalizeServiceVideoAudioMode(record, current, partial)
 	ensureDefaultRecordSort(record, partial)
 	ensureDefaultRecordStatus(record, partial)
 
@@ -114,6 +115,23 @@ func (ServiceHook) ProviderBeforeSaveService(c *server.Context, params []any) an
 	}
 
 	return record
+}
+
+func normalizeServiceVideoAudioMode(record, current map[string]any, partial bool) {
+	if effectiveServiceType(record, current) != "video" {
+		record["video_audio_mode"] = ""
+		return
+	}
+	if !shouldNormalizeEnergonField(record, "video_audio_mode", partial) {
+		return
+	}
+	mode := strings.ToLower(util.ToStringTrimmed(record["video_audio_mode"]))
+	switch mode {
+	case "", botmodel.VideoAudioModeNative, botmodel.VideoAudioModeExternalTTS, botmodel.VideoAudioModeSilent:
+		record["video_audio_mode"] = mode
+	default:
+		panicParamField("form.video_audio_mode", "视频配音模式无效。")
+	}
 }
 
 func normalizeServiceImageOutput(record map[string]any, current map[string]any, partial bool) {

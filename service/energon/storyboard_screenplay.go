@@ -96,11 +96,11 @@ func applyStoryboardChapterBoundary(result, request map[string]any) error {
 	script := botprotocol.NormalizeMap(context["screenplay"])
 	if script != nil {
 		result["screenplay"] = script
-		voiceMode := botmodel.DefaultStoryboardVoiceModeForWorkType(requiredString(result, "work_type"))
+		voiceMode := (storyboardGenerationContract{WorkType: requiredString(result, "work_type"), VideoAudioMode: requiredString(request, "storyboard_video_audio_mode")}).defaultVoiceMode()
 		if settingVoice := strings.ToLower(strings.TrimSpace(requiredString(request, "storyboard_setting_voice_mode"))); botmodel.IsStoryboardVoiceMode(settingVoice) {
 			voiceMode = settingVoice
 		}
-		subtitleMode := "auto"
+		subtitleMode := "off"
 		if requiredString(result, "work_type") == botmodel.StoryboardWorkTypeMV {
 			voiceMode = botmodel.StoryboardVoiceModeOff
 			subtitleMode = "off"

@@ -272,3 +272,20 @@ func (sourceScopeConditionRepository) ParamOptionsByParam(_ context.Context, par
 func (sourceScopeConditionRepository) ParamGroupMembersByGroups(context.Context, []uint64) []botmodel.ParamGroupMember {
 	return nil
 }
+
+func TestPowerParamSourceScopeVideoAudioMode(t *testing.T) {
+	audio := botinput.PowerParam{Type: "file", AcceptedKinds: []string{"audio"}}
+	for _, tc := range []struct {
+		configured string
+		params     []botinput.PowerParam
+		want       string
+	}{{"", nil, "native"}, {"", []botinput.PowerParam{audio}, "external_tts"}, {"", []botinput.PowerParam{audio, {Key: "h3SoundMode"}}, "native"}, {"silent", []botinput.PowerParam{audio}, "silent"}, {"native", []botinput.PowerParam{audio}, "native"}, {"external_tts", nil, "external_tts"}} {
+		if got := (botinput.PowerSource{VideoAudioMode: tc.configured}).EffectiveVideoAudioMode(tc.params); got != tc.want {
+			t.Fatalf("%s: got %s, want %s", tc.configured, got, tc.want)
+		}
+	}
+	spec, ok := botmodel.FindStoryboardWorkTypeSpec("short")
+	if !ok || spec.Name != "短片" {
+		t.Fatal(spec)
+	}
+}

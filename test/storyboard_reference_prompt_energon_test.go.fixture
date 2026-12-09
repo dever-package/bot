@@ -655,6 +655,17 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 	if plan := document["production_plan"].(map[string]any); plan["voice_mode"] != "native" || plan["subtitle_mode"] != "off" || plan["shot_visual_strategy"] != "auto" || plan["output_target"] != "final_video" {
 		t.Fatal("script sound policy did not survive output normalization", plan)
 	}
+	for _, tc := range []struct{ model, setting, prompt, want string }{{"native", "", "两人对话", "native"}, {"external_tts", "", "", "dialogue"}, {"silent", "", "", "off"}, {"native", "narration", "", "narration"}, {"external_tts", "dialogue", "使用视频原声", "native"}} {
+		request := map[string]any{"storyboard_work_type": "drama", "storyboard_video_audio_mode": tc.model, "storyboard_setting_voice_mode": tc.setting, "prompt": tc.prompt}
+		contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := contract.Normalize(raw, request)
+		if err != nil || mapField(doc, "production_plan")["voice_mode"] != tc.want || mapField(doc, "production_plan")["subtitle_mode"] != "off" {
+			t.Fatalf("model %s: %v, %v", tc.model, doc["production_plan"], err)
+		}
+	}
 	shots := document["shots"].([]any)
 	first := shots[0].(map[string]any)
 	second := shots[1].(map[string]any)
@@ -692,7 +703,9 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 		}
 		for _, static := range []string{character, prop} {
 			want := 1
-			if shotID == "holding" { want = 0 }
+			if shotID == "holding" {
+				want = 0
+			}
 			if strings.Count(video.Prompt, static) != want {
 				t.Fatalf("video must retain each material identity exactly once: %q", static)
 			}
@@ -708,4 +721,19 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 
 func (storyboardReferencePromptRepository) ParamGroupMembersByGroups(context.Context, []uint64) []botmodel.ParamGroupMember {
 	return nil
+}
+
+func TestStoryboardReferencePromptPowerSourceCarriesAudioMode(t *testing.T) {
+	ctx := WithPowerRequestCache(context.Background())
+	cachedRepoValue(ctx, "available-targets:power:7", func() []availablePowerTarget {
+		return []availablePowerTarget{{Target: botmodel.PowerTarget{ID: 5}, Service: botmodel.Service{ID: 9, VideoAudioMode: "silent"}}}
+	})
+	sources, selected := NewGatewayService().powerSources(ctx, botmodel.Power{ID: 7}, 0)
+	if selected != 5 || len(sources) != 1 || sources[0].VideoAudioMode != "silent" {
+		t.Fatalf("source metadata lost: %v", sources)
+	}
+	raw, err := json.Marshal(sources[0])
+	if err != nil || !strings.Contains(string(raw), "\"video_audio_mode\":\"silent\"") {
+		t.Fatalf("source wire format: %s %v", raw, err)
+	}
 }

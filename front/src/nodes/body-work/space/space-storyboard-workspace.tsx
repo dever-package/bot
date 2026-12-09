@@ -72,7 +72,7 @@ export function StoryboardWorkspace({
   const selectedGroup = groups.find((group) => group.id === activeSectionId);
   const { selectedNodeId, openResult, closeEditor, editor } = useStoryboardResultEditor(
     (settingOnly || activeSectionId === STORYBOARD_SETTING_SECTION_ID
-      ? groups.filter((group) => group.materialType)
+      ? groups.filter((group) => group.materialType || (!settingOnly && group.speechGroup))
       : selectedGroup ? [selectedGroup] : []
     ).flatMap((group) => group.results),
     onReplaceImage,
@@ -83,7 +83,7 @@ export function StoryboardWorkspace({
       settingOnly ||
       activeSectionId === STORYBOARD_SCRIPT_SECTION_ID ||
       activeSectionId === STORYBOARD_SETTING_SECTION_ID ||
-      groups.some((group) => !group.materialType && group.id === activeSectionId)
+      groups.some((group) => !group.materialType && !group.speechGroup && group.id === activeSectionId)
     ) {
       return;
     }
@@ -100,7 +100,7 @@ export function StoryboardWorkspace({
       className={`ws-storyboard-workspace is-${variant}${settingOnly ? " is-setting-only" : ""} nodrag nopan nowheel`}
     >
       {settingOnly ? (
-        <StoryboardSettingGallery groups={groups} variant={variant} runAction
+        <StoryboardSettingGallery groups={groups.filter(group => !group.speechGroup)} variant={variant} runAction
           renderNode={renderNode} selectedNodeId={selectedNodeId} onOpenResult={openResult} onReferenceResult={onReferenceResult} {...settings} />
       ) : (
         <>
@@ -127,7 +127,7 @@ export function StoryboardWorkspace({
               <span><strong>设定</strong><small>{settingSource ? "共用设定" : "角色、场景、道具"}</small></span>
               <Users size={14} />
             </button>
-            {groups.filter((group) => !group.materialType).map((group) => (
+            {groups.filter((group) => !group.materialType && !group.speechGroup).map((group) => (
               <StoryboardWorkspaceGroupRow
                 key={group.id}
                 group={group}
@@ -375,7 +375,10 @@ export function StoryboardSettingGallery({
   runAction?: boolean;
   defaultType?: StoryboardMaterialType;
 }) {
-  const [activeType, setActiveType] = useState<StoryboardMaterialType>(defaultType);
+  const [tab, setActiveType] = useState<StoryboardMaterialType | "speech">(defaultType);
+  const speech = groups.find(group => group.speechGroup);
+  const showSpeech = tab === "speech" && Boolean(speech);
+  const activeType = tab === "speech" ? defaultType : tab;
   const gridRef = useRef<HTMLDivElement>(null);
   const typeGroup = (type: StoryboardMaterialType) => groups.find((group) => group.materialType === type);
   const activeGroup = typeGroup(activeType);
@@ -389,7 +392,7 @@ export function StoryboardSettingGallery({
             const group = typeGroup(type);
             const count = materials.filter((material) => material.type === type).length || group?.memberCount || 0;
             return (
-              <button key={type} type="button" aria-pressed={activeType === type} data-storyboard-material-type={type}
+              <button key={type} type="button" aria-pressed={!showSpeech && activeType === type} data-storyboard-material-type={type}
                 className={group?.status === "error" ? "is-error" : storyboardWorkspaceGroupActiveOrUndefined(group) ? "is-running" : undefined}
                 onClick={stopAnd(() => setActiveType(type))}>
                 {STORYBOARD_MATERIAL_LABELS[type]}
@@ -397,10 +400,13 @@ export function StoryboardSettingGallery({
               </button>
             );
           })}
+          {speech && <button type="button" aria-pressed={showSpeech}
+            className={speech.status === "error" ? "is-error" : storyboardWorkspaceGroupActiveOrUndefined(speech) ? "is-running" : undefined}
+            onClick={stopAnd(() => setActiveType("speech"))}>配音<em>{speech.completedCount}/{speech.runnableCount || speech.memberCount}</em></button>}
         </nav>
         {materialActions || runAction ? (
           <div className="ws-setting-gallery-actions">
-            {materialActions ? (
+            {materialActions && !showSpeech ? (
               <button type="button" className="ws-setting-gallery-action nodrag nopan" disabled={materialActions.disabled}
                 onClick={stopAnd(() => materialActions.onAdd(activeType))}>
                 <Plus size={14} aria-hidden="true" />
@@ -411,6 +417,7 @@ export function StoryboardSettingGallery({
           </div>
         ) : null}
       </div>
+      {showSpeech ? <StoryboardWorkspaceResultList group={speech} renderNode={renderNode} selectedNodeId={selectedNodeId} onOpenResult={onOpenResult} /> : <>
       {activeGroup?.runBlockedReason && !storyboardWorkspaceGroupActive(activeGroup) ? (
         <p className="ws-setting-gallery-note">{activeGroup.runBlockedReason}</p>
       ) : null}
@@ -453,6 +460,7 @@ export function StoryboardSettingGallery({
           </div>
         </CanvasNodeVisibilityProvider>
       </div>
+      </>}
     </div>
   );
 }
@@ -471,8 +479,10 @@ function SettingGalleryRunAction({ groups }: { groups: StoryboardWorkspaceGroupD
   }, [menuOpen]);
   const settingGroups = SETTING_SECTIONS.flatMap((type) => {
     const group = groups.find((entry) => entry.materialType === type);
-    return group ? [{ type, group }] : [];
+    return group ? [{ type: String(type), label: STORYBOARD_MATERIAL_LABELS[type], group }] : [];
   });
+  const speech = groups.find(group => group.speechGroup);
+  if (speech) settingGroups.push({type:"speech",label:"配音",group:speech});
   const active = settingGroups.find(({ group }) => storyboardWorkspaceGroupActive(group))?.group;
   if (active) {
     return (
@@ -494,11 +504,11 @@ function SettingGalleryRunAction({ groups }: { groups: StoryboardWorkspaceGroupD
       </button>
       {menuOpen ? (
         <div role="menu">
-          {settingGroups.map(({ type, group }) => (
-            <SpaceTooltip key={type} label={group.runBlockedReason || storyboardWorkspaceGroupRunLabel({ ...group, title: STORYBOARD_MATERIAL_LABELS[type] })}>
+          {settingGroups.map(({ type, label, group }) => (
+            <SpaceTooltip key={type} label={group.runBlockedReason || storyboardWorkspaceGroupRunLabel({ ...group, title: label })}>
               <button type="button" role="menuitem" disabled={!group.onRun}
                 onClick={stopAnd(() => { setMenuOpen(false); group.onRun?.(); })}>
-                {settingGalleryRunText(group, STORYBOARD_MATERIAL_LABELS[type])}
+                {settingGalleryRunText(group, label)}
               </button>
             </SpaceTooltip>
           ))}

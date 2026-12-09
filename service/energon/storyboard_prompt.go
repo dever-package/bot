@@ -9,6 +9,7 @@ import (
 )
 
 type storyboardGenerationContract struct {
+	VideoAudioMode       string
 	EditTimelineState    bool
 	WorkType             string
 	WorkTypeName         string
@@ -91,7 +92,7 @@ const storyboardPerShotBoundaryRules = `起止画面与连续性：
 const storyboardPerShotSoundRules = `声音与字幕：
 - dialogue 外部配音每镜最多一名可见发言人；有出镜对白的镜头不超过 10 秒，按台词实际节奏预留时长。换出镜发言人时自然切镜，可同场匹配；只给实际入画的人物分配素材，听者可同框自然反应。角色音色取自配音库。
 - narration 模式下全片所有 speech 使用 kind=narration，人物保持闭嘴静默表演。
-- production_plan.subtitle_mode：非 MV 默认 auto（自动按对齐后的真实语音时间轴烧录电影字幕）；MV 固定 off。
+- production_plan.subtitle_mode：固定 off，captions 为空，speech.subtitle_enabled 为 false。
 - 不为各镜分别安排背景音乐，由全片合成 BGM 音轨统一承载；MV 的歌曲不写入镜头原生对白或环境声。
 - speech.kind 为 dialogue 或 narration；静默空镜/反应镜时 speech 为空数组。
 - captions 只用于用户要求或必要画面文字，不重复 speech，不自动补总结。非 MV 的 lyric_line_indexes 使用空数组。`
@@ -110,7 +111,7 @@ func storyboardOutputPrompt(contract storyboardGenerationContract) (string, erro
 	rules := []string{
 		storyboardStableOutputContract,
 		storyboardMaterialRules,
-		storyboardVoiceModeRule(contract.WorkType),
+		storyboardVoiceModeRule(contract),
 		"同场逐拍从上一拍实际落点开始：下个动作所需的位置、距离、空手或环境状态若尚未成立，把形成该条件的动作排进带时间的动作节拍 并留出时间，不能只在构图或结束状态 里改结果。临时改变的状态要么在节拍里自然收尾，要么按剧情保持并由后拍承接，不为闭环强行复原。",
 		"同机位连续分段：每个不可逆的变化只排给一段；上一段写到接点当下，不预告下一段的结果。放置、递交等操作一拍做到支撑改变并脱手，除非原文还需握持；到位不再另排一次整理。随后拍已有的反应。接点落在反应中，就画已脱手的相对位置、视线与姿态，下一段从那一刻接演；仅在已有前景自然遮挡时借遮挡衔接，不为转场增加物件或运镜。",
 		"当前作品类型：" + contract.WorkTypeName + "（" + contract.WorkType + "）。\n" + profile,
@@ -174,6 +175,7 @@ func storyboardGenerationContractForRequest(input map[string]any, maxShotDuratio
 	}
 	contract := storyboardGenerationContract{
 		WorkType:        workType,
+		VideoAudioMode:  requiredString(input, "storyboard_video_audio_mode"),
 		WorkTypeName:    workTypeSpec.Name,
 		MinShotDuration: minShotDuration,
 		MaxShotDuration: maxShotDuration,

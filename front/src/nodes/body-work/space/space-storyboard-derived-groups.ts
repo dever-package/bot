@@ -471,6 +471,7 @@ export function syncStoryboardDerivedGroups(input: {
   const syncedItemTypes = new Set<CanvasStoryboardItemType>(
     STORYBOARD_DERIVED_GROUP_SPECS.map((spec) => spec.itemType),
   );
+  syncedItemTypes.add("subtitle"); // Retire generated subtitle nodes from previously materialized boards.
   const settingNodes = storyboardSettingNodes(
     nodes,
     input.canvas.edges,
@@ -1937,7 +1938,7 @@ function ensureStoryboardCompositionEdges(
   compositionNodeId: string,
   specs: StoryboardDerivedGroupSpec[],
 ) {
-  const sourceKeys = ["shots", "speech", "subtitles"].filter((key) =>
+  const sourceKeys = ["shots", "speech"].filter((key) =>
     specs.some((spec) => spec.key === key),
   );
   const sources = sourceKeys

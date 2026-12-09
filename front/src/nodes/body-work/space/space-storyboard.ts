@@ -140,7 +140,7 @@ export type StoryboardProductionPlan = {
 export const DEFAULT_STORYBOARD_PRODUCTION_PLAN: StoryboardProductionPlan = {
   output_target: "final_video",
   voice_mode: defaultStoryboardVoiceModeForWorkType("short"),
-  subtitle_mode: "auto",
+  subtitle_mode: "off",
   shot_visual_strategy: "auto",
 };
 
@@ -494,7 +494,7 @@ export function createStoryboardSpeech(
     kind,
     text: "",
     start_time: 0,
-    subtitle_enabled: true,
+    subtitle_enabled: false,
     subtitle_text: "",
     ...(kind === "dialogue"
       ? { character_id: "", speaker_mode: "offscreen" as const }
@@ -734,10 +734,7 @@ export function normalizeStoryboardProductionPlan(
     voice_mode: isStoryboardVoiceMode(row.voice_mode)
       ? row.voice_mode
       : fallbackVoiceMode,
-    subtitle_mode: normalizeStoryboardProductionMode(
-      row.subtitle_mode,
-      DEFAULT_STORYBOARD_PRODUCTION_PLAN.subtitle_mode,
-    ),
+    subtitle_mode: "off",
     shot_visual_strategy: "auto",
   };
   return workType === "mv"
@@ -765,7 +762,7 @@ export function storyboardConfirmationProductionPlan(
     };
   }
   const hasSpeech = storyboardSpeechCount(storyboard) > 0;
-  const hasSubtitles = storyboardSubtitleCount(storyboard) > 0;
+
   const voiceMode: StoryboardVoiceMode =
     plan.voice_mode === "native"
       ? "native"
@@ -776,8 +773,7 @@ export function storyboardConfirmationProductionPlan(
     ...plan,
     output_target: "final_video",
     voice_mode: voiceMode,
-    subtitle_mode:
-      hasSubtitles && plan.subtitle_mode === "auto" ? "auto" : "off",
+    subtitle_mode: "off",
   };
 }
 
@@ -837,15 +833,8 @@ export function storyboardSoundLeadMs(storyboard: StoryboardDocument, outgoingIn
   return lead;
 }
 
-export function storyboardProductionIncludesSubtitles(
-  storyboard: StoryboardDocument,
-) {
-  return (
-    !storyboardUsesSoundtrackOnlyAudio(storyboard) &&
-    storyboardProductionIncludesShotVideos(storyboard) &&
-    storyboard.production_plan.subtitle_mode === "auto" &&
-    storyboardSubtitleCount(storyboard) > 0
-  );
+export function storyboardProductionIncludesSubtitles(_storyboard: StoryboardDocument) {
+  return false;
 }
 
 export function storyboardSpeechCount(storyboard: StoryboardDocument) {
@@ -1491,14 +1480,6 @@ function normalizeStoryboardWorkflow(value: unknown): StoryboardWorkflow {
     status,
     confirmed_at: status === "confirmed" ? stringValue(row.confirmed_at) : "",
   };
-}
-
-function normalizeStoryboardProductionMode(
-  value: unknown,
-  fallback: StoryboardProductionMode,
-): StoryboardProductionMode {
-  const mode = stringValue(value).toLowerCase();
-  return mode === "auto" || mode === "off" ? mode : fallback;
 }
 
 function richDocumentText(value: unknown) {

@@ -342,8 +342,6 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 	type candidateSource struct {
 		targetID      uint64
 		params        []energoninput.PowerParam
-		hasAudio      bool
-		hasH3Sound    bool
 		audioPriority int
 	}
 	candidates := make([]candidateSource, 0, len(sources))
@@ -355,46 +353,36 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 		if err != nil {
 			return plan, err
 		}
-		hasAudio := false
+		mode := source.EffectiveVideoAudioMode(form.Params)
 		hasH3Sound := false
 		for _, param := range form.Params {
-			if energoninput.MediaParamSupports(param, "audio") {
-				hasAudio = true
-			}
 			if param.Key == "h3SoundMode" {
 				hasH3Sound = true
+				break
 			}
 		}
 		audioPriority := 0
-		if hasAudio {
-			if hasH3Sound {
+		if node.SelectedTarget == 0 {
+			if hasNativeDialogue && (mode != botmodel.VideoAudioModeNative || hasH3Sound) {
+				continue
+			}
+			if plan.hasDialogueAudio && mode == botmodel.VideoAudioModeExternalTTS {
 				audioPriority = 1
-			} else {
-				// Direct audio-driven lip-sync targets (e.g., Muse Video) take priority over
-				// timbre-reference H3 workflows that default to re-synthesizing speech.
-				audioPriority = 2
+				if source.VideoAudioMode != "" {
+					audioPriority = 2
+				}
 			}
 		}
 		candidates = append(candidates, candidateSource{
 			targetID:      source.TargetID,
 			params:        form.Params,
-			hasAudio:      hasAudio,
-			hasH3Sound:    hasH3Sound,
 			audioPriority: audioPriority,
 		})
 	}
-	if node.SelectedTarget == 0 {
-		if plan.hasDialogueAudio {
-			sort.SliceStable(candidates, func(i, j int) bool {
-				return candidates[i].audioPriority > candidates[j].audioPriority
-			})
-		} else if hasNativeDialogue {
-			// For native-audio dialogue shots, prefer direct native-speech models ahead of
-			// H3 workflows whose native speech mode can garble Chinese lines.
-			sort.SliceStable(candidates, func(i, j int) bool {
-				return !candidates[i].hasH3Sound && candidates[j].hasH3Sound
-			})
-		}
+	if node.SelectedTarget == 0 && plan.hasDialogueAudio {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			return candidates[i].audioPriority > candidates[j].audioPriority
+		})
 	}
 	for _, candidate := range candidates {
 		if err := plan.consider(candidate.targetID, candidate.params, frames.Mode, frames.Continuous); err != nil {
@@ -416,6 +404,7 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 // Read the same duration mappings that source selection uses. Before a new
 // storyboard has video nodes, use the configured first usable video source.
 func applyCanvasStoryboardVideoDurationOptions(ctx context.Context, input map[string]any, board canvasRunNode, canvas map[string]any) error {
+	delete(input, "storyboard_video_audio_mode")
 	delete(input, botmodel.StoryboardDurationOptionsInputKey)
 	delete(input, botmodel.StoryboardVideoReferenceModeKey)
 	if botmodel.NormalizeOutputType(board.OutputType) != botmodel.OutputTypeStoryboard {
@@ -469,6 +458,13 @@ func applyCanvasStoryboardVideoDurationOptions(ctx context.Context, input map[st
 		if target != 0 && source.TargetID != target {
 			continue
 		}
+		targetForm, err := gateway.PowerTargetParamConfig(ctx, key, source.TargetID)
+		if err != nil {
+			return err
+		}
+		if input["storyboard_video_audio_mode"] == nil {
+			input["storyboard_video_audio_mode"] = source.EffectiveVideoAudioMode(targetForm.Params)
+		}
 		var options []string
 		for _, value := range source.SupportedOptions[botmodel.ParamDurationKey] {
 			if seconds, err := strconv.Atoi(value); err == nil && seconds >= board.StoryboardMinShotDuration {
@@ -477,10 +473,6 @@ func applyCanvasStoryboardVideoDurationOptions(ctx context.Context, input map[st
 		}
 		if len(options) == 0 {
 			continue
-		}
-		targetForm, err := gateway.PowerTargetParamConfig(ctx, key, source.TargetID)
-		if err != nil {
-			return err
 		}
 		if err := plan.consider(source.TargetID, targetForm.Params, botmodel.StoryboardShotImageFirstFrame, false); err == nil {
 			optionsByTarget[source.TargetID] = options
@@ -949,6 +941,11 @@ func applyCanvasStoryboardDialogueAudioInput(
 	form, err := gateway.PowerTargetParamConfig(ctx, power.Key, targetID)
 	if err != nil {
 		return mediaReferences, nil
+	}
+	for _, source := range form.Sources {
+		if source.TargetID == targetID && source.VideoAudioMode == botmodel.VideoAudioModeSilent {
+			return mediaReferences, nil
+		}
 	}
 	audioParamKey := ""
 	soundtrackParamKey := ""

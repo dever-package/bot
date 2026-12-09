@@ -32,7 +32,7 @@ type StoryboardSoundPolicy struct {
 }
 
 var storyboardWorkTypeSpecs = []StoryboardWorkTypeSpec{
-	{Key: StoryboardWorkTypeShort, Name: "连续短片", Sort: 10},
+	{Key: StoryboardWorkTypeShort, Name: "短片", Sort: 10},
 	{Key: StoryboardWorkTypeDrama, Name: "短剧", Sort: 15},
 	{
 		Key:                       StoryboardWorkTypeMV,
@@ -111,7 +111,7 @@ func StoryboardSoundPolicyForWorkType(value string) StoryboardSoundPolicy {
 	generated := !strings.EqualFold(strings.TrimSpace(value), StoryboardWorkTypeMV)
 	return StoryboardSoundPolicy{
 		GeneratedSpeech:   generated,
-		GeneratedCaptions: generated,
+		GeneratedCaptions: false,
 	}
 }
 

@@ -630,7 +630,7 @@ test("原声反应切与声音提前只用于可用的相邻镜头，刷新保�
   doc.production_plan.voice_mode="dialogue";assert.deepEqual(plain(project().clips[0].transitionToNext),hard);
 });
 
-test("连续短片和短剧按类型解码配音，旧连续短片保留显式对白", () => {
+test("短片和短剧按类型解码配音，旧短片保留显式对白", () => {
   const base = storyboard([{ material_ids: ["owner"], speech: [{ id: "line", kind: "dialogue", character_id: "owner", speaker_mode: "visible", text: "请进", start_time: 0, subtitle_enabled: false, subtitle_text: "" }] }]);
   const { storyboardConfirmationProductionPlan } = load(path.join(root, "space-storyboard.ts"));
   for (const [work_type, expected] of [["short", "native"], ["drama", "dialogue"], ["ad", "narration"], ["mv", "off"]]) {
@@ -640,4 +640,15 @@ test("连续短片和短剧按类型解码配音，旧连续短片保留显式�
   }
   const saved = parseStoryboardOutput({ ...base, work_type: "short", production_plan: { voice_mode: "dialogue" } });
   assert.equal(storyboardConfirmationProductionPlan(saved).voice_mode, "dialogue");
+});
+
+test("分镜按配音方案派生本集配音且默认关闭字幕", () => {
+  const doc = storyboard([{speech: [{id:"n",kind:"narration",text:"开场",start_time:0,subtitle_enabled:true,subtitle_text:"开场"}]}]);
+  const spec = STORYBOARD_DERIVED_GROUP_SPECS.find(group => group.key === "speech");
+  assert.ok(!STORYBOARD_DERIVED_GROUP_SPECS.some(group => group.key === "subtitles"));
+  for(const mode of ["native", "off", "dialogue", "narration"]) {
+    doc.production_plan.voice_mode=mode;
+    assert.equal(spec.enabled(doc),mode === "dialogue" || mode === "narration");
+    assert.equal(storyboardVideoComposition({storyboard:doc,sourceNodeId:"board",nodes:[]}).clips[0].subtitleTracks.length,0);
+  }
 });

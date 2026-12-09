@@ -10059,6 +10059,7 @@ function storyboardFrameOverviewGroup({
       return {
         id: executionNode.id,
         title: executionNode.title || "未命名分组",
+        speechGroup: executionNode.group?.syncKey === "speech",
         materialType: ({ characters: "character", scenes: "scene", props: "prop" } as const)[executionNode.group?.syncKey as "characters" | "scenes" | "props"],
         memberCount: runtime.memberCount,
         runnableCount: runtime.runnableCount,
