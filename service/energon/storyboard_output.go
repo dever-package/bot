@@ -505,15 +505,8 @@ func normalizeStoryboardOutput(
 	if err := ResolveStoryboardContinuity(result); err != nil {
 		return nil, err
 	}
-	voiceMode := durationContract.defaultVoiceMode()
+	voiceMode := storyboardRequestedVoiceMode(durationContract, input, requestInput)
 	setting := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode"))
-	if botmodel.IsStoryboardVoiceMode(setting) {
-		voiceMode = setting
-	}
-	suggested := strings.ToLower(requiredString(mapField(input, "production_plan"), "voice_mode"))
-	if botmodel.IsStoryboardVoiceMode(suggested) && (setting == "" && durationContract.VideoAudioMode == "" || storyboardPromptExplicitlyRequestsVoiceMode(requestInput, suggested, voiceMode)) {
-		voiceMode = suggested
-	}
 	if durationContract.VideoAudioMode == botmodel.VideoAudioModeSilent && botmodel.StoryboardUsesSceneTimeline(durationContract.WorkType) && setting == "" && !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, voiceMode, "") {
 		voiceMode = "off"
 		for _, raw := range shots {
@@ -759,6 +752,9 @@ func normalizeStoryboardShots(
 		rawHandoff := mapField(row, "handoff")
 		cameraPath := requiredString(rawHandoff, "camera_path")
 		if continuesPrevious && cameraPath == "" && storyboardIntroducesScene(previousMaterialIDs, materialIDSet, materialTypes) {
+			if durationContract.SceneTimeline {
+				return nil, fmt.Errorf("镜头 %d 的续拍引入了新的场景素材，须明确连续运镜路径或在时间线上标记换场", index+1)
+			}
 			// 接不上尾帧但仍在同一场戏内时，以尾帧为底改图，不从零重画。
 			continuesPrevious = false
 			matchesPrevious = storyboardShouldMatchPrevious(previousMaterialIDs, materialIDSet, materialTypes)
@@ -1101,6 +1097,9 @@ func normalizeStoryboardSpeech(
 			"subtitle_enabled": subtitleEnabled,
 			"subtitle_text":    requiredString(row, "subtitle_text"),
 		}
+		if end, ok := numberValue(row["end_time"]); ok && end > startTime {
+			normalized["end_time"] = math.Round(end*1000) / 1000
+		}
 		if kind == "dialogue" {
 			mode := normalizeStoryboardSpeakerMode(requiredString(row, "speaker_mode"))
 			if speaker := storyboardOffscreenSpeaker(row); speaker != "" {
@@ -1274,6 +1273,32 @@ func utf8DecodeFirstRune(s string) (rune, int) {
 		return r, len(string(r))
 	}
 	return 0, 0
+}
+
+// StoryboardPreferredVoiceMode reports an explicit request or a shared setting before a video source is chosen.
+func StoryboardPreferredVoiceMode(requestInput map[string]any) string {
+	for _, mode := range []string{botmodel.StoryboardVoiceModeNative, botmodel.StoryboardVoiceModeDialogue, botmodel.StoryboardVoiceModeNarration, botmodel.StoryboardVoiceModeOff} {
+		if storyboardPromptExplicitlyRequestsVoiceMode(requestInput, mode, "") {
+			return mode
+		}
+	}
+	if mode := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode")); botmodel.IsStoryboardVoiceMode(mode) {
+		return mode
+	}
+	return ""
+}
+
+func storyboardRequestedVoiceMode(contract storyboardGenerationContract, input, requestInput map[string]any) string {
+	voiceMode := contract.defaultVoiceMode()
+	setting := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode"))
+	if botmodel.IsStoryboardVoiceMode(setting) {
+		voiceMode = setting
+	}
+	suggested := strings.ToLower(requiredString(mapField(input, "production_plan"), "voice_mode"))
+	if botmodel.IsStoryboardVoiceMode(suggested) && (setting == "" && contract.VideoAudioMode == "" || storyboardPromptExplicitlyRequestsVoiceMode(requestInput, suggested, voiceMode)) {
+		voiceMode = suggested
+	}
+	return voiceMode
 }
 
 func storyboardPromptExplicitlyRequestsVoiceMode(requestInput map[string]any, modelVoiceMode, settingVoiceMode string) bool {

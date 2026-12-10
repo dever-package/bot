@@ -122,7 +122,7 @@ func storyboardOutputPrompt(contract storyboardGenerationContract) (string, erro
 	} else if contract.SceneTimeline {
 		rules = append(rules,
 			storyboardSceneTimelineRules,
-			"同场换机位时维持视线、动作与空间关系；换场或跳时从新场状态起拍。",
+			"同场换机位时维持视线、动作与空间关系；换场或跳时从新场状态起拍。仅在已获准切镜且前一句已完整说完时，可在现有时长预算内安排一个短静默空镜、环境细节或新场建立镜作为缓冲；保持适用的空间光影和环境底声，不打断话轮。默认连续一镜到底的短片不加空镜。",
 		)
 	} else {
 		rules = append(rules, storyboardCommonShotRules, storyboardPerShotBoundaryRules, storyboardPerShotSoundRules)

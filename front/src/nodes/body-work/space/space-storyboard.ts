@@ -159,6 +159,7 @@ export type StoryboardSpeech = Record<string, unknown> & {
   kind: StoryboardSpeechKind;
   text: string;
   start_time: number;
+  end_time?: number;
   character_id?: string;
   speaker_mode?: StoryboardSpeakerMode;
   offscreen_speaker?: string;

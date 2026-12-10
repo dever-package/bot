@@ -662,8 +662,16 @@ func TestStoryboardReferencePromptContinuousSourcePrefersNativeFrames(t *testing
 		{Key: "images", Type: "files", MaxFiles: 10, AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "references"},
 	}
 	extraPlan := canvasStoryboardVideoPlan{selectedSource: true, hasExtraImageRefs: true}
-	if err := extraPlan.consider(9, multiRefParams, "first_frame", true); err != nil || extraPlan.referenceMode != "references" || extraPlan.openingUsage != "images" || extraPlan.imageLimit != 10 {
-		t.Fatalf("extra uploaded references should route to references when source supports multi-image: %+v / %v", extraPlan, err)
+	if err := extraPlan.consider(9, multiRefParams, "first_frame", true); err != nil || extraPlan.referenceMode != "frames" || extraPlan.openingUsage != "firstFrame" {
+		t.Fatalf("supplemental references must not replace the continuous first frame: %+v / %v", extraPlan, err)
+	}
+	var automatic canvasStoryboardVideoPlan
+	if err := automatic.consider(7, multiRefParams[3:], "first_frame", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := automatic.consider(9, multiRefParams, "first_frame", true); err != nil ||
+		automatic.openingUsage != "firstFrame" || !reflect.DeepEqual(automatic.targets, []uint64{9}) {
+		t.Fatalf("automatic source selection did not prioritize a bound first frame: %+v / %v", automatic, err)
 	}
 	lockedFrames := canvasStoryboardVideoPlan{selectedSource: true, hasExtraImageRefs: true, requestedMode: "frames"}
 	if err := lockedFrames.consider(9, multiRefParams, "first_frame", true); err != nil || lockedFrames.referenceMode != "frames" || lockedFrames.openingUsage != "firstFrame" {
@@ -1363,5 +1371,44 @@ func TestStoryboardReferencePromptHiddenFrameAutoSchedule(t *testing.T) {
 	})
 	if err != nil || fast.StartNodeID != "shot-1" || !fast.SingleNode || fast.ExecutionScope != "" {
 		t.Fatalf("ready hidden frame must take fast path: %+v / %v", fast, err)
+	}
+}
+
+func TestStoryboardReferencePromptSpeechProtectionClearsOnManualTrim(t *testing.T) {
+	board := map[string]any{"id": "board", "result_output": map[string]any{
+		"type": "storyboard", "production_plan": map[string]any{"voice_mode": "native"},
+		"shots": []any{map[string]any{"id": "shot", "speech": []any{map[string]any{"text": "你好。"}}}},
+	}}
+	video := map[string]any{"id": "video", "kind": "video",
+		"storyboard_item": map[string]any{"source_node_id": "board", "item_type": "shot", "item_id": "shot"},
+		"result_ref":      map[string]any{"asset_id": 9, "version_id": 10}}
+	clip := map[string]any{"id": "shot", "duration": 5, "original_volume": 1}
+	draft := map[string]any{"clips": []any{clip}, "storyboardBaseline": map[string]any{"clips": []any{cloneInput(clip)}}}
+	canvas := map[string]any{"nodes": []any{board, video}}
+	node := canvasRunNode{StoryboardItem: map[string]any{"source_node_id": "board", "item_type": "video_compose"}}
+	refresh := func(input map[string]any) map[string]any {
+		return refreshCanvasVideoCompositionReferences(node, input, nil, canvas)
+	}
+	current := refresh(draft)
+	currentClip := mapValue(sliceValue(current["clips"])[0])
+	if currentClip["preserve_native_speech"] != true {
+		t.Fatal("the generated, full-length native audio clip should protect speech")
+	}
+	currentClip["duration"] = 3
+	revised := mapValue(sliceValue(refresh(current)["clips"])[0])
+	if revised["preserve_native_speech"] == true || revised["duration"] != 3 {
+		t.Fatalf("manual trim must clear the protection and keep its duration: %v", revised)
+	}
+}
+
+func TestStoryboardReferencePromptSourceFilteringCombinesNativeAudioAndFirstFrame(t *testing.T) {
+	params := []energoninput.PowerParam{{Key: "firstFrame", Type: "file", AcceptedKinds: []string{"image"}}}
+	candidates := []storyboardVideoSourceCandidate{
+		{source: energoninput.PowerSource{TargetID: 1, VideoAudioMode: "silent"}, params: params},
+		{source: energoninput.PowerSource{TargetID: 2, VideoAudioMode: "native"}, params: params},
+	}
+	plan, err := (canvasStoryboardVideoPlan{}).withCompatibleSources(candidates, energonservice.StoryboardVideoFramePlan{Mode: "first_frame", Continuous: true}, true)
+	if err != nil || !reflect.DeepEqual(plan.targets, []uint64{2}) || plan.openingUsage != "firstFrame" {
+		t.Fatalf("native source must support a dedicated first frame: %+v / %v", plan, err)
 	}
 }

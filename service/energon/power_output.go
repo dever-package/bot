@@ -44,6 +44,7 @@ type powerOutputContract struct {
 }
 
 type powerOutputStreamProgress struct {
+	storyboardRequest   map[string]any
 	mu                  sync.Mutex
 	outputType          string
 	outputName          string

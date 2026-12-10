@@ -219,11 +219,26 @@ func ExtractVideoLastFrame(ctx context.Context, videoURL, requestID string) (str
 }
 
 func ExtractVideoLastFrameAt(ctx context.Context, videoURL, requestID string, atSeconds float64) (string, error) {
+	return extractVideoLastFrameAt(ctx, videoURL, requestID, atSeconds, false)
+}
+
+// ExtractStoryboardVideoLastFrame uses the same end window as native dialogue composition.
+func ExtractStoryboardVideoLastFrame(ctx context.Context, videoURL, requestID string, atSeconds float64, preserveSpeech bool) (string, error) {
+	return extractVideoLastFrameAt(ctx, videoURL, requestID, atSeconds, preserveSpeech)
+}
+
+func extractVideoLastFrameAt(ctx context.Context, videoURL, requestID string, atSeconds float64, preserveSpeech bool) (string, error) {
 	media, err := openFFmpegVideoReviewMedia(ctx, videoURL)
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(media.workspace)
+	if preserveSpeech {
+		atSeconds, err = ffmpegNativeSpeechEnd(ctx, media.ffmpegPath, media.videoPath, atSeconds, media.probe)
+		if err != nil {
+			return "", err
+		}
+	}
 	name := strings.TrimSuffix(ffmpegOutputName(requestID), ".mp4") + "-continuation.png"
 	output := filepath.Join(media.workspace, name)
 	if err := media.writeLastFrame(ctx, output, atSeconds); err != nil {
@@ -234,7 +249,7 @@ func ExtractVideoLastFrameAt(ctx context.Context, videoURL, requestID string, at
 
 func (media ffmpegVideoReviewMedia) writeLastFrame(ctx context.Context, output string, atSeconds float64) error {
 	end := media.duration
-	if atSeconds > 0 && atSeconds < end-0.02 {
+	if atSeconds > 0 && atSeconds < end {
 		end = atSeconds
 	}
 	// Use the same exclusive end timestamp as the composition's video trim.
@@ -375,6 +390,35 @@ func detectFFmpegAudioSilenceWindow(ctx context.Context, ffmpegPath, mediaPath, 
 	return intervals, nil
 }
 
+// When the planned endpoint falls in audible material, extend only as far as
+// the next verified quiet interval. With no safe pause, keep the available tail.
+func ffmpegNativeSpeechEnd(ctx context.Context, ffmpegPath, mediaPath string, planned float64, probe ffmpegMediaProbe) (float64, error) {
+	end := probe.VideoDuration
+	if end <= 0 {
+		end = probe.Duration
+	}
+	if !probe.HasAudio {
+		return 0, fmt.Errorf("镜头有计划原声台词，但素材没有原声音轨")
+	}
+	if planned <= 0 || end <= planned {
+		return planned, nil
+	}
+	quiet, err := detectFFmpegAudioSilenceWindow(ctx, ffmpegPath, mediaPath, "-38dB", end)
+	if err != nil {
+		return 0, err
+	}
+	const breath = 0.04
+	for _, interval := range quiet {
+		if planned >= interval.start && planned <= interval.end {
+			return planned, nil
+		}
+		if interval.start > planned && interval.end-interval.start >= breath {
+			return min(end, interval.start+breath), nil
+		}
+	}
+	return end, nil
+}
+
 func reviewRangeSilent(silence []ffmpegReviewSilence, start, end float64) bool {
 	for _, interval := range silence {
 		if interval.start <= start+0.001 && interval.end >= end-0.001 {
@@ -440,7 +484,7 @@ func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) e
 		}
 	}
 	trim := float64(frames) / rate
-	if frames > 1 && clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
+	if (frames > 1 || clip.Clip.PreserveNativeSpeech) && clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
 		// Inspect individual channels so opposite phases cannot conceal an onset.
 		samples, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", clip.Clip.OriginalAudio, "-map", "0:a:0", "-t", formatFFmpegSeconds(trim), "-f", "s16le", "pipe:1").Output()
 		if err != nil {
@@ -449,10 +493,17 @@ func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) e
 		for i := 0; i+1 < len(samples); i += 2 {
 			v := int16(uint16(samples[i]) | uint16(samples[i+1])<<8)
 			if v > 185 || v < -185 {
-				trim = 1 / rate
+				if clip.Clip.PreserveNativeSpeech {
+					trim = 0
+				} else {
+					trim = 1 / rate
+				}
 				break
 			}
 		}
+	}
+	if trim == 0 {
+		return nil
 	}
 	clip.Clip.SourceStart = trim
 	clip.Duration = min(clip.Duration, clip.VisualProbe.VideoDuration) - trim

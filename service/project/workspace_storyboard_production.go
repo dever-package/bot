@@ -103,6 +103,7 @@ func prepareCanvasStoryboardSourceParams(ctx context.Context, node canvasRunNode
 	for _, raw := range sliceValue(document["shots"]) {
 		if shot := mapValue(raw); textValue(shot["id"]) == shotID {
 			snapshot["planned_duration"] = shot["duration"]
+			snapshot["preserve_native_speech"] = canvasStoryboardShotHasNativeSpeech(document, shot)
 			break
 		}
 	}
@@ -180,7 +181,7 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 	}
 	guidedTransition := hasSelector && transitionFirst && transitionLast
 	useTransition := plan.requestedMode == botmodel.ReferenceModeTransition || plan.selectedSource && plan.requestedMode == "" && guidedTransition && !images && (!first || pair && !last)
-	preferMultiImageRefs := plan.requestedMode == "" && (plan.hasExtraImageRefs || plan.hasDialogueAudio) && images && (imageLimit == 0 || imageLimit > minRequiredImages)
+	preferMultiImageRefs := plan.requestedMode == "" && (plan.hasDialogueAudio || !continuous && plan.hasExtraImageRefs) && images && (imageLimit == 0 || imageLimit > minRequiredImages)
 	selectedImagesOnly := plan.selectedSource && images && !first && !last && plan.requestedMode != botmodel.ReferenceModeFrames
 	switch {
 	case useTransition && !pair:
@@ -216,6 +217,11 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 	}
 	if !hasSelector {
 		referenceMode = ""
+	}
+	if continuous && plan.requestedMode == "" && !plan.hasDialogueAudio &&
+		plan.openingUsage == canvasMediaUsageReference && openingUsage == canvasMediaUsageFirstFrame {
+		plan.targets = nil
+		plan.imageLimit = 0
 	}
 	if len(plan.targets) == 0 {
 		plan.openingUsage = openingUsage
@@ -277,18 +283,23 @@ func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, 
 		return nil, nil, fmt.Errorf("续拍需要上一段的单个视频结果")
 	}
 	parent := nodesByID[parentID]
-	duration := canvasFloat64Value(valueAtPath(parent.StoryboardItem, canvasStoryboardProductionPreparedKey, "planned_duration"))
-	if duration == 0 {
+	snapshot := mapValue(parent.StoryboardItem[canvasStoryboardProductionPreparedKey])
+	duration := canvasFloat64Value(snapshot["planned_duration"])
+	preserveSpeech, hasSpeechPlan := snapshot["preserve_native_speech"].(bool)
+	if duration == 0 || !hasSpeechPlan {
 		source := canvasNodeByID(canvasStoryboardSourceNodeID(parent), req.Canvas)
 		doc, _ := storyboardDocument(firstPresent(valueAtPath(source, "asset", "version", "content"), source["result_output"], source["resultOutput"], valueAtPath(source, "result", "output"), valueAtPath(source, "result_ref", "output")))
 		for _, raw := range sliceValue(doc["shots"]) {
 			if shot := mapValue(raw); textValue(shot["id"]) == firstText(node.StoryboardItem["shared_start_shot_id"], node.StoryboardItem["sharedStartShotId"]) {
-				duration = canvasFloat64Value(shot["duration"])
+				if duration == 0 {
+					duration = canvasFloat64Value(shot["duration"])
+				}
+				preserveSpeech = canvasStoryboardShotHasNativeSpeech(doc, shot)
 				break
 			}
 		}
 	}
-	frameURL, err := processor.ExtractVideoLastFrameAt(ctx, urls[0], canvasChildRequestID(req.RequestID, node.ID), duration)
+	frameURL, err := processor.ExtractStoryboardVideoLastFrame(ctx, urls[0], canvasChildRequestID(req.RequestID, node.ID), duration, preserveSpeech)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -310,6 +321,18 @@ func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, 
 	return append([]energoninput.MediaReference{frame}, references...), provenance, nil
 }
 
+func canvasStoryboardShotHasNativeSpeech(document, shot map[string]any) bool {
+	if textValue(valueAtPath(document, "production_plan", "voice_mode")) != storyboardProductionNative {
+		return false
+	}
+	for _, line := range sliceValue(shot["speech"]) {
+		if textValue(mapValue(line)["text"]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func canvasStoryboardDocumentShotHasVisibleDialogue(document map[string]any, shotID string) bool {
 	for _, rawShot := range sliceValue(document["shots"]) {
 		shot := mapValue(rawShot)
@@ -326,6 +349,51 @@ func canvasStoryboardDocumentShotHasVisibleDialogue(document map[string]any, sho
 		}
 	}
 	return false
+}
+
+type storyboardVideoSourceCandidate struct {
+	source energoninput.PowerSource
+	params []energoninput.PowerParam
+}
+
+func (candidate storyboardVideoSourceCandidate) audioPriority(plan canvasStoryboardVideoPlan, hasNativeDialogue bool) (int, bool) {
+	if plan.selectedSource {
+		return 0, true
+	}
+	mode := candidate.source.EffectiveVideoAudioMode(candidate.params)
+	if hasNativeDialogue && (mode != botmodel.VideoAudioModeNative || slices.ContainsFunc(candidate.params, func(param energoninput.PowerParam) bool {
+		return param.Key == "h3SoundMode"
+	})) {
+		return 0, false
+	}
+	if plan.hasDialogueAudio && mode == botmodel.VideoAudioModeExternalTTS {
+		if candidate.source.VideoAudioMode != "" {
+			return 2, true
+		}
+		return 1, true
+	}
+	return 0, true
+}
+
+func (plan canvasStoryboardVideoPlan) withCompatibleSources(candidates []storyboardVideoSourceCandidate, frames energonservice.StoryboardVideoFramePlan, hasNativeDialogue bool) (canvasStoryboardVideoPlan, error) {
+	candidates = slices.Clone(candidates)
+	if !plan.selectedSource && plan.hasDialogueAudio {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			a, _ := candidates[i].audioPriority(plan, hasNativeDialogue)
+			b, _ := candidates[j].audioPriority(plan, hasNativeDialogue)
+			return a > b
+		})
+	}
+	var sourceErr error
+	for _, candidate := range candidates {
+		if _, ok := candidate.audioPriority(plan, hasNativeDialogue); !ok {
+			continue
+		}
+		if err := plan.consider(candidate.source.TargetID, candidate.params, frames.Mode, frames.Continuous); err != nil {
+			sourceErr = err
+		}
+	}
+	return plan, sourceErr
 }
 
 func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, frames energonservice.StoryboardVideoFramePlan, hasNativeDialogue bool) (canvasStoryboardVideoPlan, error) {
@@ -345,13 +413,7 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 		hasExtraImageRefs: canvasStoryboardNodeHasExtraImageRefs(node),
 		hasDialogueAudio:  canvasStoryboardNodeHasDialogueAudio(node),
 	}
-	var sourceErr error
-	type candidateSource struct {
-		targetID      uint64
-		params        []energoninput.PowerParam
-		audioPriority int
-	}
-	candidates := make([]candidateSource, 0, len(sources))
+	candidates := make([]storyboardVideoSourceCandidate, 0, len(sources))
 	for _, source := range sources {
 		if node.SelectedTarget != 0 && source.TargetID != node.SelectedTarget {
 			continue
@@ -360,42 +422,9 @@ func planCanvasStoryboardVideoSource(ctx context.Context, node canvasRunNode, fr
 		if err != nil {
 			return plan, err
 		}
-		mode := source.EffectiveVideoAudioMode(form.Params)
-		hasH3Sound := false
-		for _, param := range form.Params {
-			if param.Key == "h3SoundMode" {
-				hasH3Sound = true
-				break
-			}
-		}
-		audioPriority := 0
-		if node.SelectedTarget == 0 {
-			if hasNativeDialogue && (mode != botmodel.VideoAudioModeNative || hasH3Sound) {
-				continue
-			}
-			if plan.hasDialogueAudio && mode == botmodel.VideoAudioModeExternalTTS {
-				audioPriority = 1
-				if source.VideoAudioMode != "" {
-					audioPriority = 2
-				}
-			}
-		}
-		candidates = append(candidates, candidateSource{
-			targetID:      source.TargetID,
-			params:        form.Params,
-			audioPriority: audioPriority,
-		})
+		candidates = append(candidates, storyboardVideoSourceCandidate{source, form.Params})
 	}
-	if node.SelectedTarget == 0 && plan.hasDialogueAudio {
-		sort.SliceStable(candidates, func(i, j int) bool {
-			return candidates[i].audioPriority > candidates[j].audioPriority
-		})
-	}
-	for _, candidate := range candidates {
-		if err := plan.consider(candidate.targetID, candidate.params, frames.Mode, frames.Continuous); err != nil {
-			sourceErr = err
-		}
-	}
+	plan, sourceErr := plan.withCompatibleSources(candidates, frames, hasNativeDialogue)
 	if len(plan.targets) > 0 {
 		return plan, nil
 	}
@@ -459,8 +488,10 @@ func applyCanvasStoryboardVideoDurationOptions(ctx context.Context, input map[st
 	if err != nil {
 		return err
 	}
-	plan := canvasStoryboardVideoPlan{selectedSource: target != 0, requestedMode: requestedMode}
+	base := canvasStoryboardVideoPlan{selectedSource: target != 0, requestedMode: requestedMode}
 	optionsByTarget := map[uint64][]string{}
+	audioByTarget := map[uint64]string{}
+	var candidates []storyboardVideoSourceCandidate
 	for _, source := range form.Sources {
 		if target != 0 && source.TargetID != target {
 			continue
@@ -469,24 +500,38 @@ func applyCanvasStoryboardVideoDurationOptions(ctx context.Context, input map[st
 		if err != nil {
 			return err
 		}
-		if input["storyboard_video_audio_mode"] == nil {
-			input["storyboard_video_audio_mode"] = source.EffectiveVideoAudioMode(targetForm.Params)
-		}
 		var options []string
 		for _, value := range source.SupportedOptions[botmodel.ParamDurationKey] {
 			if seconds, err := strconv.Atoi(value); err == nil && seconds >= board.StoryboardMinShotDuration {
 				options = append(options, value)
 			}
 		}
-		if len(options) == 0 {
-			continue
-		}
-		if err := plan.consider(source.TargetID, targetForm.Params, botmodel.StoryboardShotImageFirstFrame, false); err == nil {
+		if len(options) > 0 {
 			optionsByTarget[source.TargetID] = options
+			audioByTarget[source.TargetID] = source.EffectiveVideoAudioMode(targetForm.Params)
+			candidates = append(candidates, storyboardVideoSourceCandidate{source, targetForm.Params})
 		}
 	}
+	frames := energonservice.StoryboardVideoFramePlan{Mode: botmodel.StoryboardShotImageFirstFrame, Continuous: board.StoryboardWorkType == botmodel.StoryboardWorkTypeShort}
+	voice := energonservice.StoryboardPreferredVoiceMode(input)
+	if voice == "" && botmodel.StoryboardUsesSceneTimeline(board.StoryboardWorkType) {
+		initial, _ := base.withCompatibleSources(candidates, frames, false)
+		if len(initial.targets) != 0 {
+			switch audioByTarget[initial.targets[0]] {
+			case botmodel.VideoAudioModeNative:
+				voice = botmodel.StoryboardVoiceModeNative
+			case botmodel.VideoAudioModeExternalTTS, botmodel.VideoAudioModeSilent:
+				voice = botmodel.StoryboardVoiceModeDialogue
+			}
+		}
+	}
+	base.hasDialogueAudio = voice == botmodel.StoryboardVoiceModeDialogue
+	plan, _ := base.withCompatibleSources(candidates, frames, voice == botmodel.StoryboardVoiceModeNative)
 	if len(plan.targets) > 0 && board.StoryboardWorkType != botmodel.StoryboardWorkTypeMV {
 		input[botmodel.StoryboardDurationOptionsInputKey] = optionsByTarget[plan.targets[0]]
+		input["storyboard_video_audio_mode"] = audioByTarget[plan.targets[0]]
+	} else if len(candidates) > 0 && voice == botmodel.StoryboardVoiceModeNative && board.StoryboardWorkType != botmodel.StoryboardWorkTypeMV {
+		return fmt.Errorf("没有同时支持分镜首帧和视频原声的来源，请调整视频来源或配音方式")
 	}
 	return nil
 }

@@ -742,9 +742,6 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	if err := validateCanvasStorySettingReferences(ctx, projectID, node, req.Canvas, nil, results); err != nil {
 		return nil, err
 	}
-	if err := applyCanvasStoryboardVideoDurationOptions(ctx, input, node, req.Canvas); err != nil {
-		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
-	}
 	if err := applyCanvasStoryboardReferenceInput(ctx, projectID, input, node); err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
@@ -757,6 +754,9 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	applyCanvasSettingSourceInput(input, node, previousOutput)
 	rewriteScreenplay := textValue(req.Input["_storyboard_action"]) == "screenplay" && textValue(req.Input["manual_node_id"]) == node.ID
 	if err := applyCanvasScreenplayInput(ctx, projectID, input, node, req.Canvas, rewriteScreenplay); err != nil {
+		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
+	}
+	if err := applyCanvasStoryboardVideoDurationOptions(ctx, input, node, req.Canvas); err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
 	params := cloneInput(node.ParamValues)

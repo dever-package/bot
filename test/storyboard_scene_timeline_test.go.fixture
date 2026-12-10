@@ -147,7 +147,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	}
 	streetBeat := beat(17, "客人将伞收拢", "", "次日客人在店外，手里拿着打开的雨伞")
 	streetBeat["cues"] = append(streetBeat["cues"].([]any), map[string]any{"done_at": 20, "action": "客人提着收好的伞走过路灯"})
-	streetBeat["speech"] = []any{map[string]any{"id": "outside", "kind": "dialogue", "text": "慢走！", "character_id": "", "speaker_mode": "offscreen", "offscreen_speaker": "店主", "start_time": 19}}
+	streetBeat["speech"] = []any{map[string]any{"id": "outside", "kind": "dialogue", "text": "慢走！", "character_id": "", "speaker_mode": "offscreen", "offscreen_speaker": "店主", "start_time": 19, "end_time": 19.5}}
 	glance := beat(7.5, "碗保持不动，客人看热气后缓缓开始抬眼", midGlance, "")
 	glance["motion_at_end"] = glanceMotion
 	glance["cues"] = append(glance["cues"].([]any), map[string]any{"done_at": 10, "action": "客人的视线越过碗沿，转向店主"})
@@ -160,7 +160,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 			glance,
 			beat(13, "客人收住呼吸，目光仍落在碗上", "", ""),
 			beat(15, reaction, "", "", map[string]any{
-				"id": "line", "kind": "dialogue", "text": "谢谢", "character_id": "guest", "speaker_mode": "visible", "start_time": 13.5, "subtitle_enabled": false,
+				"id": "line", "kind": "dialogue", "text": "谢谢", "character_id": "guest", "speaker_mode": "visible", "start_time": 13.5, "end_time": 14.0, "subtitle_enabled": false,
 			}),
 			streetBeat,
 		}},
@@ -169,17 +169,47 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	rawShots := input["shots"].([]any)
 	rawShots[0].(map[string]any)["camera_moves"] = []any{map[string]any{"start_time": 2, "end_time": 5, "route": cinema}}
 	rawShots[0].(map[string]any)["handoff"] = map[string]any{"camera_through": "继续横移到下一段", "outgoing": "与时间线冲突的手势"}
+	rawShots[2].(map[string]any)["camera_connection"] = "continue"
 	encoded, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, observed, target := storyboardPartialPreview(string(encoded))
+	preview, observed, target := storyboardPartialPreview(string(encoded), request)
 	previewShots, _ := storyboardValueItems(preview["shots"])
 	if len(previewShots) != 4 || observed != 4 || target != 4 {
 		t.Fatalf("projection must also keep the existing streaming preview: shown %d, observed %d, target %d", len(previewShots), observed, target)
 	}
+	previewNext := previewShots[2].(map[string]any)
+	if previewNext["continue_previous"] != true || previewNext["start_framing"] != previewShots[1].(map[string]any)["end_framing"] {
+		t.Fatalf("preview did not project the same continuous boundary: %v", previewNext)
+	}
 	request[botmodel.StoryboardMaterialsInputKey] = input["materials"]
 	document, err := contract.Normalize(input, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	continuous := document["shots"].([]any)
+	previous, incoming, reset := continuous[1].(map[string]any), continuous[2].(map[string]any), continuous[3].(map[string]any)
+	if incoming["continue_previous"] != true || incoming["match_previous"] != false || incoming["start_framing"] != previous["end_framing"] ||
+		mapField(incoming, "continuity_state")["entry"] != mapField(previous, "continuity_state")["exit"] ||
+		mapField(incoming, "handoff")["reaction_cut"] == true || reset["continue_previous"] != false || reset["match_previous"] != false {
+		t.Fatalf("unexpected continuity at a generated split or location change: %v / %v", incoming, reset)
+	}
+	frames, err := PlanStoryboardVideoFrames(document, "reaction")
+	if err != nil || frames.Connection != "continue" || frames.PreviousID != "follow" || frames.Mode != botmodel.StoryboardShotImageFirstFrame {
+		t.Fatalf("production did not bind the preceding video's last frame: %+v / %v", frames, err)
+	}
+
+	// The following assertions cover a deliberately authored camera change.
+	rawShots[2].(map[string]any)["camera_connection"] = "cut"
+	contract, err = storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{
+		"storyboard_work_type":                     botmodel.StoryboardWorkTypeDrama,
+		botmodel.StoryboardDurationOptionsInputKey: []any{"5"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err = contract.Normalize(input, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +289,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 		t.Fatal("a real scene change must start from its new opening state")
 	}
 	lines, _ := storyboardValueItems(cut["speech"])
-	if len(lines) != 1 || lines[0].(map[string]any)["start_time"] != 3.5 {
+	if len(lines) != 1 || lines[0].(map[string]any)["start_time"] != 3.5 || lines[0].(map[string]any)["end_time"] != 4.0 {
 		t.Fatalf("dialogue was not retimed relative to the shot: %v", lines)
 	}
 	image, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "reaction", FrameRole: "start"})
@@ -272,7 +302,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 		t.Fatalf("outgoing five-second shot lost the shared cut action: %v, %s", err, beforeCut.Prompt)
 	}
 	video, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "reaction", NativeAudio: true})
-	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, "续接运动："+glanceMotion) || !strings.Contains(video.Prompt, "3–5 秒："+reaction) || !strings.Contains(video.Prompt, "谢谢") || strings.Contains(video.Prompt, push) {
+	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, "续接运动："+glanceMotion) || !strings.Contains(video.Prompt, "3–5 秒："+reaction) || !strings.Contains(video.Prompt, "谢谢") || !strings.Contains(video.Prompt, "在 4 秒前完整说完") || strings.Contains(video.Prompt, push) {
 		t.Fatalf("video lost its local action and native speech, or replayed the previous action: %v, %s", err, video.Prompt)
 	}
 }
@@ -288,9 +318,10 @@ func TestStoryboardSceneTimelineSingleTakeRejectsUnplannedCut(t *testing.T) {
 	}
 	for index, want := range []bool{false, true, false} {
 		shot := map[string]any{"start_framing": stillFrame("门内", "人在门槛内侧"), "end_framing": stillFrame("门外", "人在门槛外侧"), "cut_at_second": 2 * (index + 1), "camera_connection": "cut", "camera_moves": []any{}, "handoff": map[string]any{"reaction_cut": true}}
+
 		if index == 1 {
-			if err := timeline.projectShot(shot, ""); err == nil {
-				t.Fatal("single take accepted a cut")
+			if err := timeline.projectShot(shot, ""); err == nil || !strings.Contains(err.Error(), "同场未获切镜授权") {
+				t.Fatalf("expected an actionable error, got %v", err)
 			}
 			shot["camera_connection"] = "continue"
 		}
@@ -392,7 +423,7 @@ func TestStoryboardSceneTimelineCutsThroughPerformance(t *testing.T) {
 			"end_state": "合上书", "cues": []any{
 				map[string]any{"done_at": 4.3, "action": "画画"}, map[string]any{"done_at": 5, "action": sharedAction}, map[string]any{"done_at": 5.8, "action": "画本接着转向他，他走过桌沿靠近她"}, map[string]any{"done_at": 9.4, "action": "看画"},
 				map[string]any{"done_at": 10, "action": "视线越过桌沿"}, map[string]any{"done_at": 10.6, "action": "视线接着移向脚边"}, map[string]any{"done_at": 15, "action": "看猫"},
-			}, "speech": []any{map[string]any{"start_time": 5, "text": "是它"}},
+			}, "speech": []any{map[string]any{"start_time": 5, "end_time": 5.5, "text": "是它"}},
 		}},
 	})
 	if err != nil {
@@ -493,9 +524,9 @@ func TestStoryboardSceneTimelinePreStagesPropsAndChecksSpeechAndMaterials(t *tes
 						},
 						"end_state": "访客捧着茶杯，铜钥匙在吧台上", "motion_at_end": "", "reset_state": "",
 						"speech": []any{map[string]any{
-							"id": "s1", "kind": "dialogue", "text": "就知道你今天会来，给你留着热茶",
+							"id": "s1", "kind": "dialogue", "text": "给你留了热茶",
 							"character_id": "host", "speaker_mode": "visible", "offscreen_speaker": "",
-							"start_time": speechStart, "subtitle_enabled": false, "subtitle_text": "",
+							"start_time": speechStart, "end_time": speechStart + 1, "subtitle_enabled": false, "subtitle_text": "",
 						}},
 					},
 				},
@@ -667,7 +698,7 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 				"end_state": "店主微笑看着前方", "motion_at_end": "", "reset_state": "",
 				"speech": []any{map[string]any{
 					"id": "s1", "kind": "dialogue", "text": "欢迎光临", "character_id": "host",
-					"speaker_mode": "visible", "offscreen_speaker": "", "start_time": 1.5,
+					"speaker_mode": "visible", "offscreen_speaker": "", "start_time": 1.5, "end_time": 2.5,
 					"subtitle_enabled": false, "subtitle_text": "",
 				}},
 			}},
@@ -1030,7 +1061,7 @@ func TestStoryboardSceneTimelineDefaultsToNativeReactionSoundBridge(t *testing.T
 			beat := func(end int, reset, motion string, speak bool, start float64) map[string]any {
 				lines := []any{}
 				if speak {
-					lines = append(lines, map[string]any{"kind": "dialogue", "text": "在这边。", "character_id": "guest", "speaker_mode": "visible", "start_time": start})
+					lines = append(lines, map[string]any{"kind": "dialogue", "text": "在这边。", "character_id": "guest", "speaker_mode": "visible", "start_time": start, "end_time": start + 0.7})
 				}
 				return map[string]any{"end_state": "客人望向门口", "motion_at_end": motion, "reset_state": reset, "speech": lines,
 					"cues": []any{
@@ -1060,5 +1091,73 @@ func TestStoryboardSceneTimelineDefaultsToNativeReactionSoundBridge(t *testing.T
 				t.Fatalf("unexpected handoff %v", handoff)
 			}
 		})
+	}
+}
+
+func TestStoryboardSceneTimelineRejectsCutThroughSpeech(t *testing.T) {
+	line := map[string]any{"text": "发条没断，我这就修好。", "start_time": 3.0, "end_time": 5.2}
+	timeline := storyboardSceneTimeline{beats: []storyboardSceneBeat{{
+		start: 0, end: 6, entry: "陈伯持表", exit: "陈伯看向林澈",
+		speech: []any{line}, cues: []storyboardPerformanceCue{{start: 0, end: 6, action: "陈伯说完后看向林澈"}},
+	}}}
+	shot := map[string]any{"cut_at_second": 5, "camera_connection": "continue", "camera_moves": []any{}, "start_framing": stillFrame("工作台", "陈伯持表"), "end_framing": stillFrame("工作台", "陈伯看向林澈")}
+	if err := timeline.projectShot(shot, ""); err == nil || !strings.Contains(err.Error(), "完整说完") {
+		t.Fatalf("expected a rejected dialogue cut, got %v", err)
+	}
+	shot["cut_at_second"] = 6
+	line["end_time"] = 3.1
+	if err := timeline.projectShot(shot, ""); err == nil || !strings.Contains(err.Error(), "自然语速") {
+		t.Fatalf("implausible dialogue timing was accepted: %v", err)
+	}
+	delete(line, "end_time")
+	if err := timeline.projectShot(shot, ""); err == nil {
+		t.Fatal("new timelines must declare the end of every line")
+	}
+	line["end_time"] = 5.2
+	if err := timeline.projectShot(shot, ""); err != nil {
+		t.Fatal(err)
+	}
+	if lines, _ := storyboardValueItems(shot["speech"]); len(lines) != 1 {
+		t.Fatalf("expected the complete line to remain in the shot, got %v", lines)
+	}
+}
+
+func TestStoryboardSceneTimelineCutAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, workType, prompt, voice, laterSpeaker, connection string
+		allow, wantCut                                          bool
+	}{
+		{name: "short denies model cut", workType: "short", allow: true},
+		{name: "requested reverse angle", workType: "short", prompt: "下一镜用反打", wantCut: true},
+		{name: "negative request", workType: "short", prompt: "全程不要切镜头", allow: true},
+		{name: "saved script match", workType: "short", connection: "match", wantCut: true},
+		{name: "external actor change", workType: "short", voice: "dialogue", laterSpeaker: "other", wantCut: true},
+		{name: "native actor change", workType: "short", voice: "native", laterSpeaker: "other"},
+		{name: "drama reverse angle", workType: "drama", allow: true, wantCut: true},
+		{name: "drama single take", workType: "drama", prompt: "一镜到底", allow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := storyboardSceneTimeline{allowCameraCuts: tc.allow, previousSpeaker: "owner", previousExit: "店主在柜台后", next: 2,
+				beats: []storyboardSceneBeat{{start: 2, end: 4, entry: "店主在柜台后", exit: "顾客望向店主", cues: []storyboardPerformanceCue{{start: 2, end: 4, action: "顾客望向店主"}}}}}
+			if tc.laterSpeaker != "" {
+				plan.beats[0].speech = []any{map[string]any{"kind": "dialogue", "character_id": tc.laterSpeaker, "text": "你好", "start_time": 2.1, "end_time": 2.6}}
+			}
+			configureStoryboardSceneTimeline(&plan, storyboardGenerationContract{WorkType: tc.workType}, map[string]any{"production_plan": map[string]any{"voice_mode": tc.voice}}, map[string]any{"prompt": tc.prompt})
+			shot := map[string]any{"cut_at_second": 4, "camera_connection": "cut", "camera_moves": []any{},
+				"start_framing": stillFrame("柜台侧面", "顾客在近处"), "end_framing": stillFrame("顾客近景", "顾客望向店主"), "shot_image_mode": "first_last"}
+			err := plan.projectShot(shot, tc.connection)
+			if tc.wantCut && (err != nil || shot["match_previous"] != true || shot["shot_image_mode"] != "first_last") {
+				t.Fatalf("authorized cut changed or failed: %v / %v", shot, err)
+			}
+			if !tc.wantCut && (err == nil || plan.next != 2) {
+				t.Fatalf("unauthorized cut changed the take: %v / %v", shot, err)
+			}
+		})
+	}
+	if units := storyboardSpeechUnits("修表。 It's time, James."); units != 5 {
+		t.Fatalf("speech units include punctuation or split English words: %d", units)
+	}
+	if !strings.Contains(storyboardVideoReviewRole, "手掌、人脸或桌面异常放大") || !strings.Contains(storyboardVideoReviewRole, "同一物品无剧情依据重复出现") {
+		t.Fatal("review must report obvious scale or duplicate props")
 	}
 }

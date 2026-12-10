@@ -458,6 +458,9 @@ func (s GatewayService) callStreamTarget(
 	}
 
 	structuredProgress := newPowerOutputStreamProgress(selected.Power)
+	if structuredProgress != nil && structuredProgress.outputType == botmodel.OutputTypeStoryboard {
+		structuredProgress.storyboardRequest = req.Input
+	}
 	baseWriter := powerOutputStreamWriter(selected.Power, structuredProgress, func(output botprotocol.Output) error {
 		return s.writeStreamOutput(ctx, req.RequestID, output)
 	})

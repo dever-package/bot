@@ -217,6 +217,14 @@ func TestScreenplaySavedSceneConnectionsReachProduction(t *testing.T) {
 			}
 			raw := map[string]any{"target_shot_count": 4, "shots": shots, "materials": []any{},
 				"scene_timeline": map[string]any{"allow_camera_cuts": connection == "continue", "staging_check": "人物先伸手，再接住来信。", "opening_state": "面向窗外", "beats": beats}}
+			if connection == "continue" {
+				if _, err := contract.Normalize(raw, input); err == nil || !strings.Contains(err.Error(), "同场未获切镜授权") {
+					t.Fatalf("the confirmed continuous route must reject a conflicting camera cut: %v", err)
+				}
+				for _, rawShot := range shots {
+					rawShot.(map[string]any)["camera_connection"] = "continue"
+				}
+			}
 			doc, err := contract.Normalize(raw, input)
 			if err != nil {
 				t.Fatal(err)

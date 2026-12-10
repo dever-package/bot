@@ -350,7 +350,7 @@ func TestStoryboardContinuityAmbientLevelWithoutAudioOverlap(t *testing.T) {
 	}
 }
 
-func TestStoryboardContinuityNativeReactionCutsPictureBeforeSound(t *testing.T) {
+func TestStoryboardContinuityNativeReactionKeepsPictureEndpoint(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("FFmpeg unavailable")
@@ -372,7 +372,7 @@ func TestStoryboardContinuityNativeReactionCutsPictureBeforeSound(t *testing.T) 
 	var clips []ffmpegCompositionClip
 	for index, color := range []string{"red", "blue"} {
 		path := filepath.Join(dir, color+".mp4")
-		sound := []string{"sine=f=400:r=48000", "anullsrc=r=48000:cl=mono"}[index]
+		sound := []string{"sine=f=400:r=48000:d=1.65,apad=whole_dur=2", "anullsrc=r=48000:cl=mono"}[index]
 		run("-f", "lavfi", "-i", "color="+color+":s=96x64:r=24", "-f", "lavfi", "-i", sound, "-t", "2", "-c:v", "libx264", "-c:a", "aac", path)
 		clips = append(clips, ffmpegCompositionClip{VisualVideo: path, OriginalAudio: path, OriginalVolume: 1, Duration: 2})
 	}
@@ -386,7 +386,7 @@ func TestStoryboardContinuityNativeReactionCutsPictureBeforeSound(t *testing.T) 
 		t.Fatalf("reaction edit: %v, %s", err, mode)
 	}
 	ass, err := os.ReadFile(filepath.Join(dir, "composition.ass"))
-	if err != nil || !strings.Contains(string(ass), "0:00:01.60,0:00:02.00") || !strings.Contains(string(ass), "0:00:02.00,0:00:02.55") {
+	if err != nil || !strings.Contains(string(ass), "0:00:01.60,0:00:02.00") || !strings.Contains(string(ass), "0:00:02.20,0:00:02.80") {
 		t.Fatalf("reaction subtitle timing: %v: %s", err, ass)
 	}
 	run(args...)
@@ -399,8 +399,12 @@ func TestStoryboardContinuityNativeReactionCutsPictureBeforeSound(t *testing.T) 
 		}
 		return value
 	}
-	if len(pixel) != 3 || pixel[2] < 200 || peak("1.85") < 0.05 || peak("2.10") > 0.005 {
-		t.Fatal("reaction picture and outgoing native audio must coexist, without repeating sound afterwards")
+	after := run("-ss", "2.06", "-i", output, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+	if len(pixel) != 3 || pixel[0] < 200 || len(after) != 3 || after[2] < 200 || peak("1.50") < 0.05 || peak("1.85") > 0.005 || peak("2.10") > 0.005 {
+		t.Fatal("reaction must preserve the previous voice and picture endpoint")
+	}
+	if !strings.Contains(strings.Join(args, " "), "areactionbase") {
+		t.Fatal("quiet tail must still cross the picture cut")
 	}
 
 	// A generated shot can speak earlier than its storyboard timing. Keep the
@@ -418,6 +422,10 @@ func TestStoryboardContinuityNativeReactionCutsPictureBeforeSound(t *testing.T) 
 	pixel = run("-ss", "1.85", "-i", output, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
 	if len(pixel) != 3 || pixel[0] < 200 || peak("2.18") < 0.05 {
 		t.Fatal("an early incoming onset must retain the original picture cut and incoming audio")
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "afade=t=out") || !strings.Contains(joined, "afade=t=in:d=0.008") || strings.Contains(joined, "areactionbase") {
+		t.Fatal("a rejected sound bridge should fall back to the ordinary non-overlapping seam")
 	}
 }
 
@@ -923,6 +931,59 @@ func TestStoryboardContinuityPlannedFrameAndSeamTrim(t *testing.T) {
 	}
 }
 
+func TestStoryboardContinuityKeepsNativeSpeechBeyondPlannedEnd(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) []byte {
+		t.Helper()
+		raw, err := exec.CommandContext(ctx, "ffmpeg", append([]string{"-v", "error", "-y"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, raw)
+		}
+		return raw
+	}
+	source := filepath.Join(dir, "source.mp4")
+	run("-f", "lavfi", "-i", "color=green:s=96x64:r=25:d=2", "-f", "lavfi", "-i", "sine=f=1000:r=48000:d=1.4,apad=whole_dur=2", "-c:v", "libx264", "-c:a", "aac", source)
+	clip := ffmpegCompositionClip{VisualVideo: source, OriginalAudio: source, OriginalVolume: 1, Duration: 1, PreserveNativeSpeech: true}
+	cache := newFFmpegProbeCache("ffprobe")
+	probeSource, err := cache.Probe(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := ffmpegNativeSpeechEnd(ctx, "ffmpeg", source, 1, probeSource)
+	if err != nil || end < 1.4 || end > 1.52 {
+		t.Fatalf("expected the first quiet window after speech: %f, %v", end, err)
+	}
+	prepared, _, _, err := prepareFFmpegCompositionClip(ctx, cache, 0, clip, 0)
+	if err != nil || prepared.Duration != end {
+		t.Fatalf("continuation extraction and composition need the same end: %f vs %f, %v", end, prepared.Duration, err)
+	}
+	clip.Duration = 1.7
+	prepared, _, _, err = prepareFFmpegCompositionClip(ctx, cache, 0, clip, 0)
+	if err != nil || prepared.Duration != 1.7 {
+		t.Fatalf("a safe endpoint should stay planned: %f, %v", prepared.Duration, err)
+	}
+	clip.Duration = 8
+	if _, _, _, err := prepareFFmpegCompositionClip(ctx, cache, 0, clip, 0); err == nil || !strings.Contains(err.Error(), "明显短于") {
+		t.Fatalf("protected speech accepted a short fragment: %v", err)
+	}
+	clip.Duration = 1
+	opening := clip
+	opening.TransitionToNext = ffmpegCompositionTransition{Type: "none", SeamlessContinuation: true}
+	output := filepath.Join(dir, "joined.mp4")
+	args, _, err := buildFFmpegLocalCompositionArgs(ctx, dir, output, "ffprobe", ffmpegComposition{
+		Clips: []ffmpegCompositionClip{opening, clip}, StoryboardVoiceTiming: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(args...)
+	probe, err := probeFFmpegMedia(ctx, "ffprobe", output)
+	if err != nil || math.Abs(probe.VideoDuration-2.88) > .06 || math.Abs(probe.AudioDuration-2.88) > .06 {
+		t.Fatalf("continuation did not retain the complete voice with only a short quiet tail: video=%f audio=%f error=%v", probe.VideoDuration, probe.AudioDuration, err)
+	}
+}
+
 func TestStoryboardContinuityClickRampInRenderedAudio(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -943,6 +1004,7 @@ func TestStoryboardContinuityClickRampInRenderedAudio(t *testing.T) {
 		t.Fatalf("unmarked clips must support stream copy: %s, %v", copyMode, err)
 	}
 	run(copyArgs...)
+	clip.PreserveNativeSpeech = true
 	first := clip
 	first.TransitionToNext = ffmpegCompositionTransition{Type: "none", CarryRoomTone: true, MatchAmbientLevel: true}
 	out := filepath.Join(dir, "mix.mp4")

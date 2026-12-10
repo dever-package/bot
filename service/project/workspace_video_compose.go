@@ -32,6 +32,7 @@ func refreshCanvasVideoCompositionReferences(
 		clips := make([]any, 0, len(sliceValue(raw["clips"])))
 		for _, value := range sliceValue(raw["clips"]) {
 			clip := cloneInput(mapValue(value))
+			delete(clip, "preserve_native_speech")
 			edgeID := firstText(clip["sourceEdgeId"], clip["source_edge_id"])
 			for _, edgeRaw := range sliceValue(canvas["edges"]) {
 				edge := mapValue(edgeRaw)
@@ -55,11 +56,15 @@ func refreshCanvasVideoCompositionReferences(
 	itemNodeIDs := canvasStoryboardItemNodeIDs(canvas, sourceNodeID)
 	baseline := mapValue(raw["storyboardBaseline"])
 	baselineClips := canvasVideoCompositionItemsByID(baseline["clips"])
+	source := canvasNodeByID(sourceNodeID, canvas)
+	document, _ := findWorkspaceDocument(firstPresent(valueAtPath(source, "asset", "version", "content"), source["result_output"], source["resultOutput"], valueAtPath(source, "result", "output"), valueAtPath(source, "result_ref", "output")), storyboardType, storyboardWrapperKeys[:])
+	shots := canvasVideoCompositionItemsByID(document["shots"])
 	composition := cloneInput(raw)
 	rawClips := sliceValue(raw["clips"])
 	clips := make([]any, 0, len(rawClips))
 	for _, value := range rawClips {
 		clip := cloneInput(mapValue(value))
+		delete(clip, "preserve_native_speech")
 		clipID := textValue(clip["id"])
 		baselineClip, generated := baselineClips[clipID]
 		if !generated {
@@ -90,6 +95,12 @@ func refreshCanvasVideoCompositionReferences(
 				clip["visual_video"] = canvasVideoCompositionReference(shotReference)
 				delete(clip, "visualVideo")
 			}
+		}
+
+		if hasShot && canvasStoryboardShotHasNativeSpeech(document, shots[clipID]) && storyboardNativeClipAudio(clip) &&
+			canvasFloat64Value(clip["duration"]) == canvasFloat64Value(baselineClip["duration"]) &&
+			canvasVideoCompositionReferencesEqual(firstPresent(clip["visual_video"], clip["visualVideo"]), canvasVideoCompositionReference(shotReference)) {
+			clip["preserve_native_speech"] = true
 		}
 
 		baselineTracks := canvasVideoCompositionItemsByID(firstPresent(baselineClip["speech_tracks"], baselineClip["speechTracks"]))
@@ -157,8 +168,6 @@ func refreshCanvasVideoCompositionReferences(
 		delete(composition, "audioTracks")
 	}
 	if baseClips := sliceValue(baseline["clips"]); len(baseClips) > 0 {
-		source := canvasNodeByID(sourceNodeID, canvas)
-		document, _ := findWorkspaceDocument(firstPresent(valueAtPath(source, "asset", "version", "content"), source["result_output"], source["resultOutput"], valueAtPath(source, "result", "output"), valueAtPath(source, "result_ref", "output")), storyboardType, storyboardWrapperKeys[:])
 		updatedBaseline := cloneInput(baseline)
 		updatedRows := make([]any, len(baseClips))
 		for i, raw := range baseClips {
@@ -595,16 +604,17 @@ func resolveCanvasVideoClip(
 
 	duration := canvasFloat64Value(raw["duration"])
 	clip := map[string]any{
-		"id":                 textValue(raw["id"]),
-		"title":              firstText(raw["title"], label),
-		"visual_video":       visualVideo,
-		"duration":           duration,
-		"source_start":       canvasFloat64Value(firstPresent(raw["source_start"], raw["sourceStart"])),
-		"original_volume":    boundedCanvasVolume(firstPresent(raw["original_volume"], raw["originalVolume"]), 1),
-		"adr_align":          boolValue(firstPresent(raw["adr_align"], raw["adrAlign"])),
-		"speech_tracks":      []any{},
-		"subtitle_tracks":    []any{},
-		"transition_to_next": transition,
+		"id":                     textValue(raw["id"]),
+		"title":                  firstText(raw["title"], label),
+		"visual_video":           visualVideo,
+		"duration":               duration,
+		"source_start":           canvasFloat64Value(firstPresent(raw["source_start"], raw["sourceStart"])),
+		"original_volume":        boundedCanvasVolume(firstPresent(raw["original_volume"], raw["originalVolume"]), 1),
+		"adr_align":              boolValue(firstPresent(raw["adr_align"], raw["adrAlign"])),
+		"preserve_native_speech": boolValue(raw["preserve_native_speech"]),
+		"speech_tracks":          []any{},
+		"subtitle_tracks":        []any{},
+		"transition_to_next":     transition,
 	}
 	if originalRaw := mapValue(firstPresent(raw["original_audio_source"], raw["originalAudioSource"])); len(originalRaw) > 0 {
 		originalAudio, originalErr := resolver.resolveMediaURLFromTypes(

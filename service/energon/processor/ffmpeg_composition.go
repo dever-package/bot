@@ -35,18 +35,19 @@ type ffmpegComposition struct {
 }
 
 type ffmpegCompositionClip struct {
-	ID               string                      `json:"id"`
-	Title            string                      `json:"title"`
-	VisualVideo      string                      `json:"visual_video"`
-	OriginalAudio    string                      `json:"original_audio_source"`
-	SourceStart      float64                     `json:"source_start"`
-	Duration         float64                     `json:"duration"`
-	SpeechHold       float64                     `json:"-"`
-	OriginalVolume   float64                     `json:"original_volume"`
-	ADRAlign         bool                        `json:"adr_align"`
-	SpeechTracks     []ffmpegCompositionSpeech   `json:"speech_tracks"`
-	SubtitleTracks   []ffmpegCompositionSubtitle `json:"subtitle_tracks"`
-	TransitionToNext ffmpegCompositionTransition `json:"transition_to_next"`
+	ID                   string                      `json:"id"`
+	Title                string                      `json:"title"`
+	VisualVideo          string                      `json:"visual_video"`
+	OriginalAudio        string                      `json:"original_audio_source"`
+	PreserveNativeSpeech bool                        `json:"preserve_native_speech"`
+	SourceStart          float64                     `json:"source_start"`
+	Duration             float64                     `json:"duration"`
+	SpeechHold           float64                     `json:"-"`
+	OriginalVolume       float64                     `json:"original_volume"`
+	ADRAlign             bool                        `json:"adr_align"`
+	SpeechTracks         []ffmpegCompositionSpeech   `json:"speech_tracks"`
+	SubtitleTracks       []ffmpegCompositionSubtitle `json:"subtitle_tracks"`
+	TransitionToNext     ffmpegCompositionTransition `json:"transition_to_next"`
 }
 
 type ffmpegCompositionSpeech struct {
@@ -281,37 +282,20 @@ func buildFFmpegLocalCompositionArgs(
 	if err := prepareFFmpegSeparateDubbingAmbience(ctx, composition, prepared); err != nil {
 		return nil, "", err
 	}
+	for index := 1; index < len(prepared); index++ {
+		previous, next := &prepared[index-1], &prepared[index]
+		transition := &previous.Clip.TransitionToNext
+		if transition.Type != botprotocol.VideoTransitionNone || !transition.ReactionCut && transition.SoundLeadMS == 0 {
+			continue
+		}
+		if !prepareFFmpegSpeechSafeBridge(ctx, previous, next, fps) {
+			transition.ReactionCut = false
+			transition.SoundLeadMS = 0
+			transition.MatchAmbientLevel = transition.CarryRoomTone
+		}
+	}
 	if err := prepareFFmpegCompositionRoomTone(ctx, prepared); err != nil {
 		return nil, "", err
-	}
-	if musicOnly {
-		for index := 1; index < len(prepared); index++ {
-			previous, next := &prepared[index-1], &prepared[index]
-			transition := previous.Clip.TransitionToNext
-			if !transition.ReactionCut || !transition.CarryRoomTone || transition.Type != botprotocol.VideoTransitionNone || transition.SoundLeadMS != 0 ||
-				previous.AmbientBed.enabled || next.AmbientBed.enabled || previous.SuppressOriginalVocals || next.SuppressOriginalVocals ||
-				previous.VideoPadDuration != 0 || next.VideoPadDuration != 0 || next.Clip.SourceStart != 0 || previous.Duration < 1 || next.Duration < 1 ||
-				!previous.HasOriginalAudio || !next.HasOriginalAudio || previous.OriginalAudioInputIndex != previous.VisualVideoInputIndex || next.OriginalAudioInputIndex != next.VisualVideoInputIndex ||
-				previous.Clip.OriginalVolume <= 0 || next.Clip.OriginalVolume <= 0 || len(previous.SpeechTracks)+len(next.SpeechTracks) != 0 || previous.TailRoomTone.duration > 0 || next.RoomTone.duration > 0 {
-				continue
-			}
-			rate := previous.VisualProbe.VideoFrameRate
-			if fps > 0 {
-				rate = float64(fps)
-			}
-			if rate < 12 || previous.VisualProbe.AudioDuration < previous.Clip.SourceStart+previous.Duration-0.01 {
-				continue
-			}
-			head := math.Round(rate*0.25) / rate
-			// The model can start speaking earlier than planned. Keep the original
-			// cut if the covered window contains an audible onset or cannot be measured.
-			silence, err := detectFFmpegAudioSilenceWindow(ctx, "ffmpeg", next.VisualVideoPath, "-38dB", 0.4)
-			if err != nil || !reviewRangeSilent(silence, 0, head) {
-				continue
-			}
-			next.ReactionHead = head
-			previous.Duration -= head
-		}
 	}
 	for i := 1; i < len(prepared); i++ {
 		p, n := &prepared[i-1], &prepared[i]
@@ -510,6 +494,51 @@ func ffmpegCompositionAutoFPS(clip ffmpegPreparedClip) (int, error) {
 	return fps, nil
 }
 
+// Resolve sound bridges before room-tone synthesis so fallback sees the same
+// effective transition as the audio graph.
+func prepareFFmpegSpeechSafeBridge(ctx context.Context, previous, next *ffmpegPreparedClip, fps int) bool {
+	tr := previous.Clip.TransitionToNext
+	if previous.AmbientBed.enabled || next.AmbientBed.enabled || previous.SuppressOriginalVocals || next.SuppressOriginalVocals ||
+		next.Clip.SourceStart != 0 || !previous.HasOriginalAudio || !next.HasOriginalAudio ||
+		previous.OriginalAudioInputIndex != previous.VisualVideoInputIndex || next.OriginalAudioInputIndex != next.VisualVideoInputIndex ||
+		previous.Clip.OriginalVolume <= 0 || next.Clip.OriginalVolume <= 0 {
+		return false
+	}
+	isQuiet := func(clip *ffmpegPreparedClip, from, to float64) bool {
+		intervals, err := detectFFmpegAudioSilenceWindow(ctx, "ffmpeg", clip.VisualVideoPath, "-38dB", to+0.1)
+		return err == nil && reviewRangeSilent(intervals, from, to)
+	}
+	if tr.SoundLeadMS != 0 {
+		lead := float64(tr.SoundLeadMS) / 1000
+		if tr.SoundLeadMS < 100 || tr.SoundLeadMS > 900 || lead >= next.Duration || lead >= previous.Duration {
+			return false
+		}
+		end := previous.Clip.SourceStart + previous.Duration
+		return (!next.Clip.PreserveNativeSpeech || isQuiet(next, 0, lead)) &&
+			(!previous.Clip.PreserveNativeSpeech || isQuiet(previous, end-lead, end))
+	}
+	if !tr.ReactionCut || !tr.CarryRoomTone || previous.VideoPadDuration != 0 || next.VideoPadDuration != 0 ||
+		previous.Duration < 1 || next.Duration < 1 {
+		return false
+	}
+	rate := previous.VisualProbe.VideoFrameRate
+	if fps > 0 {
+		rate = float64(fps)
+	}
+	end := previous.Clip.SourceStart + previous.Duration
+	if rate < 12 || previous.VisualProbe.AudioDuration < end-0.01 {
+		return false
+	}
+	head := math.Round(rate*0.25) / rate
+	if !isQuiet(previous, end-head, end) || !isQuiet(next, 0, head) {
+		return false
+	}
+	// Carry the verified quiet tail across the picture cut without moving the
+	// video endpoint that was already used to generate the incoming frame.
+	next.ReactionHead = head
+	return true
+}
+
 func prepareFFmpegCompositionClip(
 	ctx context.Context,
 	probeCache *ffmpegProbeCache,
@@ -558,6 +587,13 @@ func prepareFFmpegCompositionClip(
 				duration,
 			)
 		}
+	}
+	if clip.PreserveNativeSpeech && clip.SourceStart == 0 {
+		speechEnd, err := ffmpegNativeSpeechEnd(ctx, "ffmpeg", videoPath, duration, probe)
+		if err != nil {
+			return ffmpegPreparedClip{}, nil, inputIndex, fmt.Errorf("%s：%w", label, err)
+		}
+		duration = speechEnd
 	}
 	if duration < 0.1 {
 		return ffmpegPreparedClip{}, nil, inputIndex, fmt.Errorf("%s时长过短", label)
@@ -1056,7 +1092,7 @@ func appendFFmpegCompositionClipAudioFilters(
 	if clip.ReactionHead > 0 {
 		previous := clips[index-1]
 		filters = append(filters,
-			fmt.Sprintf("[%d:a:0]atrim=start=%s:duration=%s,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB,volume=%s[atail%d]", previous.OriginalAudioInputIndex, formatFFmpegSeconds(previous.Clip.SourceStart+previous.Duration), formatFFmpegSeconds(clip.ReactionHead), formatFFmpegVolume(previous.Clip.OriginalVolume), index),
+			fmt.Sprintf("[%d:a:0]atrim=start=%s:duration=%s,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB,volume=%s[atail%d]", previous.OriginalAudioInputIndex, formatFFmpegSeconds(previous.Clip.SourceStart+previous.Duration-clip.ReactionHead), formatFFmpegSeconds(clip.ReactionHead), formatFFmpegVolume(previous.Clip.OriginalVolume), index),
 			fmt.Sprintf("[%s]atrim=start=%s,asetpts=N/SR/TB[aafter%d]", clipOutput, formatFFmpegSeconds(clip.ReactionHead-0.04), index),
 			fmt.Sprintf("[atail%d][aafter%d]acrossfade=d=0.04[%s]", index, index, joinOutput))
 		clipOutput = joinOutput
@@ -1354,7 +1390,7 @@ func prepareFFmpegDialogueADR(
 		if !clip.ADRAlign || len(clip.SpeechTracks) == 0 {
 			if clip.OriginalVolume > 0 && len(clip.SpeechTracks) == 0 && len(clip.SubtitleTracks) > 0 {
 				outgoing := clip.TransitionToNext
-				preserveWindow := outgoing.SeamlessContinuation || outgoing.ReactionCut || outgoing.SoundLeadMS > 0
+				preserveWindow := clip.PreserveNativeSpeech || outgoing.SeamlessContinuation || outgoing.ReactionCut || outgoing.SoundLeadMS > 0
 				if clipIdx > 0 {
 					incoming := composition.Clips[clipIdx-1].TransitionToNext
 					preserveWindow = preserveWindow || incoming.SeamlessContinuation || incoming.ReactionCut || incoming.SoundLeadMS > 0
@@ -1794,15 +1830,13 @@ func writeFFmpegCompositionSubtitles(
 					return "", fmt.Errorf("镜头“%s”的字幕未找到对应语音 %s", clip.Clip.Title, subtitle.SpeechID)
 				}
 			}
-			audioEnd := clip.Duration
-			if index+1 < len(clips) {
-				audioEnd += clips[index+1].ReactionHead
-			}
-			if startTime < 0 || endTime <= startTime || endTime > audioEnd+0.02 {
+			if startTime < 0 || endTime <= startTime || endTime > clip.Duration+0.02 {
 				return "", fmt.Errorf("镜头“%s”的字幕时间范围无效", clip.Clip.Title)
 			}
-			// Incoming original sound resumes after the outgoing tail.
-			startTime = max(startTime, clip.ReactionHead)
+			// Only speech captions follow the incoming audio head.
+			if subtitle.Source == "speech" || subtitle.Source == "" {
+				startTime = max(startTime, clip.ReactionHead)
+			}
 			if startTime >= endTime {
 				continue
 			}

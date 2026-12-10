@@ -698,7 +698,11 @@ func storyboardNativeAudioPrompt(context storyboardProductionContext, shot map[s
 		if voice != "" {
 			mode += "；声音设定：" + voice
 		}
-		parts = append(parts, fmt.Sprintf("台词起点 %s 秒，%s（%s）：%q", formatStoryboardSeconds(line["start_time"]), speaker, mode, text))
+		timing := fmt.Sprintf("台词起点 %s 秒", formatStoryboardSeconds(line["start_time"]))
+		if end, ok := numberValue(line["end_time"]); ok && end > 0 {
+			timing += "，在 " + formatStoryboardSeconds(end) + " 秒前完整说完并自然收口"
+		}
+		parts = append(parts, fmt.Sprintf("%s，%s（%s）：%q", timing, speaker, mode, text))
 	}
 	if len(parts) == 1 {
 		parts = append(parts, "本镜没有台词或旁白，不做说话口型。")
