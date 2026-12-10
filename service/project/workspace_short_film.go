@@ -214,7 +214,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 					metadata["reference_node_ids"] = sceneRefs
 				}
 			}
-			attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(material["reference_keys"]), "image", true)
+			attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(material["reference_keys"]), "image", mType != "prop")
 			materialNodes[id] = add(imagePower, mType, id, textValue(material["name"]), metadata, draft)
 		}
 	}
@@ -317,8 +317,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 	clips := make([]any, 0, len(shots))
 	audioTracks := []any{}
 	var elapsed float64
-	var previousShotID, previousEnd, previousImage, previousVideoID string
-	plannedFrames := make([]string, len(shots))
+	var previousShotID, previousImage, previousVideoID string
 	for index, raw := range shots {
 		shot := mapValue(raw)
 		shotID := textValue(shot["id"])
@@ -328,7 +327,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 			return nil, err
 		}
 		mode := framePlan.Mode
-		continues := boolValue(shot["continue_previous"])
+		continues := framePlan.Connection == "continue"
 		duration := shot["duration"]
 		capture := firstPresent(shot["capture_duration"], duration)
 		videoDependencies := []any{}
@@ -383,22 +382,21 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		}
 		start, shared := previousImage, previousShotID
 		if !continues {
-			startRefs := refs
-			anchor := ""
-			if boolValue(valueAtPath(shot, "handoff", "match_action")) {
-				anchor = previousEnd
-			} else if boolValue(shot["match_previous"]) {
-				anchor = shortFilmMatchFrame(shots, index, plannedFrames, materialTypes)
-			}
-			if anchor != "" {
-				startRefs = append([]any{anchor}, refs...)
+			startRefs := []any{}
+			for _, id := range framePlan.StartMaterialIDs {
+				if ref := materialNodes[id]; ref != "" {
+					startRefs = append(startRefs, ref)
+				}
 			}
 			draft := cloneInput(imageDraft)
 			metadata := canvasShortFilmFrameMetadata(shotID, "start", startRefs)
+			if framePlan.Connection == "cut" {
+				metadata["dependency_node_ids"] = []any{previousVideoID}
+				metadata["shared_start_shot_id"] = framePlan.PreviousID
+			}
 			attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(shot["reference_keys"]), "image", len(startRefs) == 0)
 			start = add(imagePower, "shot_image", "start:"+shotID, title+" 首帧", metadata, draft)
 			shared = ""
-			plannedFrames[index] = start
 		}
 		end := ""
 		frames := []any{}
@@ -406,8 +404,16 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 			frames = append(frames, start)
 		}
 		if mode == botmodel.StoryboardShotImageFirstLast {
-			end = add(imagePower, "shot_image", "end:"+shotID, title+" 尾帧",
-				canvasShortFilmFrameMetadata(shotID, "end", append([]any{start}, refs...)), imageDraft)
+			endRefs := refs
+			if !continues {
+				endRefs = append([]any{start}, refs...)
+			}
+			meta := canvasShortFilmFrameMetadata(shotID, "end", endRefs)
+			if continues {
+				meta["dependency_node_ids"] = []any{previousVideoID}
+				meta["shared_start_shot_id"] = framePlan.PreviousID
+			}
+			end = add(imagePower, "shot_image", "end:"+shotID, title+" 尾帧", meta, imageDraft)
 			frames = append(frames, end)
 		}
 		// Pass ONLY the shot's locked start (and optional end) frame(s) to the video model.
@@ -440,10 +446,9 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		clip["speech_tracks"], clip["subtitle_tracks"] = speechTracks, []any{}
 		clips = append(clips, clip)
 		elapsed += canvasFloat64Value(duration)
-		previousShotID, previousEnd = shotID, end
+		previousShotID = shotID
 		previousImage = start
 		if end != "" {
-			plannedFrames[index] = end
 			previousImage = end
 		}
 	}
@@ -516,43 +521,4 @@ func canvasShortFilmItemID(sourceID, itemType, itemID string) string {
 		hash = (hash ^ uint32(char)) * 16777619
 	}
 	return prefix + strconv.FormatUint(uint64(hash), 36)
-}
-
-func shortFilmMatchFrame(shots []any, index int, frames []string, types map[string]string) string {
-	byType := func(shot map[string]any, kind string) []string {
-		var ids []string
-		for _, id := range canvasStringList(shot["material_ids"]) {
-			if types[id] == kind {
-				ids = append(ids, id)
-			}
-		}
-		return ids
-	}
-	shot := mapValue(shots[index])
-	scenes := byType(shot, "scene")
-	subjects := byType(shot, "character")
-	if len(subjects) == 0 {
-		subjects = byType(shot, "prop")
-	}
-	if len(subjects) == 0 {
-		subjects = scenes
-	}
-	for i := index - 1; i >= 0; i-- {
-		incoming, candidate := mapValue(shots[i+1]), mapValue(shots[i])
-		if !boolValue(incoming["match_previous"]) && !boolValue(incoming["continue_previous"]) {
-			break
-		}
-		candidateScenes := byType(candidate, "scene")
-		if len(scenes) > 0 && len(candidateScenes) > 0 && (len(scenes) != len(candidateScenes) || slices.ContainsFunc(scenes, func(id string) bool { return !slices.Contains(candidateScenes, id) })) {
-			break
-		}
-		if len(scenes) > 0 && len(candidateScenes) == 0 {
-			continue
-		}
-		ids := canvasStringList(candidate["material_ids"])
-		if frames[i] != "" && slices.ContainsFunc(subjects, func(id string) bool { return slices.Contains(ids, id) }) {
-			return frames[i]
-		}
-	}
-	return ""
 }

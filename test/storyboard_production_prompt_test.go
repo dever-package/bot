@@ -416,7 +416,11 @@ func TestStoryboardProductionPreservesStyleAndSelectedMaterialSettings(t *testin
 			for _, prompt := range prompts {
 				for _, expected := range []string{"画面类型：风格化影像", document["style_prompt"].(string)} {
 					count := strings.Count(prompt, expected)
-					if count != 1 {
+					wantCount := 1
+					if request.ItemType == "prop" && expected == document["style_prompt"] {
+						wantCount = 0
+					}
+					if count != wantCount {
 						t.Errorf("authored style must reach every generation request once: %q in %s", expected, prompt)
 					}
 				}
@@ -596,7 +600,7 @@ func TestStoryboardProductionEditablePromptPreservesShotContract(t *testing.T) {
 				if request.ItemType != "shot" {
 					expected = append(expected, "相对尺度稳定")
 				}
-				if request.ItemType != "shot" {
+				if request.ItemType != "shot" && request.ItemType != "prop" {
 					expected = append(expected, "统一视觉风格：自然纪实风格")
 				}
 				if request.ItemID == "shot-1" {

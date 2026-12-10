@@ -517,7 +517,11 @@ func (s WorkspaceService) canvasStoryboardPreflightMediaReferences(
 		return nil, err
 	}
 	if parentID != "" {
-		appendReference("continuation", "image", 0, canvasMediaUsageFirstFrame, true)
+		usage := canvasMediaUsageFirstFrame
+		if canvasStoryboardItemType(node) == "shot_image" {
+			usage = canvasMediaUsageReference
+		}
+		appendReference("continuation", "image", 0, usage, true)
 	}
 	for _, sourceID := range canvasStringList(firstPresent(
 		node.StoryboardItem["reference_node_ids"],

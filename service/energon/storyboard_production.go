@@ -2,6 +2,7 @@ package energon
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -133,9 +134,15 @@ func BuildStoryboardProductionPrompt(
 					fixedConstraints = append(fixedConstraints, spatialLayout)
 				}
 			}
-			startPrompt := storyboardShotImageProductionPrompt(context, shot, "start", mode, editablePrompt)
-			if points.matchAction {
-				startPrompt = storyboardProductionJoin("第一张参考图是上一镜的规划尾图。按本镜构图重画同一个动作时刻，继承人物姿态、视线、双手与道具的接触、动作方向、光线和空间轴线。只改变机位与取景。", startPrompt)
+			framePlan, err := PlanStoryboardVideoFrames(document, itemID)
+			if err != nil {
+				return StoryboardProductionPrompt{}, err
+			}
+			opening := maps.Clone(shot)
+			opening["material_ids"] = framePlan.StartMaterialIDs
+			startPrompt := storyboardShotImageProductionPrompt(context, opening, "start", mode, editablePrompt)
+			if framePlan.Connection == "cut" {
+				startPrompt = storyboardProductionJoin("第一张参考图是上一镜视频剪辑末点的真实末帧。继承此刻表情、动作进度、持物手、道具大小、左右关系与色温。按本镜新角度或新景别重新取景，禁止照抄旧机位、回放已发生的动作或表情。", startPrompt)
 			}
 			if request.PreviousSceneFrame && shot["match_previous"] != true && shot["continue_previous"] != true {
 				startPrompt = storyboardProductionJoin(storyboardPreviousSceneFrameRule(context, shot), startPrompt)
@@ -172,9 +179,6 @@ func BuildStoryboardProductionPrompt(
 			}, nil
 		}
 		duration := storyboardProductionCaptureDuration(shot)
-		if points.nextMatches && mode != botmodel.StoryboardShotImageReferences {
-			mode = botmodel.StoryboardShotImageFirstLast
-		}
 		referenceMode := storyboardVideoReferenceMode(mode)
 		if request.ReferenceMode != "" {
 			referenceMode = request.ReferenceMode
@@ -191,8 +195,11 @@ func BuildStoryboardProductionPrompt(
 }
 
 type StoryboardVideoFramePlan struct {
-	Mode       string
-	Continuous bool
+	Mode             string   `json:"mode"`
+	Continuous       bool     `json:"continuous"`
+	Connection       string   `json:"connection"`
+	PreviousID       string   `json:"previous_id"`
+	StartMaterialIDs []string `json:"start_material_ids"`
 }
 
 // PlanStoryboardVideoFrames derives shared endpoint roles from the confirmed scene.
@@ -209,11 +216,34 @@ func PlanStoryboardVideoFrames(document map[string]any, shotID string) (Storyboa
 			Continuous: shot["continue_previous"] == true || storyboardVideoSharesEnd(shots, index) ||
 				index == 0 && requiredString(mapField(document, "chapter_boundary"), "connection") == "continue",
 		}
-		if index+1 < len(shots) {
-			next := shots[index+1].(map[string]any)
-			if storyboardProductionCutPoints(next).matchAction {
-				plan.Mode = botmodel.StoryboardShotImageFirstLast
+		plan.Connection = "new"
+		plan.StartMaterialIDs = []string{}
+		hidden := storyboardStringItems(shot["opening_hidden_props"])
+		var previous []string
+		if index > 0 && requiredString(mapField(shot, "continuity_state"), "time_jump") == "" {
+			switch {
+			case shot["continue_previous"] == true:
+				plan.Connection = "continue"
+			case shot["match_previous"] == true:
+				plan.Connection = "cut"
 			}
+			if plan.Connection != "new" {
+				prev := shots[index-1].(map[string]any)
+				plan.PreviousID = requiredString(prev, "id")
+				previous = storyboardStringItems(prev["material_ids"])
+			}
+		}
+		for _, id := range storyboardStringItems(shot["material_ids"]) {
+			if slices.Contains(hidden, id) {
+				continue
+			}
+			if plan.Connection == "cut" && slices.Contains(previous, id) {
+				m, _ := storyboardProductionItem(document["materials"], id)
+				if requiredString(m, "type") == "prop" && !slices.Contains(storyboardStringItems(shot["detail_prop_ids"]), id) {
+					continue
+				}
+			}
+			plan.StartMaterialIDs = append(plan.StartMaterialIDs, id)
 		}
 		return plan, nil
 	}
@@ -341,9 +371,15 @@ func storyboardMaterialProductionPrompt(
 ) string {
 	materialType := requiredString(material, "type")
 	name := requiredString(material, "name")
+	style := storyboardProductionVisualStyle(context)
+	if materialType == "prop" {
+		isolated := context
+		isolated.stylePrompt = ""
+		style = storyboardProductionVisualStyle(isolated)
+	}
 	parts := []string{
 		fmt.Sprintf("生成%s“%s”的独立素材参考图", storyboardProductionMaterialLabel(materialType), name),
-		storyboardProductionVisualStyle(context),
+		style,
 		storyboardProductionClause("视觉描述", firstStoryboardText(editablePrompt, requiredString(material, "prompt"))),
 		storyboardProductionReferenceClause(context, storyboardStringItems(material["reference_keys"])),
 		storyboardMaterialProductionRule(materialType),
@@ -373,7 +409,7 @@ func storyboardMaterialProductionRule(materialType string) string {
 	case "scene":
 		return "清楚呈现环境边界、空间层次、固定结构、通行关系和主要光线；只按当前场景描述建立固定结构与陈设，不自行增加装饰性物件；地面与固定结构使用一致的透视和空间尺度，物件有明确承载面与相符的接触阴影；不加入无关主体"
 	case "prop":
-		return "清楚呈现完整轮廓、结构、材质和各部分比例；不得为了突出细节改变对象本身尺度"
+		return "纯中性灰或浅灰棚拍背景，均匀中性布光，单件物品独立展示；排除剧情环境与家具，遵循现实尺寸、相对手掌或人体比例，保留材质、轮廓和各部件比例"
 	default:
 		return "保持素材结构、外观和比例稳定"
 	}
@@ -579,7 +615,7 @@ func storyboardShotVideoProductionPrompt(
 	}
 	parts = append(parts,
 		storyboardProductionClause("连续性锚点", requiredString(shot, "continuity_anchor")),
-		"一镜到底，不另切机位；保持场内轴线，人物视线与持物随既定动作变化。",
+		"第0秒运镜从首帧实际机位和构图开始，单段一镜到底，不另切机位；保持场内轴线，人物视线与持物随既定动作变化。",
 	)
 	if hasStart {
 		parts = append(parts, "第 0 秒严格锁定首帧画面与人物站位，严禁开场瞬间切景、跳帧或重绘构图；视觉风格、主体外观、材质与光线承接首帧，只按本镜要求发生变化；严禁凭空新增、复制或无故抹除首帧中已有的物件，首帧中未参与本镜动作的背景或已放好物件保持静止原状不动，未安排放手的持物保持在手中；严格遵守现实物理与人体常识，肢体五官结构自然无畸变，手与道具接触准确无穿模无悬空，门窗与物体仅随真实外力运动，无倒放或瞬移；画外声音不引入新的画面主体。")

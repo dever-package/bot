@@ -1,0 +1,10 @@
+{
+  "type":"storyboard", "aspect_ratio":"16:9", "work_type":"short",
+  "style_prompt":"雨窗、木桌与暖黄台灯", "production_plan":{"voice_mode":"native","output_target":"final_video"},
+  "materials":[{"id":"owner","type":"character","name":"林澈"},{"id":"shop","type":"scene","name":"修表铺"},{"id":"watch","type":"prop","name":"怀表","prompt":"银壳怀表，直径4厘米，小于半掌"}],
+  "shots":[
+    {"id":"s1","duration":8,"shot_image_mode":"first_frame","material_ids":["owner","shop","watch"],"opening_hidden_props":["watch"],"continuity_state":{"entry":"店门未开，桌面空着","exit":"林澈刚放下怀表"}},
+    {"id":"s2","duration":8,"shot_image_mode":"first_frame","continue_previous":true,"material_ids":["owner","shop","watch"]},
+    {"id":"s3","duration":8,"shot_image_mode":"first_frame","match_previous":true,"handoff":{"match_action":true},"material_ids":["owner","shop","watch"]}
+  ]
+}

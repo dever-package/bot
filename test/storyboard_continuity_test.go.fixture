@@ -748,8 +748,8 @@ func TestStoryboardContinuityActionCutUsesSamePlannedInstant(t *testing.T) {
 	}
 	plan := map[string]any{"output_target": "final_video"}
 	doc := map[string]any{"shots": shots, "production_plan": plan}
-	if frames, err := PlanStoryboardVideoFrames(doc, "s2"); err != nil || frames.Mode != botmodel.StoryboardShotImageFirstLast {
-		t.Fatalf("outgoing shot must use its planned tail at the action cut: %+v, %v", frames, err)
+	if frames, err := PlanStoryboardVideoFrames(doc, "s2"); err != nil || frames.Mode != botmodel.StoryboardShotImageFirstFrame {
+		t.Fatalf("outgoing shot must keep its authored mode at the action cut: %+v, %v", frames, err)
 	}
 	if frames, err := PlanStoryboardVideoFrames(doc, "s3"); err != nil || frames.Mode != botmodel.StoryboardShotImageFirstFrame {
 		t.Fatalf("the following change of setting does not require a tail frame: %+v, %v", frames, err)
@@ -759,7 +759,7 @@ func TestStoryboardContinuityActionCutUsesSamePlannedInstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(image.Prompt, "第一张参考图是上一镜的规划尾图") ||
+	if !strings.HasPrefix(image.Prompt, "第一张参考图是上一镜视频剪辑末点的真实末帧") ||
 		!strings.Contains(image.Prompt, newFraming) || !strings.Contains(image.Prompt, previousExit) || strings.Contains(image.Prompt, plannedStart) {
 		t.Fatalf("new angle does not reframe the planned boundary state: %s", image.Prompt)
 	}

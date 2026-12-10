@@ -153,7 +153,7 @@ export const STORYBOARD_DERIVED_GROUP_SPECS: StoryboardDerivedGroupSpec[] = [
     direction: "downstream",
     sourceGroupKeys: ["shot_images"],
     layoutIndex: 1,
-    enabled: storyboardProductionIncludesShotVideos,
+    enabled: doc => storyboardProductionIncludesShotVideos(doc) || (doc.production_plan.output_target === "shot_images" && doc.shots.some(s=>s.match_previous || s.continue_previous && s.shot_image_mode === "first_last")),
     items: storyboardShotVideoItems,
   },
   {
@@ -199,12 +199,11 @@ function storyboardShotVideoItems(
   const voiceMode = storyboard.production_plan.voice_mode;
   const usesDialogueAudio =
     storyboardProductionIncludesVoice(storyboard) && voiceMode === "dialogue";
-  return storyboard.shots.map((shot, index) => {
+  const videos = storyboard.shots.map((shot, index) => {
     const captureDuration = storyboardCaptureDuration(shot);
     const { start, end } = storyboardVideoFrameBindings(storyboard.shots, index, storyboard.chapter_boundary?.connection === "continue");
     const continuationShotID = start && start.shotId !== shot.id ? start.shotId : undefined;
-    const next = storyboard.shots[index + 1];
-    const mode = next?.match_previous && next.handoff?.match_action ? "first_last" : shot.shot_image_mode;
+    const mode = shot.frame_plan?.mode === "first_last" ? "first_last" : shot.shot_image_mode;
     const frames = start && !continuationShotID ? [start] : [];
     if (mode === "first_last") frames.push(end);
     const dependencyItems: StoryboardDerivedSourceItem[] = continuationShotID
@@ -256,6 +255,10 @@ function storyboardShotVideoItems(
       ...(speechMasterItemId ? { speechMasterItemId } : {}),
     };
   });
+  if (storyboard.production_plan.output_target !== "shot_images") return videos;
+  const needed=new Set<string>();
+  for(let i=storyboard.shots.length-1;i>0;i--){const shot=storyboard.shots[i];if(shot.match_previous || shot.continue_previous && (shot.shot_image_mode==="first_last" || needed.has(shot.id))) needed.add(storyboard.shots[i-1].id);}
+  return videos.filter(v=>needed.has(v.id));
 }
 
 function storyboardFrameSource(shotId: string, role: StoryboardFrameRole): StoryboardDerivedSourceItem {
@@ -266,11 +269,13 @@ function storyboardPlannedShotImageItems(
   storyboard: StoryboardDocument,
   context?: StoryboardDerivedGroupContext,
 ) {
-  const frames = storyboard.shots.flatMap((shot, index) => {
+  return storyboard.shots.flatMap((shot, index) => {
     const chapterContinues = index === 0 && storyboard.chapter_boundary?.connection === "continue";
-    const { start } = storyboardVideoFrameBindings(storyboard.shots, index, chapterContinues);
-    const roles: StoryboardFrameRole[] =
-      start?.shotId === shot.id ? ["start", "end"] : ["end"];
+    const connection=shot.frame_plan?.connection ?? (shot.continue_previous ? "continue" : shot.match_previous ? "cut" : "new");
+    const previousID=shot.frame_plan?.previous_id || storyboard.shots[index-1]?.id;
+    const roles:StoryboardFrameRole[]=[];
+    if(connection!=="continue" && !chapterContinues)roles.push("start");
+    if(shot.shot_image_mode==="first_last" || context?.requiredEndShotIds?.has(shot.id))roles.push("end");
     return roles.map((role) => {
       const mode = role === "end" ? "last_frame" : "first_frame";
       const sources = storyboardPlannedShotFrameSources(storyboard, shot, index, role, chapterContinues);
@@ -280,6 +285,7 @@ function storyboardPlannedShotImageItems(
         title: "镜头 " + (shot.order || index + 1) + " " + STORYBOARD_SHOT_IMAGE_MODE_LABELS[mode],
         prompt: storyboardEditableFramePrompt(shot, role, storyboard.shots[index + 1]?.continue_previous === true),
         ...sources,
+        ...(previousID && (connection === "cut" && role === "start" || connection === "continue" && role === "end") ? {sharedStartShotId:previousID,dependencyItems:[{type:"shot" as const,id:previousID}]} : {}),
         paramValues: { aspectRatio: storyboard.aspect_ratio },
         shotId: shot.id,
         shotImageMode: mode,
@@ -288,21 +294,7 @@ function storyboardPlannedShotImageItems(
       };
     });
   });
-  if (!storyboardProductionIncludesShotVideos(storyboard)) return frames;
-  const usedEnds = new Set(storyboard.shots.filter((shot, index) =>
-    shot.shot_image_mode === "first_last" ||
-      (storyboard.shots[index + 1]?.match_previous && storyboard.shots[index + 1]?.handoff?.match_action),
-  ).map((shot) => shot.id));
-  const required = new Set(frames.filter((frame) =>
-    frame.frameRole === "start" ||
-      usedEnds.has(frame.shotId) ||
-      Boolean(context?.requiredEndShotIds?.has(frame.shotId)),
-  ).map((frame) => frame.id));
-  for (const frame of [...frames].reverse()) {
-    if (!required.has(frame.id)) continue;
-    for (const source of frame.dependencyItems) required.add(source.id);
-  }
-  return frames.filter((frame) => required.has(frame.id));
+
 }
 
 function materialGroupSpec(
@@ -627,7 +619,7 @@ function storyboardMaterialReferences(
         reference.kind === "image" &&
         material.reference_keys.includes(reference.key),
     ),
-    ...storyboardGlobalReferences(storyboard, "image"),
+    ...(material.type === "prop" ? [] : storyboardGlobalReferences(storyboard, "image")),
   ]);
 }
 

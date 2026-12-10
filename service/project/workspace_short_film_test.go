@@ -1,7 +1,11 @@
 package project
 
 import (
+	"encoding/json"
+	energonservice "github.com/dever-package/bot/service/energon"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	botmodel "github.com/dever-package/bot/model/energon"
@@ -238,10 +242,9 @@ func TestCanvasShortFilmDialogueFramesRespectComposition(t *testing.T) {
 	if len(s1Refs) != 1 || len(s3Refs) != 1 || textValue(s1Refs[0]) == textValue(s3Refs[0]) {
 		t.Fatalf("expected s1 and s3 to use independent frames, got s1=%v s3=%v", s1Refs, s3Refs)
 	}
-	s2Refs := canvasStringList(valueAtPath(shotNodes["s2"], "storyboard_item", "reference_node_ids"))
-	s3StartRefs := canvasStringList(valueAtPath(frameNodes[textValue(s3Refs[0])], "storyboard_item", "reference_node_ids"))
-	if len(s2Refs) != 1 || len(s3StartRefs) == 0 || s3StartRefs[0] != s2Refs[0] {
-		t.Fatalf("same-scene start frame lost its recent subject anchor: %v %v", s2Refs, s3StartRefs)
+	deps := canvasStringList(valueAtPath(frameNodes[textValue(s3Refs[0])], "storyboard_item", "dependency_node_ids"))
+	if len(deps) != 1 || deps[0] != textValue(shotNodes["s2"]["id"]) {
+		t.Fatalf("cut requires preceding video: %v", deps)
 	}
 	s1FrameRefs := canvasStringList(valueAtPath(frameNodes[textValue(s1Refs[0])], "storyboard_item", "reference_node_ids"))
 	if !slices.Contains(s1FrameRefs, c1NodeID) || !slices.Contains(s1FrameRefs, c2NodeID) {
@@ -452,5 +455,44 @@ func TestCanvasShortFilmWorkTypes(t *testing.T) {
 				t.Errorf("%s/%s has different reference permissions", kind, spec.Key)
 			}
 		}
+	}
+}
+
+func TestCanvasShortFilmWatchShop(t *testing.T) {
+	raw, err := os.ReadFile("../../test/storyboard_watch_shop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err = json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	source := map[string]any{"id": "story", "result_output": doc}
+	powers := []teamservice.PowerOption{{ID: 1, Kind: "image", OutputType: "general"}, {ID: 2, Kind: "video", OutputType: "general"}, {ID: 3, Kind: "video", OutputType: botmodel.OutputTypeVideoCompose}}
+	canvas, err := canvasShortFilmProduction(source, doc, powers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var images []string
+	for _, r := range sliceValue(canvas["nodes"]) {
+		n := mapValue(r)
+		m := mapValue(n["storyboard_item"])
+		if m["item_type"] != "shot_image" {
+			continue
+		}
+		images = append(images, textValue(m["item_id"]))
+		if slices.Contains(canvasStringList(m["reference_node_ids"]), canvasShortFilmItemID("story", "prop", "watch")) {
+			t.Fatal(m)
+		}
+		if m["shot_id"] == "s3" && !slices.Equal(canvasStringList(m["dependency_node_ids"]), []string{canvasShortFilmItemID("story", "shot", "s2")}) {
+			t.Fatal(m)
+		}
+	}
+	if !slices.Equal(images, []string{"start:s1", "start:s3"}) {
+		t.Fatal(images)
+	}
+	p, err := energonservice.BuildStoryboardProductionPrompt(doc, energonservice.StoryboardProductionPromptRequest{ItemID: "watch", ItemType: "prop"})
+	if err != nil || !strings.Contains(p.Prompt, "纯中性灰") || strings.Contains(p.Prompt, "暖黄台灯") {
+		t.Fatal(p.Prompt, err)
 	}
 }

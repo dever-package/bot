@@ -129,6 +129,14 @@ func confirmStoryboardDocument(document map[string]any, plan any) error {
 	if err := validateStoryboard(document); err != nil {
 		return err
 	}
+	for _, raw := range sliceValue(document["shots"]) {
+		shot := mapValue(raw)
+		frames, err := energonservice.PlanStoryboardVideoFrames(document, textValue(shot["id"]))
+		if err != nil {
+			return err
+		}
+		shot["frame_plan"] = map[string]any{"connection": frames.Connection, "previous_id": frames.PreviousID, "start_material_ids": frames.StartMaterialIDs, "mode": frames.Mode}
+	}
 	document["workflow"] = map[string]any{
 		"status":       storyboardWorkflowConfirm,
 		"confirmed_at": time.Now().UTC().Format(time.RFC3339),

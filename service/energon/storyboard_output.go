@@ -857,6 +857,7 @@ func normalizeStoryboardShots(
 			"spatial_layout":         spatialLayout,
 			"video_prompt":           videoPrompt,
 			"material_ids":           materialIDs,
+			"opening_hidden_props":   storyboardStringItems(row["opening_hidden_props"]),
 			"reference_keys":         referenceKeys,
 			"shot_image_mode":        storyboardPerformanceFrameMode(row, continuesPrevious, holdsResult),
 			"shared_end_shot_id":     "",

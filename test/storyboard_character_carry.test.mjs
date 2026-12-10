@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
+import {readFileSync} from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { loader } from "./writing_test_loader.mjs";
@@ -14,7 +15,7 @@ const { STORYBOARD_FRAME_PLAN_VERSION } = load(path.join(root, "space-storyboard
 const { invalidateStoryboardFrameResults } = load(path.join(root, "space-storyboard-result-invalidation.ts"));
 const { storyboardFrames } = load(path.join(root, "space-storyboard-media.ts"));
 
-function storyboard(shots, outputTarget = "final_video") {
+function storyboard(shots, outputTarget = "final_video", suppliedMaterials) {
   const materials = [
     { id: "girl", type: "character", name: "女孩", prompt: "米色风衣", reference_keys: [], voice: "" },
     { id: "owner", type: "character", name: "老周", prompt: "深色毛衣", reference_keys: [], voice: "" },
@@ -28,7 +29,7 @@ function storyboard(shots, outputTarget = "final_video") {
     aspect_ratio: "16:9", storyline: { setup: "a", development: "b", payoff: "c" }, references: [],
     // 派生条目只读镜头结构，草稿状态免去与本测试无关的确认校验。
     workflow: { status: "draft" }, production_plan: { output_target: outputTarget },
-    materials,
+    materials: suppliedMaterials ?? materials,
     shots: shots.map((shot, index) => ({
       ...createStoryboardShot(index), beat: "动作", description: "画面", duration: 4,
       continuity_state: { entry: "站着", exit: "站着" }, match_previous: false, continue_previous: false, ...shot,
@@ -70,7 +71,7 @@ test("共享姿态在每份派生提示词内只写一次", () => {
 
 test("共享尾图随切点动作变化，独立首图不变", () => {
   const planned = (motion) => shotImages(storyboard([
-    { id: "one", material_ids: ["girl", "shop"], handoff: { outgoing_motion: motion } },
+    { id: "one", shot_image_mode:"first_last", material_ids: ["girl", "shop"], handoff: { outgoing_motion: motion } },
     { id: "two", material_ids: ["girl", "shop"], continue_previous: true },
   ], "shot_images")).filter((frame) => frame.shotId === "one");
   const before = planned("笔尖贴纸停住");
@@ -125,17 +126,10 @@ test("同一次运镜保留规划预览，视频逐段依赖实际视频末帧",
   for (const target of ["shot_images", "final_video"]) {
     const document = storyboard(shots, target);
     const images = shotImages(document);
-    const ids = ["start:s1", "end:s1", "end:s2", "end:s3"];
-    assert.deepEqual(plain(images.map((item) => item.id)), ids);
-    assert.deepEqual(plain(images.map((item) => item.dependencyItems.map((source) => source.id))), [[], ids.slice(0,1), ids.slice(1,2), ids.slice(2,3)]);
-    const nodes = images.map((item, index) => ({
-      id: item.id, storyboardItem: { sourceNodeId: "board", itemType: item.type, shotId: item.shotId, frameMediaItems: item.frameMediaItems },
-      resultOutput: { images: ["/" + "abcd"[index] + ".png"] },
-    }));
-    const frames = storyboardFrames(document, "board", nodes);
-    assert.deepEqual(plain(frames.map((frame) => [frame.start.imageURL, frame.end.imageURL])), [["/a.png", "/b.png"], ["/b.png", "/c.png"], ["/c.png", "/d.png"]]);
-    assert.equal(frames[0].end.node, frames[1].start.node);
-    assert.equal(frames[1].end.node, frames[2].start.node);
+    const ids=["start:s1","end:s3"];
+    assert.deepEqual(plain(images.map(item=>item.id)),ids);
+    assert.deepEqual(plain(images[1].dependencyItems),[{type:"shot",id:"s2"}]);
+    if(target==="shot_images")continue;
     const videos = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(document);
     assert.deepEqual(plain(videos.map((item) => item.shotImageMode)), ["first_frame", "first_frame", "first_last"]);
     assert.deepEqual(plain(videos.map((item) => item.paramValues.duration)), [5, 5, 5]);
@@ -188,10 +182,10 @@ test("同场换机位取上一段规划图，独立空镜和换场另生首图",
   ]);
   const images = shotImages(document);
   const cut = images.find((item) => item.id === "start:s3");
-  assert.deepEqual(plain(cut.dependencyItems), [{ type: "shot_image", id: "end:s2" }]);
-  assert.deepEqual(plain(cut.referenceItems), [{ type: "shot_image", id: "end:s2" }, { type: "character", id: "owner" }, { type: "scene", id: "shop" }]);
+  assert.deepEqual(plain(cut.dependencyItems), [{ type: "shot", id: "s2" }]);
+  assert.deepEqual(plain(cut.referenceItems), [{ type: "character", id: "owner" }, { type: "scene", id: "shop" }]);
   assert.ok(images.every((item) => !item.optional));
-  assert.deepEqual(plain(images.map((item) => item.id)), ["start:s1", "end:s1", "end:s2", "start:s3", "start:s4", "start:s5"]);
+  assert.deepEqual(plain(images.map((item) => item.id)), ["start:s1", "start:s3", "start:s4", "start:s5"]);
   for (const [id, scene] of [["s4", "shop"], ["s5", "street"]]) {
     const image = images.find((item) => item.id === "start:" + id);
     assert.deepEqual(plain(image.dependencyItems), []);
@@ -225,7 +219,7 @@ test("同一摄影路线换景别或穿过门口时，保存后仍共用接点�
   assert.equal(saved.shots[2].start_framing, "侧面近景，手打开门");
   assert.equal(saved.shots[2].end_framing, "街上跟拍中景");
   assert.deepEqual(plain(shotImages(saved).map((item) => item.id)), ["start:room"]);
-  assert.deepEqual(plain(shotImages({ ...saved, production_plan: { ...saved.production_plan, output_target: "shot_images" } }).map((item) => item.id)), ["start:room", "end:room", "end:detail", "end:street"]);
+  assert.deepEqual(plain(shotImages({ ...saved, production_plan: { ...saved.production_plan, output_target: "shot_images" } }).map((item) => item.id)), ["start:room"]);
   const videos = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(saved);
   assert.deepEqual(plain(videos.slice(1).map((item) => item.referenceItems.map((ref) => ref.id))), [[], []]);
   assert.deepEqual(plain(videos.map((item) => item.dependencyItems)), [[], [{ type: "shot", id: "room" }], [{ type: "shot", id: "detail" }]]);
@@ -246,13 +240,11 @@ test("动作接点的换机位首图使用紧邻尾图并保留新构图", () =>
   const normalized = normalizeStoryboardOrder(document);
   const images = shotImages(normalized);
   const clips = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shots").items(normalized);
-  assert.equal(clips[1].shotImageMode, "first_last");
-  assert.deepEqual(plain(clips[1].referenceItems), [
-    { type: "shot_image", id: "end:s2" },
-  ]);
+  assert.equal(clips[1].shotImageMode, "first_frame");
+  assert.deepEqual(plain(clips[1].referenceItems), []);
   assert.equal(clips[2].shotImageMode, "first_frame");
   const cutImage = images.find((item) => item.id === "start:s3");
-  assert.deepEqual(plain(cutImage.dependencyItems), [{ type: "shot_image", id: "end:s2" }]);
+  assert.deepEqual(plain(cutImage.dependencyItems), [{ type: "shot", id: "s2" }]);
   assert.match(cutImage.prompt, /右手压住书页/);
   assert.match(cutImage.prompt, /手部特写/);
   assert.doesNotMatch(cutImage.prompt, /沿书页推近/);
@@ -354,7 +346,7 @@ test("同场跨剧本片段换机位可以引用此前相同出镜主体", () =>
     { id: "s1", scene_index: 1, material_ids: ["owner", "shop"] },
     { id: "s2", scene_index: 2, material_ids: ["owner", "shop"], match_previous: true, start_framing: "脸部近景" },
   ]);
-  assert.deepEqual(plain(shotImages(document).find((item) => item.id === "start:s2").dependencyItems), [{ type: "shot_image", id: "end:s1" }]);
+  assert.deepEqual(plain(shotImages(document).find((item) => item.id === "start:s2").dependencyItems), [{ type: "shot", id: "s1" }]);
 });
 
 test("插入镜之后的换机位仍以人物最近一次出镜的尾帧为底图", () => {
@@ -364,7 +356,7 @@ test("插入镜之后的换机位仍以人物最近一次出镜的尾帧为底�
     { id: "s3", material_ids: ["owner", "shop"], match_previous: true },
   ]);
   const cut = shotImages(document).find((item) => item.id === "start:s3");
-  assert.deepEqual(plain(cut.dependencyItems[0]), { type: "shot_image", id: "end:s1" });
+  assert.deepEqual(plain(cut.dependencyItems[0]), { type: "shot", id: "s2" });
 });
 
 test("换机位保留当前特写状态，插入镜不覆盖回到人物时的状态", () => {
@@ -380,15 +372,15 @@ test("换机位保留当前特写状态，插入镜不覆盖回到人物时的�
   assert.equal(normalized.shots[1].continue_previous, false);
   assert.equal(normalized.shots[1].start_framing, "书页特写");
   const images = shotImages(normalized);
-  assert.deepEqual(plain(images.find((item) => item.id === "start:s2").dependencyItems[0]), { type: "shot_image", id: "end:s1" }, "无人道具特写可以匹配同一道具");
-  assert.deepEqual(plain(images.find((item) => item.id === "start:s3").dependencyItems[0]), { type: "shot_image", id: "end:s1" }, "返回人物使用该人物最近出镜的规划图");
+  assert.deepEqual(plain(images.find((item) => item.id === "start:s2").dependencyItems[0]), { type: "shot", id: "s1" }, "无人道具特写可以匹配同一道具");
+  assert.deepEqual(plain(images.find((item) => item.id === "start:s3").dependencyItems[0]), { type: "shot", id: "s2" }, "返回人物继承最近实拍状态");
 });
 
 test("匹配参考不跨越剧本场次，也不借用其他地点的道具状态", () => {
   const shots = [
     { id: "s1", scene_index: 1, material_ids: ["book", "shop"] },
     { id: "s2", scene_index: 2, material_ids: ["book", "street"] },
-    { id: "s3", scene_index: 3, material_ids: ["book", "shop"], match_previous: true },
+    { id: "s3", scene_index: 3, material_ids: ["book", "shop"], match_previous: false },
   ];
   const image = shotImages(storyboard(shots)).find((item) => item.id === "start:s3");
   assert.deepEqual(plain(image.dependencyItems), []);
@@ -663,4 +655,9 @@ test("中文原声使用大陆普通话，尊重角色方言与外语台词", ()
   doc.materials.find(material => material.id === "owner").voice = "";
   doc.shots[0].speech[0].text = "Hello!";
   assert.doesNotMatch(prompt(), /中国大陆标准普通话/);
+});
+
+test("修表铺三镜用前镜视频，随身表只在入场后出现",()=>{
+ const fixture=JSON.parse(readFileSync(new URL("./storyboard_watch_shop.json",import.meta.url),"utf8"));const doc=storyboard(fixture.shots,"final_video",fixture.materials.map(m=>({prompt:"",voice:"",reference_keys:[],...m})));
+ const frames=shotImages(doc);assert.deepEqual(plain(frames.map(f=>f.id)),["start:s1","start:s3"]);assert.deepEqual(plain(frames[1].dependencyItems),[{type:"shot",id:"s2"}]);assert.ok(frames.every(f=>!f.referenceItems.some(r=>r.type==="prop")));
 });

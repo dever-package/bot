@@ -71,21 +71,16 @@ func TestStoryboardReferencePromptShortFilmProduction(t *testing.T) {
 	previousEnd := find("shot_image", "end:s2")
 	reframed := find("shot_image", "start:s3")
 	if shared.ID != "" || !reflect.DeepEqual(canvasStoryboardSourceIDs(first), []string{find("shot_image", "start:s1").ID}) ||
-		!reflect.DeepEqual(canvasStoryboardSourceIDs(second), []string{first.ID, previousEnd.ID}) {
+		!reflect.DeepEqual(canvasStoryboardSourceIDs(second), []string{first.ID}) {
 		t.Fatal("continuation must depend on the video, with an explicit ending only for the action cut")
 	}
 	if find("shot_image", "start:s2").ID != "" {
 		t.Fatal("continuation must not generate a new opening")
 	}
-	_, outgoing := canvasStoryboardReferenceSelection(second.StoryboardItem, previousEnd.StoryboardItem)
-	if len(outgoing) != 1 || outgoing[0].Usage != canvasMediaUsageLastFrame {
-		t.Fatal("the action cut picture must reach the outgoing video as its tail frame")
+	if previousEnd.ID != "" || reframed.ID == "" || canvasStoryboardSourceIDs(reframed)[0] != second.ID || !reflect.DeepEqual(canvasStoryboardSourceIDs(third), []string{reframed.ID}) {
+		t.Fatal("同场切镜必须依赖上一段视频重画首帧")
 	}
-	if previousEnd.ID == "" || reframed.ID == "" ||
-		canvasStoryboardSourceIDs(reframed)[0] != previousEnd.ID ||
-		!reflect.DeepEqual(canvasStoryboardSourceIDs(third), []string{reframed.ID}) {
-		t.Fatal("same-action camera cut must use a reframed opening")
-	}
+
 	composition := find("video_compose", "composition")
 	required := nodes[1:]
 	selected := selectCanvasStoryboardFrameNodes(required, nil)

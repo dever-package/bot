@@ -54,13 +54,13 @@ func storyboardSheetBatches(canvas map[string]any, nodes []canvasRunNode) []stor
 		segment := 0
 		for order, raw := range sliceValue(doc["shots"]) {
 			shot := mapValue(raw)
-			if textValue(valueAtPath(shot, "continuity_state", "time_jump")) != "" || (!boolValue(shot["match_previous"]) && !boolValue(shot["continue_previous"])) {
+			if textValue(valueAtPath(shot, "continuity_state", "time_jump")) != "" {
 				segment++
 			}
 			if textValue(shot["id"]) != shotID {
 				continue
 			}
-			if boolValue(shot["continue_previous"]) || boolValue(valueAtPath(shot, "handoff", "match_action")) {
+			if boolValue(shot["continue_previous"]) || boolValue(shot["match_previous"]) {
 				break
 			}
 			var scenes []string

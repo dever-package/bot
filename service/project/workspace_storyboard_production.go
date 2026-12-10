@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -235,7 +236,7 @@ func (plan *canvasStoryboardVideoPlan) consider(targetID uint64, params []energo
 // Continuations depend on the preceding video, never on its planned end image.
 func canvasStoryboardContinuationSource(node canvasRunNode, nodesByID map[string]canvasRunNode) (string, error) {
 	shotID := firstText(node.StoryboardItem["shared_start_shot_id"], node.StoryboardItem["sharedStartShotId"])
-	if canvasStoryboardItemType(node) != "shot" || shotID == "" {
+	if (canvasStoryboardItemType(node) != "shot" && canvasStoryboardItemType(node) != "shot_image") || shotID == "" {
 		return "", nil
 	}
 	for _, id := range canvasStringList(firstPresent(node.StoryboardItem["dependency_node_ids"], node.StoryboardItem["dependencyNodeIds"])) {
@@ -248,7 +249,7 @@ func canvasStoryboardContinuationSource(node canvasRunNode, nodesByID map[string
 }
 
 func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, req CanvasRunRequest, node canvasRunNode, results []canvasNodeResult, references []energoninput.MediaReference) ([]energoninput.MediaReference, map[string]any, error) {
-	if canvasStoryboardItemType(node) != "shot" || firstText(node.StoryboardItem["shared_start_shot_id"], node.StoryboardItem["sharedStartShotId"]) == "" {
+	if firstText(node.StoryboardItem["shared_start_shot_id"], node.StoryboardItem["sharedStartShotId"]) == "" {
 		return references, nil, nil
 	}
 	nodes, _, err := parseCanvasRunGraph(req.Canvas)
@@ -295,6 +296,12 @@ func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, 
 		ReferenceType: canvasReferenceTypeAsset, ReferenceID: reference.ReferenceID, MediaIndex: 1,
 		Label: "上一段视频实际末帧", Kind: "image", URL: frameURL,
 		Usage: canvasMediaUsageFirstFrame, StrictUsage: true, Required: true,
+	}
+	if canvasStoryboardItemType(node) == "shot_image" {
+		frame.Usage = canvasMediaUsageReference
+		references = slices.DeleteFunc(slices.Clone(references), func(r energoninput.MediaReference) bool {
+			return r.ReferenceID == reference.ReferenceID && r.Kind == "video"
+		})
 	}
 	provenance := map[string]any{
 		"node_id": parentID, "asset_id": reference.ReferenceID, "version_id": reference.VersionID,
@@ -695,6 +702,17 @@ func prepareCanvasStoryboardProductionNodeFromDocument(
 	if itemType == "shot_image" {
 		itemID = firstText(node.StoryboardItem["shot_id"], node.StoryboardItem["shotId"])
 	}
+	if itemType == "shot_image" {
+		frames, err := energonservice.PlanStoryboardVideoFrames(document, itemID)
+		if err != nil {
+			return node, err
+		}
+		role := firstText(node.StoryboardItem["frame_role"], node.StoryboardItem["frameRole"])
+		if (frames.Connection == "cut" && role == "start") || (frames.Connection == "continue" && role == "end") {
+			node.StoryboardItem["shared_start_shot_id"] = frames.PreviousID
+		}
+	}
+
 	mode := firstText(node.StoryboardItem["shot_image_mode"], node.StoryboardItem["shotImageMode"])
 	referenceMode := node.StoryboardVideoPlan.referenceMode
 	if node.StoryboardVideoPlan.openingUsage == canvasMediaUsageReference {

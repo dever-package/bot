@@ -520,7 +520,7 @@ test("三镜制作区保留四张规划图，续拍等待前镜视频而不冒�
   }
 });
 
-test("同章换机位在各种制作目标都使用规划图，所有依赖无环", () => {
+test("同章换机位在各种制作目标都依赖前镜视频，所有依赖无环", () => {
   for (const outputTarget of ["shot_images", "shot_videos", "final_video"]) {
     let { canvas } = fixture();
     const board = canvas.nodes.find((node) => node.id === "one");
@@ -534,7 +534,8 @@ test("同章换机位在各种制作目标都使用规划图，所有依赖无�
     canvas = materializeCanvasStoryboardDerivedGroups({ canvas, sourceNodeId: "one", assetCate, powers: catalog });
     const find = (shotId, role) => canvas.nodes.find((node) => node.storyboardItem?.sourceNodeId === "one" && node.storyboardItem.itemType === "shot_image" && node.storyboardItem.shotId === shotId && node.storyboardItem.frameRole === role);
     const frame = find(second.id, "start");
-    const anchor = find(first.id, "end");
+    const anchor = canvas.nodes.find(n=>n.storyboardItem?.itemType==="shot" && n.storyboardItem.shotId===first.id);
+    assert.equal(find(first.id,"end"),undefined);
     assert.ok(anchor, outputTarget);
     assert.deepEqual(plain(frame.storyboardItem.dependencyNodeIds), [anchor.id]);
     assert.equal(frame.storyboardItem.shotImageMode, "first_frame");

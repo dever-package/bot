@@ -240,9 +240,6 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	for index, shot := range []map[string]any{first, follow, cut, street} {
 		frames, err := PlanStoryboardVideoFrames(document, requiredString(shot, "id"))
 		expected := botmodel.StoryboardShotImageFirstFrame
-		if index == 1 {
-			expected = botmodel.StoryboardShotImageFirstLast
-		} // followed by a true match-action camera cut
 		if err != nil || frames.Mode != expected || frames.Continuous != (index < 2) || shot["shot_image_mode"] != botmodel.StoryboardShotImageFirstFrame {
 			t.Fatalf("shot %d: want production mode %s without changing the authored mode, got %+v / %v", index+1, expected, frames, err)
 		}
@@ -270,7 +267,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 		t.Fatalf("start frame did not receive the in-progress glance: %v, %s", err, image.Prompt)
 	}
 	beforeCut, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "follow", NativeAudio: true})
-	if err != nil || beforeCut.Duration != 5 || !strings.Contains(beforeCut.Prompt, "lastFrame 是段末目标") ||
+	if err != nil || beforeCut.Duration != 5 || strings.Contains(beforeCut.Prompt, "lastFrame 是段末目标") ||
 		!strings.Contains(beforeCut.Prompt, "下一机位接走的动作："+glanceMotion) {
 		t.Fatalf("outgoing five-second shot lost the shared cut action: %v, %s", err, beforeCut.Prompt)
 	}
@@ -761,7 +758,7 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(longContract.Prompt, "反打或揭示新信息时可切镜") {
+	if !strings.Contains(longContract.Prompt, "反打或揭示新信息才切镜") {
 		t.Fatalf("expected motivated cut guidance")
 	}
 
@@ -937,5 +934,20 @@ func TestStoryboardSceneTimelinePropScaleAndNativeAccent(t *testing.T) {
 		if strings.Contains(storyboardNativeAudioPrompt(ctx, shot, custom), "大陆标准普通话") {
 			t.Fatal(custom)
 		}
+	}
+}
+
+func TestStoryboardSceneTimelineWatchCarriedIntoShop(t *testing.T) {
+	mat := map[string]any{"materials": []any{map[string]any{"id": "watch", "name": "怀表", "type": "prop"}}}
+	shot := map[string]any{"id": "s1", "material_ids": []any{"watch"}, "continuity_state": map[string]any{"entry": "林澈尚未进门，桌面空着"}}
+	shots := []any{shot}
+	timeline := storyboardSceneTimeline{hasInitialProps: true, initialProps: []storyboardInitialProp{{materialID: "watch", entryMode: "offscreen_enter", placement: "林澈外套口袋", state: "未显露"}}}
+	if err := applyStoryboardSceneTimelineProps(mat, shots, timeline); err != nil {
+		t.Fatal(err)
+	}
+	mat["shots"] = shots
+	plan, err := PlanStoryboardVideoFrames(mat, "s1")
+	if err != nil || len(plan.StartMaterialIDs) != 0 || strings.Contains(requiredString(mapField(shot, "continuity_state"), "entry"), "怀表") || len(storyboardStringItems(shot["material_ids"])) != 1 {
+		t.Fatal(shot, plan, err)
 	}
 }

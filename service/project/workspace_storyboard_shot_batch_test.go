@@ -12,7 +12,7 @@ func TestStoryboardSheetBatchAndFallback(t *testing.T) {
 	var nodes []canvasRunNode
 	for i := 0; i < 8; i++ {
 		id := fmt.Sprint(i)
-		shots = append(shots, map[string]any{"id": id, "material_ids": []any{"shop"}, "match_previous": i != 0 && i != 7, "continue_previous": i == 5, "handoff": map[string]any{"match_action": i == 6}})
+		shots = append(shots, map[string]any{"id": id, "material_ids": []any{"shop"}, "match_previous": i == 6 || i == 7, "continue_previous": i == 5, "handoff": map[string]any{"match_action": i == 6}})
 		nodes = append(nodes, canvasRunNode{ID: id, PowerID: 1, StoryboardItem: map[string]any{"source_node_id": "story", "item_type": "shot_image", "shot_id": id, "frame_role": "start"}})
 	}
 	doc["shots"] = shots

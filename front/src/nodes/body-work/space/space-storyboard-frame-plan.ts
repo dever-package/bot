@@ -1,4 +1,4 @@
-export const STORYBOARD_FRAME_PLAN_VERSION = 14;
+export const STORYBOARD_FRAME_PLAN_VERSION = 15;
 
 export const STORYBOARD_SHOT_IMAGE_MODES = [
   "first_frame",
@@ -49,6 +49,8 @@ type StoryboardFramePlanShot = {
   scene_index?: unknown;
   match_previous?: boolean;
   continue_previous?: boolean;
+  frame_plan?:{start_material_ids:readonly string[]};
+ opening_hidden_props?:readonly string[];
   handoff?: { match_action?: boolean };
   material_ids?: readonly string[];
   reference_keys?: readonly string[];
@@ -232,13 +234,13 @@ export function storyboardFrameReferencePlan(
   materials: readonly { id: string; type: string }[],
 ): StoryboardFrameReferencePlan {
   const shot = shots[index];
-  const anchor = storyboardFrameAnchor(shots, index, role, materials);
+  const anchor = storyboardFrameAnchor(shots, index, role);
   if (!shot || !anchor) {
     return {
       anchorID: "",
       anchorFrameRole: "",
       anchorShotIndex: -1,
-      materialIDs: uniqueFrameSourceKeys(shot?.material_ids),
+      materialIDs: role === "start" ? uniqueFrameSourceKeys(shot?.frame_plan?.start_material_ids ?? shot?.material_ids).filter(id => !shot?.opening_hidden_props?.includes(id) && (shot?.frame_plan || !shot?.match_previous || !shots[index-1]?.material_ids?.includes(id) || !materials.some(m=>m.id===id && m.type==="prop"))) : uniqueFrameSourceKeys(shot?.material_ids),
       referenceKeys: uniqueFrameSourceKeys(shot?.reference_keys),
       includeGlobalReferences: true,
     };
@@ -265,7 +267,6 @@ function storyboardFrameAnchor(
   shots: readonly StoryboardFramePlanShot[],
   index: number,
   role: StoryboardFrameRole,
-  materials: readonly { id: string; type: string }[],
 ) {
   const shot = shots[index];
   if (!shot) {
@@ -273,39 +274,9 @@ function storyboardFrameAnchor(
   }
   if (role === "end") {
     if (index > 0 && shot.continue_previous) {
-      return { id: shots[index - 1].id, shotIndex: index - 1, frameRole: "end" as const };
+      return undefined;
     }
     return { id: shot.id, shotIndex: index, frameRole: "start" as const };
-  }
-  if (!shot.match_previous || index <= 0) return undefined;
-  if (shot.handoff?.match_action) {
-    return { id: shots[index - 1].id, shotIndex: index - 1, frameRole: "end" as const };
-  }
-  // Match the visible subject, including props in shots without people.
-  // Insert shots must not replace the returning subject's reference frame.
-  const currentIDs = new Set(shot.material_ids || []);
-  const idsOfType = (type: string) => materials
-    .filter((item) => item.type === type && currentIDs.has(item.id))
-    .map((item) => item.id);
-  const characters = idsOfType("character");
-  const props = idsOfType("prop");
-  const scenes = idsOfType("scene");
-  const sceneIDs = new Set(materials.filter((item) => item.type === "scene").map((item) => item.id));
-  const subjects = characters.length ? characters : props.length ? props : scenes;
-  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-    const candidate = shots[cursor];
-    const incoming = shots[cursor + 1];
-    // A script section boundary is only a reset if the scene actually resets.
-    if (incoming.scene_index != null && candidate.scene_index != null &&
-        incoming.scene_index !== candidate.scene_index &&
-        !incoming.match_previous && !incoming.continue_previous) break;
-    const candidateIDs = candidate.material_ids || [];
-    const candidateScenes = candidateIDs.filter((id) => sceneIDs.has(id));
-    if (scenes.length && candidateScenes.length &&
-        (scenes.length !== candidateScenes.length || !scenes.every((id) => candidateScenes.includes(id)))) break;
-    if (!scenes.every((id) => candidateIDs.includes(id)) ||
-        !subjects.some((id) => candidateIDs.includes(id))) continue;
-    return { id: candidate.id, shotIndex: cursor, frameRole: "end" as const };
   }
   return undefined;
 }

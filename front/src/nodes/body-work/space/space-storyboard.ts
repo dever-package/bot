@@ -261,6 +261,8 @@ export type StoryboardShot = Record<string, unknown> & {
   camera_instruction: string;
   video_prompt: string;
   prompt_overrides?: Partial<Record<StoryboardPromptPart, string>>;
+  frame_plan?: {connection: "new"|"continue"|"cut"; previous_id:string; start_material_ids:string[]; mode:string};
+  opening_hidden_props?:string[];
   material_ids: string[];
   reference_keys: string[];
   shot_image_mode: StoryboardShotImageMode;
@@ -552,6 +554,7 @@ export function normalizeStoryboardOrder(
       linksPrevious && !continuesPrevious && Boolean(shot.match_previous);
     return {
       ...shot,
+      frame_plan: workflow.status === "confirmed" ? shot.frame_plan : undefined,
       id: shot.id || `shot-${index + 1}`,
       order: index + 1,
       transition: index > 0 ? shot.transition.trim() : "",

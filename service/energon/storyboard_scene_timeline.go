@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -525,6 +526,15 @@ func applyStoryboardSceneTimelineProps(output map[string]any, projected []any, t
 			return fmt.Errorf("initial_props 中的 %s 不是已定义的道具素材（type=prop）", prop.materialID)
 		}
 		initialPropByID[prop.materialID] = prop
+		if prop.entryMode == "offscreen_enter" {
+			for _, raw := range projected {
+				shot := raw.(map[string]any)
+				if slices.Contains(storyboardStringItems(shot["material_ids"]), prop.materialID) {
+					shot["opening_hidden_props"] = append(storyboardStringItems(shot["opening_hidden_props"]), prop.materialID)
+					break
+				}
+			}
+		}
 	}
 	for segStart := 0; segStart < len(projected); {
 		segEnd := segStart
