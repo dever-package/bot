@@ -67,10 +67,6 @@ func refreshCanvasVideoCompositionReferences(
 		delete(clip, "preserve_native_speech")
 		clipID := textValue(clip["id"])
 		baselineClip, generated := baselineClips[clipID]
-		if !generated {
-			clips = append(clips, clip)
-			continue
-		}
 		shotReference, hasShot := canvasStoryboardItemAssetReference(
 			itemNodeIDs,
 			"shot",
@@ -78,7 +74,7 @@ func refreshCanvasVideoCompositionReferences(
 			results,
 			canvas,
 		)
-		if hasShot {
+		if generated && hasShot {
 			if canvasVideoCompositionReferencesEqual(
 				firstPresent(clip["original_audio_source"], clip["originalAudioSource"]),
 				firstPresent(baselineClip["original_audio_source"], baselineClip["originalAudioSource"]),
@@ -87,22 +83,29 @@ func refreshCanvasVideoCompositionReferences(
 				delete(clip, "originalAudioSource")
 			}
 		}
-		if canvasVideoCompositionReferencesEqual(
+		if generated && hasShot && canvasVideoCompositionReferencesEqual(
 			firstPresent(clip["visual_video"], clip["visualVideo"]),
 			firstPresent(baselineClip["visual_video"], baselineClip["visualVideo"]),
 		) {
-			if hasShot {
-				clip["visual_video"] = canvasVideoCompositionReference(shotReference)
-				delete(clip, "visualVideo")
-			}
+			clip["visual_video"] = canvasVideoCompositionReference(shotReference)
+			delete(clip, "visualVideo")
 		}
 
-		if hasShot && canvasStoryboardShotHasNativeSpeech(document, shots[clipID]) && storyboardNativeClipAudio(clip) &&
-			canvasFloat64Value(clip["duration"]) == canvasFloat64Value(baselineClip["duration"]) &&
+		shot := shots[clipID]
+		expectedDuration := baselineClip["duration"]
+		if len(baselineClips) == 0 {
+			expectedDuration = shot["duration"]
+		}
+		if hasShot && (generated || len(baselineClips) == 0) && canvasStoryboardShotHasNativeSpeech(document, shot) && storyboardNativeClipAudio(clip) &&
+			canvasFloat64Value(clip["duration"]) == canvasFloat64Value(expectedDuration) &&
 			canvasVideoCompositionReferencesEqual(firstPresent(clip["visual_video"], clip["visualVideo"]), canvasVideoCompositionReference(shotReference)) {
 			clip["preserve_native_speech"] = true
 		}
 
+		if !generated {
+			clips = append(clips, clip)
+			continue
+		}
 		baselineTracks := canvasVideoCompositionItemsByID(firstPresent(baselineClip["speech_tracks"], baselineClip["speechTracks"]))
 		tracks := make([]any, 0, len(sliceValue(firstPresent(clip["speech_tracks"], clip["speechTracks"]))))
 		for _, trackValue := range sliceValue(firstPresent(clip["speech_tracks"], clip["speechTracks"])) {

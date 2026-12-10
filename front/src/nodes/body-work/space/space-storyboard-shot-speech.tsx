@@ -10,6 +10,7 @@ import {
 import {
   createStoryboardCaption,
   createStoryboardSpeech,
+  moveStoryboardSpeechStart,
   type StoryboardCaption,
   type StoryboardCaptionType,
   type StoryboardMaterial,
@@ -253,9 +254,11 @@ export function StoryboardShotSpeechEditor({
                         value={speech.start_time}
                         disabled={readonly}
                         onChange={(event) =>
-                          updateSpeech(speech.id, {
-                            start_time: nonNegativeTime(event),
-                          })
+                          updateSpeech(speech.id, moveStoryboardSpeechStart(
+                            speech,
+                            nonNegativeTime(event),
+                            draft.duration,
+                          ))
                         }
                       />
                       秒

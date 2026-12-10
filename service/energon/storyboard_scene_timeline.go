@@ -189,6 +189,7 @@ type storyboardSceneTimeline struct {
 	requestedCuts       bool
 	requestedSingleTake bool
 	voiceMode           string
+	materialIDLookup    map[string]string
 	previousSpeaker     string
 	hasInitialProps     bool
 	initialProps        []storyboardInitialProp
@@ -270,6 +271,10 @@ func readStoryboardSceneTimeline(value any) (storyboardSceneTimeline, error) {
 }
 
 func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneConnection string) error {
+	cameraConnection, _ := shot["camera_connection"].(string)
+	if cameraConnection != "continue" && cameraConnection != "cut" {
+		return fmt.Errorf("camera_connection 必须是 continue 或 cut")
+	}
 	cut, valid := integerValue(shot["cut_at_second"])
 	from := timeline.next
 	fromSecond, cutSecond := float64(from), float64(cut)
@@ -364,7 +369,7 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 				if !valid || end <= start || end+0.3 > cutSecond+0.000001 {
 					return fmt.Errorf("第 %d 拍台词「%s」无法在第 %g 秒接点前完整说完并留足 0.3 秒，请调整台词或生成段边界", index+1, requiredString(line, "text"), cutSecond)
 				}
-				if end-start+0.000001 < 0.16*float64(storyboardSpeechUnits(requiredString(line, "text"))) {
+				if end-start+0.000001 < 0.12*float64(storyboardSpeechUnits(requiredString(line, "text"))) {
 					return fmt.Errorf("第 %d 拍台词「%s」的起止时间过短，请按自然语速留足时间", index+1, requiredString(line, "text"))
 				}
 				line = maps.Clone(line)
@@ -374,18 +379,21 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 			}
 		}
 	}
-	speaker := storyboardTimelineVisibleSpeaker(speech)
+	if err := validateStoryboardShotSpeechOverlap(speech, timeline.materialIDLookup); err != nil {
+		return err
+	}
+	speaker := storyboardTimelineVisibleSpeaker(speech, timeline.materialIDLookup)
 	switchesSpeaker := timeline.voiceMode == botmodel.StoryboardVoiceModeDialogue &&
 		timeline.previousSpeaker != "" && speaker != "" && timeline.previousSpeaker != speaker
 	allowSameSceneCut := !timeline.requestedSingleTake && timeline.allowCameraCuts
 	if timeline.shortFilm {
 		allowSameSceneCut = !timeline.requestedSingleTake && (timeline.requestedCuts || switchesSpeaker)
 	}
-	if connected && shot["camera_connection"] == "cut" &&
+	if connected && cameraConnection == "cut" &&
 		(sceneConnection == "continue" || sceneConnection == "" && !allowSameSceneCut) {
 		return fmt.Errorf("第 %g 秒同场未获切镜授权，请局部重排为 camera_connection=continue，并从上一镜尾部机位重新安排运镜、构图与动作", fromSecond)
 	}
-	continues := connected && (sceneConnection == "continue" || sceneConnection == "" && shot["camera_connection"] == "continue")
+	continues := connected && (sceneConnection == "continue" || sceneConnection == "" && cameraConnection == "continue")
 	if connected {
 		entry = timeline.previousExit
 	}
@@ -469,36 +477,93 @@ func (timeline *storyboardSceneTimeline) projectShot(shot map[string]any, sceneC
 	return nil
 }
 
-var storyboardCameraCutRequest = regexp.MustCompile(`切(?:换)?镜头?|正反打|反打|切(?:到|入|成|至)?(?:特写|近景|反面)|(?:切换|变换)(?:机位|视角)|多机位(?:切换|交替)|\b(?:hard cut|reverse shot|cut to|switch angles)\b`)
-var storyboardNoCameraCut = regexp.MustCompile(`一镜到底|(?:不要|不能|禁止|严禁|避免|不许|不必|无需|不)(?:再|随意)?(?:切(?:换)?镜头?|切换(?:机位|视角)|(?:正)?反打)|\b(?:no cuts?|single take|one take)\b`)
+const storyboardCutInstruction = `切(?:换)?镜头?|正反打|反打|切(?:到|入|成|至)?(?:特写|近景|反面)|(?:切换|变换)(?:机位|视角)|多机位(?:切换|交替)`
+
+var storyboardCameraCutRequest = regexp.MustCompile(storyboardCutInstruction + `|\b(?:hard cut|reverse shot|cut to|switch angles)\b`)
+var storyboardNoCameraCut = regexp.MustCompile(`(?:不要|不能|禁止|严禁|避免|不许|不必|无需|不)(?:再|随意|突然|直接)?\s*(?:` + storyboardCutInstruction + `)|\b(?:(?:do\s+not|don['’]t|never)\s+(?:(?:hard\s+)?cut(?:\s+to)?|switch\s+angles|(?:use\s+)?(?:a\s+)?reverse\s+shot)|no cuts?)\b`)
+var storyboardSingleTake = regexp.MustCompile(`一镜到底|\b(?:single take|one take)\b`)
+var storyboardQuotedDialogue = regexp.MustCompile(`“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"\n]*"|(?:^|[^\p{L}\p{N}])'[^'\n]+'`)
+var storyboardCutException = regexp.MustCompile(`(?:但是|不过|但|除非|\b(?:but|however|unless)\b)`)
 
 func configureStoryboardSceneTimeline(timeline *storyboardSceneTimeline, contract storyboardGenerationContract, output, request map[string]any) {
 	timeline.shortFilm = contract.WorkType == botmodel.StoryboardWorkTypeShort
 	timeline.voiceMode = storyboardRequestedVoiceMode(contract, output, request)
-	text := strings.ToLower(strings.Join([]string{requiredString(request, "prompt"), requiredString(mapField(request, storyboardScreenplayInputKey), "production_request")}, "。"))
-	for _, clause := range strings.FieldsFunc(text, storyboardPropClauseBoundary) {
-		if storyboardNoCameraCut.MatchString(clause) {
-			timeline.requestedSingleTake = true
-		} else if storyboardCameraCutRequest.MatchString(clause) {
-			timeline.requestedCuts = true
+	materials := output["materials"]
+	if definitions, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey]); len(definitions) > 0 {
+		materials = definitions
+	}
+	_, materialTypes, lookup, _ := normalizeStoryboardMaterials(materials)
+	for key, id := range lookup {
+		if materialTypes[id] != "character" {
+			delete(lookup, key)
 		}
 	}
+	timeline.materialIDLookup = lookup
+	text := strings.ToLower(strings.Join([]string{requiredString(request, "prompt"), requiredString(mapField(request, storyboardScreenplayInputKey), "production_request")}, "。"))
+	text = storyboardQuotedDialogue.ReplaceAllString(text, " ")
+	text = storyboardCutException.ReplaceAllString(text, "；$0")
+	forbidden, exception := false, false
+	timeline.requestedCuts = false
+	timeline.requestedSingleTake = storyboardSingleTake.MatchString(text)
+	for _, clause := range strings.FieldsFunc(text, storyboardPropClauseBoundary) {
+		clause = strings.TrimSpace(clause)
+		if storyboardNoCameraCut.MatchString(clause) {
+			forbidden = true
+		} else if storyboardCameraCutRequest.MatchString(clause) {
+			timeline.requestedCuts = true
+			if match := storyboardCutException.FindStringIndex(clause); match != nil && match[0] == 0 {
+				exception = true
+			}
+		}
+	}
+	timeline.requestedSingleTake = timeline.requestedSingleTake || forbidden && !exception
 }
 
-func storyboardTimelineVisibleSpeaker(lines []any) string {
+func storyboardTimelineVisibleSpeaker(lines []any, lookup map[string]string) string {
 	speaker := ""
 	for _, raw := range lines {
 		line, _ := raw.(map[string]any)
-		if requiredString(line, "kind") != "dialogue" || requiredString(line, "speaker_mode") == "offscreen" || requiredString(line, "text") == "" {
+		if normalizeStoryboardSpeechKind(requiredString(line, "kind")) != "dialogue" ||
+			normalizeStoryboardSpeakerMode(requiredString(line, "speaker_mode")) != "visible" || requiredString(line, "text") == "" {
 			continue
 		}
-		id := requiredString(line, "character_id")
-		if id == "" || speaker != "" && speaker != id {
+		rawID := requiredString(line, "character_id")
+		if lookup[storyboardLookupKey(rawID)] == "" {
+			// Unknown or not yet streamed aliases cannot authorize a camera cut.
+			return ""
+		}
+		id := resolveStoryboardMaterialID(rawID, lookup)
+		if speaker != "" && speaker != id {
 			return ""
 		}
 		speaker = id
 	}
 	return speaker
+}
+
+func validateStoryboardShotSpeechOverlap(lines []any, lookup map[string]string) error {
+	type window struct{ start, end float64 }
+	bySpeaker := map[string][]window{}
+	for _, raw := range lines {
+		line, _ := raw.(map[string]any)
+		if requiredString(line, "text") == "" {
+			continue
+		}
+		speaker := "narration"
+		if normalizeStoryboardSpeechKind(requiredString(line, "kind")) == "dialogue" {
+			id := resolveStoryboardMaterialID(requiredString(line, "character_id"), lookup)
+			speaker = "dialogue:" + firstStoryboardText(id, storyboardOffscreenSpeaker(line))
+		}
+		start, _ := numberValue(line["start_time"])
+		end, _ := numberValue(line["end_time"])
+		for _, existing := range bySpeaker[speaker] {
+			if start < existing.end && existing.start < end {
+				return fmt.Errorf("同一发言人同镜台词「%s」的时间重叠，请依次安排发声", requiredString(line, "text"))
+			}
+		}
+		bySpeaker[speaker] = append(bySpeaker[speaker], window{start, end})
+	}
+	return nil
 }
 
 func storyboardSpeechUnits(text string) int {
@@ -508,7 +573,10 @@ func storyboardSpeechUnits(text string) int {
 		case unicode.Is(unicode.Han, r) || unicode.In(r, unicode.Hiragana, unicode.Katakana, unicode.Hangul):
 			count++
 			inWord = false
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
+		case unicode.IsDigit(r):
+			count++
+			inWord = false
+		case unicode.IsLetter(r):
 			if !inWord {
 				count++
 			}

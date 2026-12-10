@@ -350,7 +350,7 @@ func TestStoryboardSceneTimelineKeepsMovementAtInternalBeat(t *testing.T) {
 		{start: 2, end: 5, cues: []storyboardPerformanceCue{{start: 2, end: 5, action: "右脚落在门外，旅人继续走"}}},
 	}}
 	move := map[string]any{"start_time": 2.5, "end_time": 6, "route": "跟随旅人出门"}
-	shot := map[string]any{"start_framing": stillFrame("门内", "旅人在门槛内侧"), "end_framing": stillFrame("门外", "旅人在门槛外侧"), "cut_at_second": 5, "camera_moves": []any{move}}
+	shot := map[string]any{"start_framing": stillFrame("门内", "旅人在门槛内侧"), "end_framing": stillFrame("门外", "旅人在门槛外侧"), "cut_at_second": 5, "camera_connection": "cut", "camera_moves": []any{move}}
 	if err := timeline.projectShot(shot, ""); err == nil {
 		t.Fatal("camera movement used a beat outside the shot")
 	}
@@ -1130,6 +1130,13 @@ func TestStoryboardSceneTimelineCutAuthority(t *testing.T) {
 		{name: "short denies model cut", workType: "short", allow: true},
 		{name: "requested reverse angle", workType: "short", prompt: "下一镜用反打", wantCut: true},
 		{name: "negative request", workType: "short", prompt: "全程不要切镜头", allow: true},
+		{name: "negative close-up", workType: "short", prompt: "不要切到特写"},
+		{name: "negative English", workType: "short", prompt: "Do not cut to a close-up"},
+		{name: "negative English contraction", workType: "short", prompt: "Don't switch angles"},
+		{name: "only quoted dialogue", workType: "short", prompt: "店主说：“切到特写。” 客人继续看表。"},
+		{name: "exception", workType: "short", prompt: "不要随意切镜，但第 5 秒切到特写", wantCut: true},
+		{name: "same actor alias", workType: "short", voice: "dialogue", laterSpeaker: "店主"},
+		{name: "unknown actor cannot grant an exception", workType: "short", voice: "dialogue", laterSpeaker: "未登记"},
 		{name: "saved script match", workType: "short", connection: "match", wantCut: true},
 		{name: "external actor change", workType: "short", voice: "dialogue", laterSpeaker: "other", wantCut: true},
 		{name: "native actor change", workType: "short", voice: "native", laterSpeaker: "other"},
@@ -1140,9 +1147,12 @@ func TestStoryboardSceneTimelineCutAuthority(t *testing.T) {
 			plan := storyboardSceneTimeline{allowCameraCuts: tc.allow, previousSpeaker: "owner", previousExit: "店主在柜台后", next: 2,
 				beats: []storyboardSceneBeat{{start: 2, end: 4, entry: "店主在柜台后", exit: "顾客望向店主", cues: []storyboardPerformanceCue{{start: 2, end: 4, action: "顾客望向店主"}}}}}
 			if tc.laterSpeaker != "" {
-				plan.beats[0].speech = []any{map[string]any{"kind": "dialogue", "character_id": tc.laterSpeaker, "text": "你好", "start_time": 2.1, "end_time": 2.6}}
+				plan.beats[0].speech = []any{map[string]any{"kind": "dialogue", "character_id": tc.laterSpeaker, "speaker_mode": "画内", "text": "你好", "start_time": 2.1, "end_time": 2.6}}
 			}
-			configureStoryboardSceneTimeline(&plan, storyboardGenerationContract{WorkType: tc.workType}, map[string]any{"production_plan": map[string]any{"voice_mode": tc.voice}}, map[string]any{"prompt": tc.prompt})
+			configureStoryboardSceneTimeline(&plan, storyboardGenerationContract{WorkType: tc.workType}, map[string]any{"production_plan": map[string]any{"voice_mode": tc.voice}, "materials": []any{
+				map[string]any{"id": "owner", "type": "character", "name": "店主"},
+				map[string]any{"id": "other", "type": "character", "name": "顾客"},
+			}}, map[string]any{"prompt": tc.prompt})
 			shot := map[string]any{"cut_at_second": 4, "camera_connection": "cut", "camera_moves": []any{},
 				"start_framing": stillFrame("柜台侧面", "顾客在近处"), "end_framing": stillFrame("顾客近景", "顾客望向店主"), "shot_image_mode": "first_last"}
 			err := plan.projectShot(shot, tc.connection)
@@ -1154,10 +1164,35 @@ func TestStoryboardSceneTimelineCutAuthority(t *testing.T) {
 			}
 		})
 	}
+	plan := storyboardSceneTimeline{}
+	for _, connection := range []string{"", "maybe_cut"} {
+		if err := plan.projectShot(map[string]any{"camera_connection": connection}, ""); err == nil || !strings.Contains(err.Error(), "camera_connection") {
+			t.Fatalf("invalid camera connection should fail explicitly: %v", err)
+		}
+	}
+	if units := storyboardSpeechUnits("13800138000"); units != 11 {
+		t.Fatalf("phone digits must count individually, got %d", units)
+	}
 	if units := storyboardSpeechUnits("修表。 It's time, James."); units != 5 {
 		t.Fatalf("speech units include punctuation or split English words: %d", units)
 	}
 	if !strings.Contains(storyboardVideoReviewRole, "手掌、人脸或桌面异常放大") || !strings.Contains(storyboardVideoReviewRole, "同一物品无剧情依据重复出现") {
 		t.Fatal("review must report obvious scale or duplicate props")
+	}
+}
+
+func TestStoryboardSceneTimelineRejectsOverlappingSpeakerWindows(t *testing.T) {
+	first := map[string]any{"kind": "dialogue", "character_id": "owner", "speaker_mode": "visible", "text": "这块表我今天就能修好", "start_time": 0.1, "end_time": 1.6}
+	second := map[string]any{"kind": "dialogue", "character_id": "店主", "speaker_mode": "visible", "text": "请坐", "start_time": 1.1, "end_time": 1.5}
+	timeline := storyboardSceneTimeline{materialIDLookup: map[string]string{"owner": "owner", "店主": "owner"},
+		beats: []storyboardSceneBeat{{start: 0, end: 3, speech: []any{second, first}, cues: []storyboardPerformanceCue{{start: 0, end: 3, action: "递表"}}}}}
+	shot := map[string]any{"cut_at_second": 3, "camera_connection": "cut", "camera_moves": []any{},
+		"start_framing": stillFrame("门边", "店主站立"), "end_framing": stillFrame("门边", "店主仍站立")}
+	if err := timeline.projectShot(shot, ""); err == nil || !strings.Contains(err.Error(), "重叠") {
+		t.Fatalf("unsorted lines for the same actor must not overlap: %v", err)
+	}
+	second["start_time"], second["end_time"] = 1.6, 2.1
+	if err := timeline.projectShot(shot, ""); err != nil {
+		t.Fatalf("fast sentence and adjacent non-overlapping line should pass: %v", err)
 	}
 }

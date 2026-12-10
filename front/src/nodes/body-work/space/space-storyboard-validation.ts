@@ -183,6 +183,12 @@ export function storyboardValidationIssues(
         shotIssue(shot, shotNumber, "不能同时匹配上一镜画面和延续上一镜视频"),
       );
     }
+    for (const speech of shot.speech) {
+      if (speech.end_time !== undefined &&
+          (!Number.isFinite(speech.end_time) || speech.end_time <= speech.start_time || speech.end_time > shot.duration)) {
+        issues.push(shotIssue(shot, shotNumber, "语音结束时间必须晚于开始时间且不超出镜头范围"));
+      }
+    }
     if (scope.voice || scope.subtitles) {
       validateShotSpeech(
         shot,

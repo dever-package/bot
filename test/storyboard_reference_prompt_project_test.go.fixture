@@ -1377,7 +1377,7 @@ func TestStoryboardReferencePromptHiddenFrameAutoSchedule(t *testing.T) {
 func TestStoryboardReferencePromptSpeechProtectionClearsOnManualTrim(t *testing.T) {
 	board := map[string]any{"id": "board", "result_output": map[string]any{
 		"type": "storyboard", "production_plan": map[string]any{"voice_mode": "native"},
-		"shots": []any{map[string]any{"id": "shot", "speech": []any{map[string]any{"text": "你好。"}}}},
+		"shots": []any{map[string]any{"id": "shot", "duration": 5, "speech": []any{map[string]any{"text": "你好。"}}}},
 	}}
 	video := map[string]any{"id": "video", "kind": "video",
 		"storyboard_item": map[string]any{"source_node_id": "board", "item_type": "shot", "item_id": "shot"},
@@ -1393,6 +1393,11 @@ func TestStoryboardReferencePromptSpeechProtectionClearsOnManualTrim(t *testing.
 	currentClip := mapValue(sliceValue(current["clips"])[0])
 	if currentClip["preserve_native_speech"] != true {
 		t.Fatal("the generated, full-length native audio clip should protect speech")
+	}
+	delete(current, "storyboardBaseline")
+	withoutBaseline := mapValue(sliceValue(refresh(current)["clips"])[0])
+	if withoutBaseline["preserve_native_speech"] != true {
+		t.Fatal("a clip matching the current shot and its full planned duration should protect speech without a baseline")
 	}
 	currentClip["duration"] = 3
 	revised := mapValue(sliceValue(refresh(current)["clips"])[0])

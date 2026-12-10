@@ -8,6 +8,7 @@ import {
 } from "../front/src/nodes/body-work/space/space-storyboard-shot-edit.ts";
 import {
   createStoryboardShot,
+  moveStoryboardSpeechStart,
   DEFAULT_STORYBOARD_PRODUCTION_PLAN,
   normalizeStoryboardOrder,
   STORYBOARD_VERSION,
@@ -193,4 +194,25 @@ test("editor remains reachable on a narrow viewport", () => {
     { width: 360, height: 600 },
   );
   assert.deepEqual(position, { left: 180, top: 344, maxHeight: 240 });
+});
+
+test("语音开始时间平移可选结束时间，编辑校验与保存范围一致", () => {
+  const line = {
+    id: "line",
+    kind: "narration" as const,
+    text: "已经关上门了。",
+    start_time: 1,
+    end_time: 2,
+    subtitle_enabled: false,
+    subtitle_text: "",
+  };
+  assert.deepEqual(moveStoryboardSpeechStart(line, 2.5, 5), { start_time: 2.5, end_time: 3.5 });
+  assert.deepEqual(moveStoryboardSpeechStart(line, 4.5, 5), { start_time: 4.5, end_time: 5 });
+  assert.deepEqual(moveStoryboardSpeechStart(line, 5, 5), { start_time: 5, end_time: undefined });
+  assert.deepEqual(moveStoryboardSpeechStart({ ...line, end_time: undefined }, 3, 5), { start_time: 3 });
+  for (const [end, invalid] of [[4, true], [5.01, true], [5, false], [undefined, false]] as const) {
+    const edited = { ...shot, duration: 5, speech: [{ ...line, start_time: 4.5, end_time: end }] };
+    const issues = storyboardShotDraftIssues(storyboard, edited, storyboard.materials);
+    assert.equal(issues.some(issue => issue.message.includes("语音结束时间")), invalid);
+  }
 });

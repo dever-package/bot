@@ -821,8 +821,8 @@ func validateStoryboardSpeech(
 		}
 		if rawEnd, present := item["end_time"]; present {
 			endTime, valid := storyboardNumber(rawEnd)
-			if !valid || endTime <= startTime || endTime+0.3 > duration+0.000001 {
-				return fmt.Errorf("镜头 %d 的语音 %d 结束时间须留足 0.3 秒接点余量", shotIndex+1, speechIndex+1)
+			if !valid || endTime <= startTime || endTime > duration {
+				return fmt.Errorf("镜头 %d 的语音 %d 结束时间必须晚于开始时间且不超出镜头范围", shotIndex+1, speechIndex+1)
 			}
 		}
 		if _, ok := item["subtitle_enabled"].(bool); !ok {

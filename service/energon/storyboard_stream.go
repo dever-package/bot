@@ -144,6 +144,7 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 		case "materials":
 			if materials, ok := value.([]any); ok {
 				preview[key] = materials
+				planningOutput[key] = materials
 			}
 		}
 	}

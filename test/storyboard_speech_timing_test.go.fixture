@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/jpeg"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -235,7 +239,7 @@ func TestStoryboardContinuitySoundLeadInRenderedVideo(t *testing.T) {
 				return probe.Duration
 			}
 			if test.mode == ffmpegCompositionModeTranscode {
-				composition.AudioTracks = []ffmpegCompositionGlobalAudio{{ID: "music", Audio: opening, Kind: "music", Volume: 0.01, Loop: true}}
+				composition.AudioTracks = []ffmpegCompositionGlobalAudio{{ID: "music", Audio: opening, Kind: "music", Volume: 0.001, Loop: true}}
 				composition.Clips[1].SubtitleTracks = []ffmpegCompositionSubtitle{{Source: "caption", Text: "sound", StartTime: 1, EndTime: 1.5}}
 			}
 			baseline := render(filepath.Join(workspace, "baseline.mp4"))
@@ -372,8 +376,8 @@ func TestStoryboardContinuityNativeReactionKeepsPictureEndpoint(t *testing.T) {
 	var clips []ffmpegCompositionClip
 	for index, color := range []string{"red", "blue"} {
 		path := filepath.Join(dir, color+".mp4")
-		sound := []string{"sine=f=400:r=48000:d=1.65,apad=whole_dur=2", "anullsrc=r=48000:cl=mono"}[index]
-		run("-f", "lavfi", "-i", "color="+color+":s=96x64:r=24", "-f", "lavfi", "-i", sound, "-t", "2", "-c:v", "libx264", "-c:a", "aac", path)
+		sound := []string{"aevalsrc='if(lt(t,1.65),0.10*sin(2*PI*400*t),if(lt(t,2),0.002*sin(2*PI*600*t),0.009*sin(2*PI*1000*t)))':s=48000", "anullsrc=r=48000:cl=mono"}[index]
+		run("-f", "lavfi", "-i", "color="+color+":s=96x64:r=24", "-f", "lavfi", "-i", sound, "-t", []string{"2.45", "2"}[index], "-c:v", "libx264", "-c:a", "aac", path)
 		clips = append(clips, ffmpegCompositionClip{VisualVideo: path, OriginalAudio: path, OriginalVolume: 1, Duration: 2})
 	}
 	clips[0].TransitionToNext = ffmpegCompositionTransition{Type: "none", CarryRoomTone: true, ReactionCut: true}
@@ -400,11 +404,24 @@ func TestStoryboardContinuityNativeReactionKeepsPictureEndpoint(t *testing.T) {
 		return value
 	}
 	after := run("-ss", "2.06", "-i", output, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
-	if len(pixel) != 3 || pixel[0] < 200 || len(after) != 3 || after[2] < 200 || peak("1.50") < 0.05 || peak("1.85") > 0.005 || peak("2.10") > 0.005 {
+	if len(pixel) != 3 || pixel[0] < 200 || len(after) != 3 || after[2] < 200 || peak("1.50") < 0.05 || peak("1.85") > 0.005 || peak("2.10") < 0.006 || peak("2.30") > 0.005 {
 		t.Fatal("reaction must preserve the previous voice and picture endpoint")
 	}
-	if !strings.Contains(strings.Join(args, " "), "areactionbase") {
-		t.Fatal("quiet tail must still cross the picture cut")
+	if graph := strings.Join(args, " "); !strings.Contains(graph, "areactionbase") || !strings.Contains(graph, "atrim=start="+formatFFmpegSeconds(2)+":duration="+formatFFmpegSeconds(0.25)) {
+		t.Fatal("only the unplayed quiet tail may cross the picture cut")
+	}
+
+	exact := filepath.Join(dir, "exact.mp4")
+	run("-i", clips[0].VisualVideo, "-t", "2", "-c:v", "libx264", "-c:a", "aac", exact)
+	withoutTail := slices.Clone(clips)
+	withoutTail[0].VisualVideo, withoutTail[0].OriginalAudio = exact, exact
+	args, _, err = buildFFmpegLocalCompositionArgs(ctx, dir, filepath.Join(dir, "without-tail.mp4"), ffprobe, ffmpegComposition{Clips: withoutTail})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if graph := strings.Join(args, " "); strings.Contains(graph, "areactionbase") ||
+		!strings.Contains(graph, "afade=t=in:d=0.008") || !strings.Contains(graph, "afade=t=out") {
+		t.Fatal("without source material after the picture cut, room tone fallback must leave no reaction overlap and apply microfades")
 	}
 
 	// A generated shot can speak earlier than its storyboard timing. Keep the
@@ -473,6 +490,18 @@ func TestStoryboardContinuityRoomToneCanReuseIncomingAmbientTailAcrossBothSides(
 			t.Fatalf("the audio seam retained a silent gap on either side: %+v", intervals)
 		}
 	}
+	composition.Clips[0].TransitionToNext = ffmpegCompositionTransition{Type: "none", SoundLeadMS: 500, CarryRoomTone: true}
+	args, _, err = buildFFmpegLocalCompositionArgs(ctx, work, filepath.Join(work, "room-tone-precedes-lead.mp4"), ffprobe, composition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := strings.Join(args, " ")
+	if !strings.Contains(graph, "abedhead") || strings.Contains(graph, "alead") ||
+		!strings.Contains(graph, "afade=t=in:d=0.008") || !strings.Contains(graph, "afade=t=out") {
+		t.Fatal("room tone must cancel the competing J-cut and restore both microfades")
+	}
+	run(args...)
+
 }
 
 func TestStoryboardContinuityCompositionPreservesFramesAndAudioAtFiveSeconds(t *testing.T) {
@@ -898,7 +927,7 @@ func TestStoryboardContinuityPlannedFrameAndSeamTrim(t *testing.T) {
 	for _, tc := range []struct {
 		name, sound string
 		trim        float64
-	}{{"silent", "anullsrc=r=48000", .12}, {"onset", "sine=f=1000:r=48000", .04}} {
+	}{{"silent", "anullsrc=r=48000", .12}, {"onset", "sine=f=1000:r=48000", 0}} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := filepath.Join(dir, tc.name+".mp4")
 			run("-f", "lavfi", "-i", "color=red:s=96x64:r=25:d=1,drawbox=x=0:y=0:w=iw:h=ih:color=blue:t=fill:enable='gte(t,0.12)'", "-f", "lavfi", "-i", tc.sound, "-t", "1", "-c:v", "libx264", "-c:a", "aac", input)
@@ -958,6 +987,42 @@ func TestStoryboardContinuityKeepsNativeSpeechBeyondPlannedEnd(t *testing.T) {
 	if err != nil || prepared.Duration != end {
 		t.Fatalf("continuation extraction and composition need the same end: %f vs %f, %v", end, prepared.Duration, err)
 	}
+	received := make(chan int64, 1)
+	whisper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		size, err := io.Copy(io.Discard, file)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		received <- size
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"words":[{"word":"还没说完","start":1.12,"end":1.32}]}`)
+	}))
+	defer whisper.Close()
+	t.Setenv("DEVER_WHISPER_URL", whisper.URL)
+	withSubtitles := clip
+	withSubtitles.SubtitleTracks = []ffmpegCompositionSubtitle{{ID: "speech", Source: "speech", Text: "还没说完", StartTime: 0, EndTime: 1}}
+	if err := prepareFFmpegNativeAudioSubtitles(ctx, dir, cache, &withSubtitles, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case size := <-received:
+		if math.Abs(float64(size)/32000-end) > 0.02 {
+			t.Fatalf("Whisper WAV duration differs from composition: %d bytes, expected %f seconds", size, end)
+		}
+	default:
+		t.Fatal("Whisper did not receive the extended audio window")
+	}
+	if withSubtitles.Duration != clip.Duration || len(withSubtitles.SubtitleTracks) != 1 || withSubtitles.SubtitleTracks[0].StartTime < 1.1 {
+		t.Fatalf("late subtitle was truncated or overwritten: %+v", withSubtitles)
+	}
+
 	clip.Duration = 1.7
 	prepared, _, _, err = prepareFFmpegCompositionClip(ctx, cache, 0, clip, 0)
 	if err != nil || prepared.Duration != 1.7 {

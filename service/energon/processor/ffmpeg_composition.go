@@ -299,7 +299,11 @@ func buildFFmpegLocalCompositionArgs(
 	}
 	for i := 1; i < len(prepared); i++ {
 		p, n := &prepared[i-1], &prepared[i]
-		tr := p.Clip.TransitionToNext
+		tr := &p.Clip.TransitionToNext
+		if tr.SoundLeadMS != 0 && (p.TailRoomTone.duration > 0 || n.RoomTone.duration > 0) {
+			tr.SoundLeadMS = 0
+			tr.MatchAmbientLevel = tr.CarryRoomTone
+		}
 		if (composition.StoryboardVoiceTiming || tr.MatchAmbientLevel || tr.SeamlessContinuation) && tr.Type == botprotocol.VideoTransitionNone && tr.SoundLeadMS == 0 && n.ReactionHead == 0 && p.HasOriginalAudio && n.HasOriginalAudio && p.Clip.OriginalVolume > 0 && n.Clip.OriginalVolume > 0 && len(p.SpeechTracks)+len(n.SpeechTracks) == 0 {
 			p.FadeTail = true
 			n.FadeHead = true
@@ -526,11 +530,12 @@ func prepareFFmpegSpeechSafeBridge(ctx context.Context, previous, next *ffmpegPr
 		rate = float64(fps)
 	}
 	end := previous.Clip.SourceStart + previous.Duration
-	if rate < 12 || previous.VisualProbe.AudioDuration < end-0.01 {
+	if rate < 12 {
 		return false
 	}
 	head := math.Round(rate*0.25) / rate
-	if !isQuiet(previous, end-head, end) || !isQuiet(next, 0, head) {
+	if previous.VisualProbe.AudioDuration < end+head-0.01 ||
+		!isQuiet(previous, end, end+head) || !isQuiet(next, 0, head) {
 		return false
 	}
 	// Carry the verified quiet tail across the picture cut without moving the
@@ -1092,7 +1097,7 @@ func appendFFmpegCompositionClipAudioFilters(
 	if clip.ReactionHead > 0 {
 		previous := clips[index-1]
 		filters = append(filters,
-			fmt.Sprintf("[%d:a:0]atrim=start=%s:duration=%s,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB,volume=%s[atail%d]", previous.OriginalAudioInputIndex, formatFFmpegSeconds(previous.Clip.SourceStart+previous.Duration-clip.ReactionHead), formatFFmpegSeconds(clip.ReactionHead), formatFFmpegVolume(previous.Clip.OriginalVolume), index),
+			fmt.Sprintf("[%d:a:0]atrim=start=%s:duration=%s,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB,volume=%s[atail%d]", previous.OriginalAudioInputIndex, formatFFmpegSeconds(previous.Clip.SourceStart+previous.Duration), formatFFmpegSeconds(clip.ReactionHead), formatFFmpegVolume(previous.Clip.OriginalVolume), index),
 			fmt.Sprintf("[%s]atrim=start=%s,asetpts=N/SR/TB[aafter%d]", clipOutput, formatFFmpegSeconds(clip.ReactionHead-0.04), index),
 			fmt.Sprintf("[atail%d][aafter%d]acrossfade=d=0.04[%s]", index, index, joinOutput))
 		clipOutput = joinOutput
@@ -1560,6 +1565,12 @@ func prepareFFmpegNativeAudioSubtitles(
 		return nil
 	}
 	clipDur := clip.Duration
+	if clip.SourceStart == 0 && clip.PreserveNativeSpeech {
+		clipDur, err = ffmpegNativeSpeechEnd(ctx, "ffmpeg", clip.VisualVideo, clipDur, probe)
+		if err != nil {
+			return err
+		}
+	}
 	if clip.SourceStart == 0 && probe.VideoDuration > 0 && !preserveWindow {
 		clipDur = probe.VideoDuration
 	} else if clipDur <= 0 {
@@ -1630,7 +1641,7 @@ func prepareFFmpegNativeAudioSubtitles(
 		}
 	}
 	if len(rawClauses) == 0 {
-		if clip.SourceStart == 0 && clipDur > clip.Duration {
+		if !preserveWindow && clip.SourceStart == 0 && clipDur > clip.Duration {
 			clip.Duration = clipDur
 		}
 		return nil
@@ -1656,19 +1667,25 @@ func prepareFFmpegNativeAudioSubtitles(
 			}
 		}
 	}
+	subtitleDuration := clip.Duration
+	if clip.PreserveNativeSpeech && clip.SourceStart == 0 {
+		// Caption alignment can use the verified extension without changing
+		// the planned duration that composition still has to validate.
+		subtitleDuration = clipDur
+	}
 	shifted := make([]ADRClause, 0, len(rawClauses))
 	for _, c := range rawClauses {
 		start := math.Max(0, math.Round((c.ADRStart-leadTrim)*1000)/1000)
-		end := math.Min(clip.Duration, math.Round((c.ADREnd-leadTrim)*1000)/1000)
-		if start >= clip.Duration-0.06 {
+		end := math.Min(subtitleDuration, math.Round((c.ADREnd-leadTrim)*1000)/1000)
+		if start >= subtitleDuration-0.06 {
 			if len(shifted) > 0 {
-				shifted[len(shifted)-1].ADREnd = clip.Duration
+				shifted[len(shifted)-1].ADREnd = subtitleDuration
 				continue
 			}
-			start = math.Max(0, clip.Duration-0.20)
+			start = math.Max(0, subtitleDuration-0.20)
 		}
 		if end <= start+0.05 {
-			end = math.Min(clip.Duration, start+0.20)
+			end = math.Min(subtitleDuration, start+0.20)
 		}
 		if end > start {
 			c.ADRStart = start

@@ -484,7 +484,7 @@ func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) e
 		}
 	}
 	trim := float64(frames) / rate
-	if (frames > 1 || clip.Clip.PreserveNativeSpeech) && clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
+	if clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 {
 		// Inspect individual channels so opposite phases cannot conceal an onset.
 		samples, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", clip.Clip.OriginalAudio, "-map", "0:a:0", "-t", formatFFmpegSeconds(trim), "-f", "s16le", "pipe:1").Output()
 		if err != nil {
@@ -493,17 +493,9 @@ func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) e
 		for i := 0; i+1 < len(samples); i += 2 {
 			v := int16(uint16(samples[i]) | uint16(samples[i+1])<<8)
 			if v > 185 || v < -185 {
-				if clip.Clip.PreserveNativeSpeech {
-					trim = 0
-				} else {
-					trim = 1 / rate
-				}
-				break
+				return nil
 			}
 		}
-	}
-	if trim == 0 {
-		return nil
 	}
 	clip.Clip.SourceStart = trim
 	clip.Duration = min(clip.Duration, clip.VisualProbe.VideoDuration) - trim

@@ -481,6 +481,19 @@ export function storyboardMaterialUsage(
   return { shotIds, speechIds };
 }
 
+export function moveStoryboardSpeechStart(
+  speech: StoryboardSpeech,
+  startTime: number,
+  shotDuration: number,
+): Partial<StoryboardSpeech> {
+  const patch: Partial<StoryboardSpeech> = { start_time: startTime };
+  if (speech.end_time !== undefined) {
+    const endTime = Math.min(shotDuration, startTime + (speech.end_time - speech.start_time));
+    patch.end_time = endTime > startTime ? endTime : undefined;
+  }
+  return patch;
+}
+
 export function createStoryboardSpeech(
   shot: StoryboardShot,
   kind: StoryboardSpeechKind = "dialogue",
