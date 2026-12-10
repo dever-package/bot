@@ -141,8 +141,17 @@ func BuildStoryboardProductionPrompt(
 			opening := maps.Clone(shot)
 			opening["material_ids"] = framePlan.StartMaterialIDs
 			startPrompt := storyboardShotImageProductionPrompt(context, opening, "start", mode, editablePrompt)
+			var hiddenProps []string
+			for _, id := range storyboardStringItems(shot["opening_hidden_props"]) {
+				if material := context.materials[id]; requiredString(material, "type") == "prop" {
+					hiddenProps = append(hiddenProps, requiredString(material, "name"))
+				}
+			}
+			if len(hiddenProps) > 0 {
+				startPrompt = storyboardProductionJoin("开场尚未显露："+strings.Join(hiddenProps, "、")+"。等镜内人物带入或取出时才入画，首帧不预摆这些物件。", startPrompt)
+			}
 			if framePlan.Connection == "cut" {
-				startPrompt = storyboardProductionJoin("第一张参考图是上一镜视频剪辑末点的真实末帧。继承此刻表情、动作进度、持物手、道具大小、左右关系与色温。按本镜新角度或新景别重新取景，禁止照抄旧机位、回放已发生的动作或表情。", startPrompt)
+				startPrompt = storyboardProductionJoin("第一张参考图是上一镜视频剪辑末点的真实末帧。继承此刻表情、动作进度、持物手、道具大小、左右关系与色温。人物此刻的表情、眼神和情绪严格以第一张真实末帧为准；角色设定图仅确认五官与服装，不得覆盖表情或让情绪倒回之前阶段。按本镜新角度或新景别重新取景，禁止照抄旧机位、回放已发生的动作或表情。", startPrompt)
 			}
 			if request.PreviousSceneFrame && shot["match_previous"] != true && shot["continue_previous"] != true {
 				startPrompt = storyboardProductionJoin(storyboardPreviousSceneFrameRule(context, shot), startPrompt)
@@ -405,7 +414,7 @@ func storyboardPreviousSceneFrameRule(context storyboardProductionContext, shot 
 func storyboardMaterialProductionRule(materialType string) string {
 	switch materialType {
 	case "character":
-		return "保持同一主体的身份、解剖结构、外观特征和各视角比例一致；采用便于后续镜头复用的人物设定构图：简洁背景，正面或四分之三侧面全身或半身，脸部五官、发型和服装清楚可见；不放进剧情场景，不撑伞、不戴遮脸的帽子或口罩，手中不拿剧情道具"
+		return "保持同一主体的身份、解剖结构、外观特征和各视角比例一致；采用便于后续镜头复用的人物设定构图：简洁背景，正面或四分之三侧面全身或半身，脸部五官、发型和服装清楚可见；面部保持自然平和的中性表情，不带焦急、惊恐、大笑或哭泣等单镜剧情情绪；不放进剧情场景，不撑伞、不戴遮脸的帽子或口罩，手中不拿剧情道具"
 	case "scene":
 		return "清楚呈现环境边界、空间层次、固定结构、通行关系和主要光线；只按当前场景描述建立固定结构与陈设，不自行增加装饰性物件；地面与固定结构使用一致的透视和空间尺度，物件有明确承载面与相符的接触阴影；不加入无关主体"
 	case "prop":

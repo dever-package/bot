@@ -1258,3 +1258,19 @@ func TestStoryboardLockedDialogueUsesCaptureAndVisibleCast(t *testing.T) {
 		}
 	}
 }
+
+func TestStoryboardProductionCharacterExpressionMatchesFrameRole(t *testing.T) {
+	document := storyboardProductionTestDocument()
+	character, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "character", ItemID: "character-1"})
+	if err != nil || !strings.Contains(character.Prompt, "自然平和的中性表情") {
+		t.Fatalf("character reference expression: %v, %s", err, character.Prompt)
+	}
+	shots := document["shots"].([]any)
+	first := shots[0].(map[string]any)
+	cut := map[string]any{"id": "cut", "match_previous": true, "start_framing": "右侧近景", "material_ids": first["material_ids"]}
+	document["shots"] = append(shots, cut)
+	start, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "cut", FrameRole: "start"})
+	if err != nil || !strings.Contains(start.Prompt, "表情、眼神和情绪严格以第一张真实末帧为准") {
+		t.Fatalf("the cut must carry the actual performance: %v, %s", err, start.Prompt)
+	}
+}

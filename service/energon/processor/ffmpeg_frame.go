@@ -343,7 +343,16 @@ func detectFFmpegAudioSilence(ctx context.Context, ffmpegPath, mediaPath string)
 }
 
 func detectFFmpegAudioSilenceAt(ctx context.Context, ffmpegPath, mediaPath, noiseFloor string) ([]ffmpegReviewSilence, error) {
-	command := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-loglevel", "info", "-nostats", "-i", mediaPath, "-map", "0:a:0", "-af", "silencedetect=n="+noiseFloor+":d=0.08", "-f", "null", "-")
+	return detectFFmpegAudioSilenceWindow(ctx, ffmpegPath, mediaPath, noiseFloor, 0)
+}
+
+func detectFFmpegAudioSilenceWindow(ctx context.Context, ffmpegPath, mediaPath, noiseFloor string, duration float64) ([]ffmpegReviewSilence, error) {
+	args := []string{"-hide_banner", "-loglevel", "info", "-nostats"}
+	if duration > 0 {
+		args = append(args, "-t", formatFFmpegSeconds(duration))
+	}
+	args = append(args, "-i", mediaPath, "-map", "0:a:0", "-af", "silencedetect=n="+noiseFloor+":d=0.08", "-f", "null", "-")
+	command := exec.CommandContext(ctx, ffmpegPath, args...)
 	raw, err := command.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("检测镜头原声静音区间失败：%w: %s", err, strings.TrimSpace(string(raw)))

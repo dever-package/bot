@@ -604,10 +604,13 @@ test("原声反应切与声音提前只用于可用的相邻镜头，刷新保�
   const doc = storyboard([{id:"one",material_ids:["owner","shop"]},{id:"two",material_ids:["owner","shop"],match_previous:true}]);
   doc.production_plan.voice_mode="native";
   doc.production_plan.subtitle_mode="off";
-  const next=doc.shots[1]; next.handoff={reaction_cut:true, sound_cue:"雨声",sound_lead_ms:0};
+  const [previous, next] = doc.shots;
+  previous.speech = [{ kind: "dialogue", text: "请坐。", start_time: 0 }];
+  next.handoff = { sound_cue: "雨声", sound_lead_ms: 0 };
   const project=current=>storyboardVideoComposition({storyboard:doc,sourceNodeId:"board",nodes:[],current});
   const reaction=project(); assert.equal(reaction.clips[0].transitionToNext.reactionCut,true);
-  next.handoff.reaction_cut=false;next.handoff.sound_lead_ms=300;
+  previous.speech = [];
+  next.handoff.sound_lead_ms = 300;
   const lead=project(reaction);assert.equal(lead.clips[0].transitionToNext.soundLeadMs,300);
   assert.equal(lead.clips[0].transitionToNext.carryRoomTone,true);
   const hard={type:"none",durationMs:0};
@@ -620,6 +623,34 @@ test("原声反应切与声音提前只用于可用的相邻镜头，刷新保�
   const subtitled=project();subtitled.clips[1].subtitleTracks.push({id:"manual",source:"caption",text:"雨",startTime:0,endTime:1});
   assert.equal(project(subtitled).clips[0].transitionToNext.soundLeadMs,300);
   doc.production_plan.voice_mode="dialogue";assert.deepEqual(plain(project().clips[0].transitionToNext),{...hard,matchColor:true});
+});
+
+test("同场原声对白默认带反应切，保留下一镜的起音空间", () => {
+  const doc = storyboard([
+    { id: "one", material_ids: ["owner", "shop"] },
+    { id: "two", material_ids: ["owner", "shop"], match_previous: true },
+  ]);
+  doc.production_plan.voice_mode = "native";
+  const [previous, next] = doc.shots;
+  const cut = () => storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] }).clips[0].transitionToNext;
+  const line = { kind: "dialogue", text: "好。", start_time: 0.4 };
+  assert.equal(cut().reactionCut, undefined);
+  previous.speech = [line];
+  assert.equal(cut().reactionCut, true);
+  next.speech = [line];
+  assert.equal(cut().reactionCut, true);
+  next.speech = [{ ...line, start_time: 0.399 }];
+  assert.equal(cut().reactionCut, undefined);
+  next.speech = [];
+  next.handoff = { reaction_cut: true, sound_cue: "", sound_lead_ms: 0 };
+  previous.speech = [];
+  assert.equal(cut().reactionCut, undefined);
+  previous.speech = [line];
+  next.handoff = { sound_cue: "细雨", sound_lead_ms: 300 };
+  assert.equal(cut().reactionCut, undefined);
+  next.handoff.sound_lead_ms = 0;
+  next.continuity_state.time_jump = "次日";
+  assert.equal(cut().reactionCut, undefined);
 });
 
 test("短片和短剧按类型解码配音，旧短片保留显式对白", () => {

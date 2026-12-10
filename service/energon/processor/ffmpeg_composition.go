@@ -299,10 +299,18 @@ func buildFFmpegLocalCompositionArgs(
 			if fps > 0 {
 				rate = float64(fps)
 			}
-			if rate >= 12 && previous.VisualProbe.AudioDuration >= previous.Clip.SourceStart+previous.Duration-0.01 {
-				next.ReactionHead = math.Round(rate*0.25) / rate
-				previous.Duration -= next.ReactionHead
+			if rate < 12 || previous.VisualProbe.AudioDuration < previous.Clip.SourceStart+previous.Duration-0.01 {
+				continue
 			}
+			head := math.Round(rate*0.25) / rate
+			// The model can start speaking earlier than planned. Keep the original
+			// cut if the covered window contains an audible onset or cannot be measured.
+			silence, err := detectFFmpegAudioSilenceWindow(ctx, "ffmpeg", next.VisualVideoPath, "-38dB", 0.4)
+			if err != nil || !reviewRangeSilent(silence, 0, head) {
+				continue
+			}
+			next.ReactionHead = head
+			previous.Duration -= head
 		}
 	}
 	for i := 1; i < len(prepared); i++ {

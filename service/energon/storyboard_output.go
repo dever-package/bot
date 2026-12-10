@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -330,7 +331,7 @@ func storyboardOutputSchema(contract storyboardGenerationContract) map[string]an
 						"reference_keys":         map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "uniqueItems": true},
 						"shared_end_shot_id":     map[string]any{"type": "string"},
 						"shot_image_mode":        map[string]any{"type": "string", "enum": []string{botmodel.StoryboardShotImageFirstFrame, botmodel.StoryboardShotImageFirstLast}, "description": storyboardShotImageModeRule},
-						"match_previous":         map[string]any{"type": "boolean", "description": "同场换机位，重新生成本镜构图的首帧。普通换机位参考同主体最近的规划画面；handoff.match_action=true 时以紧邻上一镜的规划尾图重构同一动作时刻。与 continue_previous 互斥。"},
+						"match_previous":         map[string]any{"type": "boolean", "description": "同场换机位，重新生成本镜构图的首帧。以紧邻上一镜视频实际末帧为状态参考，从新角度重画首帧。与 continue_previous 互斥。"},
 						"continue_previous":      map[string]any{"type": "boolean", "description": "同一次拍摄的后段为 true，系统等待前段视频并提取实际末帧作为本段起始参考；entry 和 start_framing 只作规划，实际姿态与构图以该视频末帧为准。运镜和动作越过接点继续推进；时空有跳跃时为 false。"},
 						"continuity_anchor":      map[string]any{"type": "string"},
 						"continuity_state":       continuityStateSchema,
@@ -529,6 +530,12 @@ func normalizeStoryboardOutput(
 		voiceMode = "off"
 	}
 	result["production_plan"] = map[string]any{"output_target": "final_video", "shot_visual_strategy": "auto", "voice_mode": voiceMode, "subtitle_mode": "off"}
+	for index, raw := range shots {
+		shot, _ := raw.(map[string]any)
+		if index > 0 && voiceMode == botmodel.StoryboardVoiceModeNative && StoryboardReactionCut(botprotocol.NormalizeMap(shots[index-1]), shot) {
+			mapField(shot, "handoff")["reaction_cut"] = true
+		}
+	}
 	if err := ValidateStoryboardDialogue(result); err != nil {
 		return nil, err
 	}
@@ -832,10 +839,6 @@ func normalizeStoryboardShots(
 
 		} else {
 			spatialLayout = firstStoryboardText(spatialLayout, description)
-		}
-		if matchesPrevious && !matchAction && !continuesPrevious && rawHandoff["reaction_cut"] == true {
-			handoff["reaction_cut"] = true
-			handoff["sound_lead_ms"] = 0
 		}
 		captions := normalizeStoryboardCaptions(row["captions"], index, float64(duration), captionIDs)
 		if !soundPolicy.GeneratedCaptions {
@@ -1564,6 +1567,32 @@ func numberValue(value any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// StoryboardReactionCut allows the previous line to ring out under the picture cut.
+func StoryboardReactionCut(previous, next map[string]any) bool {
+	handoff := mapField(next, "handoff")
+	lead, _ := numberValue(handoff["sound_lead_ms"])
+	if next["match_previous"] != true || next["continue_previous"] == true || handoff["match_action"] == true ||
+		lead != 0 || requiredString(mapField(next, "continuity_state"), "time_jump") != "" {
+		return false
+	}
+	lines, _ := storyboardValueItems(next["speech"])
+	for _, raw := range lines {
+		line, _ := raw.(map[string]any)
+		if requiredString(line, "text") == "" {
+			continue
+		}
+		start, ok := numberValue(line["start_time"])
+		if !ok || start < 0.4 {
+			return false
+		}
+	}
+	lines, _ = storyboardValueItems(previous["speech"])
+	return slices.ContainsFunc(lines, func(raw any) bool {
+		line, _ := raw.(map[string]any)
+		return requiredString(line, "kind") == "dialogue" && requiredString(line, "text") != ""
+	})
 }
 
 // ValidateStoryboardDialogue checks the single audio input used by externally voiced shots.

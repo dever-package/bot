@@ -803,8 +803,8 @@ func TestStoryboardContinuityCutDirectionsReachOnlyTheirOwnShot(t *testing.T) {
 			t.Fatal(err)
 		}
 		handoff := mapField(normalized[2].(map[string]any), "handoff")
-		if (handoff["reaction_cut"] == true) == match || (!match && handoff["sound_lead_ms"] != 0) {
-			t.Fatalf("reaction cut conflicts with motion/lead: %+v", handoff)
+		if handoff["reaction_cut"] == true || handoff["sound_lead_ms"] != 300 {
+			t.Fatalf("shot normalization must preserve the explicit lead for later composition: %+v", handoff)
 		}
 	}
 	doc := map[string]any{"shots": shots, "work_type": "short"}

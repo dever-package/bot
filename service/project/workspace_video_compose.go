@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	assetservice "github.com/dever-package/bot/service/asset"
+	energonservice "github.com/dever-package/bot/service/energon"
 	energoninput "github.com/dever-package/bot/service/energon/input"
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
 )
@@ -241,17 +242,19 @@ func applyStoryboardAudioCuts(clips, audioTracks []any, document map[string]any,
 		if continues {
 			cut["seamless_continuation"] = true
 		}
-		if !nativePair || textValue(valueAtPath(document, "production_plan", "voice_mode")) != storyboardProductionNative || (!continues && !boolValue(incoming["match_previous"])) {
+		if !nativePair || textValue(valueAtPath(document, "production_plan", "voice_mode")) != storyboardProductionNative ||
+			(!continues && !boolValue(incoming["match_previous"])) || textValue(valueAtPath(incoming, "continuity_state", "time_jump")) != "" {
 			continue
 		}
 		cut["carry_room_tone"], cut["match_ambient_level"] = true, true
 		if continues || boolValue(handoff["match_action"]) {
 			continue
 		}
-		if boolValue(handoff["reaction_cut"]) {
+		previous := mapValue(shots[pos])
+		if energonservice.StoryboardReactionCut(previous, incoming) {
 			delete(cut, "match_ambient_level")
 			cut["reaction_cut"] = true
-		} else if lead := intValue(handoff["sound_lead_ms"]); lead >= 100 && lead <= 900 && textValue(handoff["sound_cue"]) != "" && len(sliceValue(mapValue(shots[pos])["speech"])) == 0 {
+		} else if lead := intValue(handoff["sound_lead_ms"]); lead >= 100 && lead <= 900 && textValue(handoff["sound_cue"]) != "" && len(sliceValue(previous["speech"])) == 0 {
 			clearLead := true
 			for _, line := range sliceValue(incoming["speech"]) {
 				if canvasFloat64Value(mapValue(line)["start_time"])*1000 < float64(lead) {

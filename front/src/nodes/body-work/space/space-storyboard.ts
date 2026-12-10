@@ -226,9 +226,9 @@ function normalizeStoryboardHandoff(
   const sound_cue = stringValue(value.sound_cue);
   const matchAction = canMatchAction && value.match_action === true;
   const camera_path = continues ? stringValue(value.camera_path) : "";
-  const reactionCut = canMatchAction && !continues && !matchAction && value.reaction_cut === true;
-  if (!reactionCut && !outgoing && !outgoing_motion && !cameraThrough && !incoming && !sound_cue && !matchAction && !camera_path) return undefined;
   const lead = Math.round(numberValue(value.sound_lead_ms) ?? 0);
+  const reactionCut = canMatchAction && !continues && !matchAction && lead === 0 && value.reaction_cut === true;
+  if (!reactionCut && !outgoing && !outgoing_motion && !cameraThrough && !incoming && !sound_cue && !matchAction && !camera_path) return undefined;
   return {
     outgoing,
     ...(outgoing_motion ? { outgoing_motion } : {}),
@@ -831,7 +831,7 @@ export function storyboardSoundLeadMs(storyboard: StoryboardDocument, outgoingIn
   const previous = storyboard.shots[outgoingIndex];
   const next = storyboard.shots[outgoingIndex + 1];
   const lead = next?.handoff?.sound_lead_ms || 0;
-  if (!previous || !next?.match_previous || next.continue_previous || next.handoff?.match_action || next.handoff?.reaction_cut || !lead || !storyboardProductionUsesNativeAudio(storyboard)) return 0;
+  if (!previous || !next?.match_previous || next.continue_previous || next.handoff?.match_action || !lead || !storyboardProductionUsesNativeAudio(storyboard)) return 0;
   if (previous.speech.length > 0 || next.speech.some((speech) => speech.start_time * 1000 < lead)) return 0;
   return lead;
 }

@@ -362,10 +362,12 @@ func TestValidateStoryboardDialogueHardGuards(t *testing.T) {
 
 func TestCanvasShortFilmNativeCutRefresh(t *testing.T) {
 	powers := []teamservice.PowerOption{{ID: 1, Kind: "image", OutputType: botmodel.OutputTypeGeneral}, {ID: 2, Kind: "video", OutputType: botmodel.OutputTypeGeneral}, {ID: 3, Kind: "video", OutputType: botmodel.OutputTypeVideoCompose}}
-	handoff := map[string]any{"reaction_cut": true, "sound_cue": "雨声", "sound_lead_ms": 0}
+	handoff := map[string]any{"sound_cue": "雨声", "sound_lead_ms": 0}
 	incoming := map[string]any{"id": "b", "duration": 5, "shot_image_mode": "first_frame", "match_previous": true, "handoff": handoff}
 	plan := map[string]any{"voice_mode": "native", "subtitle_mode": "off", "output_target": "final_video"}
-	document := map[string]any{"type": "storyboard", "work_type": "short", "production_plan": plan, "shots": []any{map[string]any{"id": "a", "duration": 5, "shot_image_mode": "first_frame"}, incoming}}
+	outgoing := map[string]any{"id": "a", "duration": 5, "shot_image_mode": "first_frame",
+		"speech": []any{map[string]any{"kind": "dialogue", "text": "请坐。"}}}
+	document := map[string]any{"type": "storyboard", "work_type": "short", "production_plan": plan, "shots": []any{outgoing, incoming}}
 	source := map[string]any{"id": "board", "result_output": document}
 	canvas, err := canvasShortFilmProduction(source, document, powers)
 	if err != nil {
@@ -381,7 +383,21 @@ func TestCanvasShortFilmNativeCutRefresh(t *testing.T) {
 	}
 	node := canvasRunNode{StoryboardItem: map[string]any{"source_node_id": "board", "item_type": "video_compose"}}
 	refresh := func() map[string]any { return cut(refreshCanvasVideoCompositionReferences(node, draft, nil, canvas)) }
-	handoff["reaction_cut"], handoff["sound_lead_ms"] = false, 300
+	incoming["speech"] = []any{map[string]any{"kind": "dialogue", "text": "好。", "start_time": 0.4}}
+	if refresh()["reaction_cut"] != true {
+		t.Fatal("eligible saved shots without an explicit flag should get a reaction cut")
+	}
+	mapValue(sliceValue(incoming["speech"])[0])["start_time"] = 0.399
+	if refresh()["reaction_cut"] == true {
+		t.Fatal("an early incoming line must prevent an automatic reaction cut")
+	}
+	delete(outgoing, "speech")
+	delete(incoming, "speech")
+	handoff["reaction_cut"] = true
+	if refresh()["reaction_cut"] == true {
+		t.Fatal("recomputing after deleting dialogue must drop the saved reaction flag")
+	}
+	handoff["sound_lead_ms"] = 300
 	if refresh()["sound_lead_ms"] != 300 {
 		t.Fatalf("lost current lead: %v", refresh())
 	}

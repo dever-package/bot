@@ -112,7 +112,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	if beatFields["seconds"] != nil {
 		t.Fatal("the same timeline must define action, beat and shot timing without another beat duration")
 	}
-	if !strings.Contains(contract.Prompt, "优先连贯长镜头与有动机的平滑运镜") || strings.Contains(contract.Prompt, "优先在一段内用跟拍") {
+	if !strings.Contains(contract.Prompt, "同场连续叙事默认全程 continue_previous=true") || strings.Contains(contract.Prompt, "优先在一段内用跟拍") {
 		t.Fatal("timeline planner lost motivated continuous camera guidance")
 	}
 	const bowlMoved = "碗已经停在客人面前，店主收手，客人低头看碗"
@@ -758,7 +758,7 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(longContract.Prompt, "反打或揭示新信息才切镜") {
+	if !strings.Contains(longContract.Prompt, "同场连续叙事默认全程 continue_previous=true") || !strings.Contains(longContract.Prompt, "8–10 秒完整长段") {
 		t.Fatalf("expected motivated cut guidance")
 	}
 
@@ -949,5 +949,116 @@ func TestStoryboardSceneTimelineWatchCarriedIntoShop(t *testing.T) {
 	plan, err := PlanStoryboardVideoFrames(mat, "s1")
 	if err != nil || len(plan.StartMaterialIDs) != 0 || strings.Contains(requiredString(mapField(shot, "continuity_state"), "entry"), "怀表") || len(storyboardStringItems(shot["material_ids"])) != 1 {
 		t.Fatal(shot, plan, err)
+	}
+}
+
+func TestStoryboardSceneTimelineHidesMistakenlyStagedProps(t *testing.T) {
+	contract, err := storyboardOutputContract(powerOutputContractContext{
+		RequestInput: map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeShort},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"日常手持或桌面小物不建独立 prop", "两指可捏住", "大件核心道具建独立 prop", "剧情表情只写进对应镜头"} {
+		if !strings.Contains(contract.Prompt, rule) {
+			t.Fatalf("missing material planning rule %q", rule)
+		}
+	}
+	for _, tc := range []struct {
+		name, entry, placement, action string
+		hidden                         bool
+	}{
+		{"pocket", "林澈推门进店，桌面空着", "柜台上", "她从口袋掏出怀表，随后放到台面", true},
+		{"entry reveal", "林澈正在拿出怀表", "柜台上", "她看向店主", true},
+		{"placement", "林澈走到桌边", "柜台上", "她把怀表放在桌面上", true},
+		{"visible hand", "林澈左手握住怀表", "左手掌中", "她将怀表轻放在柜台", false},
+		{"unrelated object", "林澈站在门边", "柜台上", "她掏出钥匙，低头望向怀表", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shot := map[string]any{
+				"id": "s1", "video_prompt": tc.action, "material_ids": []any{"watch"},
+				"continuity_state": map[string]any{"entry": tc.entry},
+			}
+			doc := map[string]any{
+				"shots":     []any{shot},
+				"materials": []any{map[string]any{"id": "watch", "name": "怀表", "type": "prop"}},
+			}
+			timeline := storyboardSceneTimeline{initialProps: []storyboardInitialProp{
+				{materialID: "watch", entryMode: "in_frame", placement: tc.placement, state: "银壳合拢"},
+			}}
+			if err := applyStoryboardSceneTimelineProps(doc, doc["shots"].([]any), timeline); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanStoryboardVideoFrames(doc, "s1")
+			if err != nil || (len(plan.StartMaterialIDs) == 0) != tc.hidden {
+				t.Fatalf("opening references: %+v, %v", plan, err)
+			}
+			if tc.hidden && requiredString(mapField(shot, "continuity_state"), "entry") != tc.entry {
+				t.Fatalf("unexpected pre-staging: %v", shot["continuity_state"])
+			}
+			if len(storyboardStringItems(shot["material_ids"])) != 1 {
+				t.Fatal("the prop still participates in the shot action")
+			}
+		})
+	}
+}
+
+func TestStoryboardSceneTimelineDefaultsToNativeReactionSoundBridge(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, connection, reset, motion string
+		previous, next                        bool
+		nextStart                             float64
+		lead                                  int
+		want                                  bool
+	}{
+		{name: "silent reaction", mode: "native", connection: "cut", previous: true, want: true},
+		{name: "reply at minimum", mode: "native", connection: "cut", previous: true, next: true, nextStart: 5.4, want: true},
+		{name: "early reply", mode: "native", connection: "cut", previous: true, next: true, nextStart: 5.399},
+		{name: "no outgoing dialogue", mode: "native", connection: "cut"},
+		{name: "external voice", mode: "dialogue", connection: "cut", previous: true},
+		{name: "existing lead", mode: "native", connection: "cut", previous: true, lead: 300},
+		{name: "continuous camera", mode: "native", connection: "continue", previous: true},
+		{name: "motion match", mode: "native", connection: "cut", previous: true, motion: "转头尚未完成"},
+		{name: "time jump", mode: "native", connection: "cut", previous: true, reset: "次日，两人重新见面"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := map[string]any{"storyboard_work_type": "drama", botmodel.StoryboardDurationOptionsInputKey: []any{"5"}}
+			contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
+			if err != nil {
+				t.Fatal(err)
+			}
+			beat := func(end int, reset, motion string, speak bool, start float64) map[string]any {
+				lines := []any{}
+				if speak {
+					lines = append(lines, map[string]any{"kind": "dialogue", "text": "在这边。", "character_id": "guest", "speaker_mode": "visible", "start_time": start})
+				}
+				return map[string]any{"end_state": "客人望向门口", "motion_at_end": motion, "reset_state": reset, "speech": lines,
+					"cues": []any{
+						map[string]any{"done_at": end - 2, "action": "客人望向门口"},
+						map[string]any{"done_at": end, "action": "客人保持视线"},
+					}}
+			}
+			shot := func(id, connection string, cut int, lead int) map[string]any {
+				return map[string]any{"id": id, "camera_connection": connection, "cut_at_second": cut, "camera_moves": []any{},
+					"start_framing": stillFrame("门边近景", "客人望向门口"), "end_framing": stillFrame("门边近景", "客人望向门口"),
+					"description": "客人在门边", "material_ids": []any{"guest"},
+					"handoff": map[string]any{"sound_cue": "持续雨声", "sound_lead_ms": lead}}
+			}
+			doc, err := contract.Normalize(map[string]any{
+				"title": "在门边", "target_shot_count": 2,
+				"materials":       []any{map[string]any{"id": "guest", "type": "character", "name": "客人", "prompt": "深蓝外套"}},
+				"production_plan": map[string]any{"voice_mode": tc.mode},
+				"scene_timeline": map[string]any{"allow_camera_cuts": true, "opening_state": "客人站在门口", "staging_check": "客人始终站在门口",
+					"beats": []any{beat(5, "", tc.motion, tc.previous, 3), beat(10, tc.reset, "", tc.next, tc.nextStart)}},
+				"shots": []any{shot("entry", "cut", 5, 0), shot("reply", tc.connection, 10, tc.lead)},
+			}, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handoff := mapField(doc["shots"].([]any)[1].(map[string]any), "handoff")
+			if (handoff["reaction_cut"] == true) != tc.want || tc.lead > 0 && handoff["sound_lead_ms"] != tc.lead {
+				t.Fatalf("unexpected handoff %v", handoff)
+			}
+		})
 	}
 }

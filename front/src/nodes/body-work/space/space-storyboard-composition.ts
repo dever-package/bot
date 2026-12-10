@@ -164,12 +164,17 @@ function storyboardAudioCut(storyboard: StoryboardDocument, index: number, clip:
   if (!next || next.id !== incoming?.id) return cut;
   if ((incoming.continue_previous || incoming.match_previous) && !incoming.continuity_state?.time_jump) cut.matchColor = true;
   if (incoming.continue_previous) cut.seamlessContinuation = true;
-  if (!storyboardProductionUsesNativeAudio(storyboard) || hasExternalVoice || (!incoming.match_previous && !incoming.continue_previous)) return cut;
+  if (!storyboardProductionUsesNativeAudio(storyboard) || hasExternalVoice ||
+      (!incoming.match_previous && !incoming.continue_previous) || incoming.continuity_state?.time_jump) return cut;
   if ([clip, next].some(item => item.duration < 1 || item.sourceStart || item.originalVolume <= 0 || item.adrAlign || item.speechTracks.length ||
       videoComposeMediaReferenceKey(item.visualVideo) !== videoComposeMediaReferenceKey(item.originalAudioSource))) return cut;
   cut.carryRoomTone = true;
   if (!incoming.continue_previous && !incoming.handoff?.match_action) {
-    if (incoming.handoff?.reaction_cut) return { ...cut, reactionCut: true };
+    const hasPreviousDialogue = storyboard.shots[index].speech.some(line => line.kind === "dialogue" && line.text.trim());
+    const hasQuietOpening = incoming.speech.every(line => !line.text.trim() || line.start_time >= 0.4);
+    if (!incoming.handoff?.sound_lead_ms && hasQuietOpening && hasPreviousDialogue) {
+      return { ...cut, reactionCut: true };
+    }
     const lead = storyboardSoundLeadMs(storyboard, index);
     if (incoming.handoff?.sound_cue && lead >= 100 && lead <= 900) return { ...cut, soundLeadMs: lead };
   }

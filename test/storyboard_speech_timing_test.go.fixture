@@ -402,6 +402,23 @@ func TestStoryboardContinuityNativeReactionCutsPictureBeforeSound(t *testing.T) 
 	if len(pixel) != 3 || pixel[2] < 200 || peak("1.85") < 0.05 || peak("2.10") > 0.005 {
 		t.Fatal("reaction picture and outgoing native audio must coexist, without repeating sound afterwards")
 	}
+
+	// A generated shot can speak earlier than its storyboard timing. Keep the
+	// original cut and its incoming sound when the measured head is audible.
+	early := filepath.Join(dir, "early.mp4")
+	run("-f", "lavfi", "-i", "color=blue:s=96x64:r=24", "-f", "lavfi", "-i",
+		"sine=f=800:r=48000,adelay=100:all=1", "-t", "2", "-c:v", "libx264", "-c:a", "aac", early)
+	clips[1].VisualVideo, clips[1].OriginalAudio = early, early
+	output = filepath.Join(dir, "early-cut.mp4")
+	args, _, err = buildFFmpegLocalCompositionArgs(ctx, dir, output, ffprobe, ffmpegComposition{Clips: clips})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(args...)
+	pixel = run("-ss", "1.85", "-i", output, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+	if len(pixel) != 3 || pixel[0] < 200 || peak("2.18") < 0.05 {
+		t.Fatal("an early incoming onset must retain the original picture cut and incoming audio")
+	}
 }
 
 func TestStoryboardContinuityRoomToneCanReuseIncomingAmbientTailAcrossBothSides(t *testing.T) {
