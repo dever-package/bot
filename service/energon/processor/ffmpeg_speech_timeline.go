@@ -68,6 +68,10 @@ func planFFmpegStoryboardSpeech(ctx context.Context, cache *ffmpegProbeCache, co
 		originalDuration := clip.Duration
 		sort.SliceStable(clip.SpeechTracks, func(a, b int) bool { return clip.SpeechTracks[a].StartTime < clip.SpeechTracks[b].StartTime })
 
+		if clip.ADRAlign && len(clip.SpeechTracks) == 1 && clip.SpeechTracks[0].Tempo == 1 {
+			voiceEnd[i] = originalDuration
+			continue
+		}
 		if noFreeze {
 			clipCap := originalDuration
 			actualVideo := videoProbe.VideoDuration

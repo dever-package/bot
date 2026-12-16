@@ -1,0 +1,131 @@
+package processor
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestBroadcastSFX(t *testing.T) {
+	for _, kind := range []string{"whoosh", "sub_boom", "chime", "pop", "tick"} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cue.wav")
+			dur, err := writeFFmpegSFX(path, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			le := binary.LittleEndian
+			if string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" || le.Uint16(b[20:]) != 1 || le.Uint32(b[24:]) != 48000 || le.Uint16(b[22:]) != 2 || le.Uint16(b[34:]) != 16 || int(le.Uint32(b[40:])) != len(b)-44 || len(b) != 44+int(dur*48000)*4 || bytes.Count(b[44:], []byte{0}) == len(b)-44 {
+				t.Fatal("invalid stereo PCM")
+			}
+		})
+	}
+	if _, err := writeFFmpegSFX("", "unknown"); err == nil {
+		t.Fatal("accepted unknown sound")
+	}
+}
+func TestBroadcastGrades(t *testing.T) {
+	for grade, want := range map[string]string{"none": "setsar=1", "cool": "saturation=0.78", "warm": "rm=.045", "culinary": "saturation=1.18", "cinema": "contrast=1.09"} {
+		t.Run(grade, func(t *testing.T) {
+			clip := ffmpegPreparedClip{Duration: 1, Clip: ffmpegCompositionClip{ColorGrade: grade, FlashIn: true}}
+			filters, _, _, err := buildFFmpegCompositionFilters(t.TempDir(), []ffmpegPreparedClip{clip}, "1920x1080", 30, ffmpegCompositionTimeline{}, ffmpegCompositionSettings{QualityPreset: "broadcast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, part := range []string{want, "flags=lanczos", "unsharp=5:5:0.70", "fade=t=in:st=0:d=0.14:color=white"} {
+				if !strings.Contains(filters[0], part) {
+					t.Fatal(filters[0])
+				}
+			}
+		})
+	}
+}
+func TestBroadcastOverlayClient(t *testing.T) {
+	for _, status := range []int{200, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				if r.URL.Path != "/v1/render-overlay" || r.Method != "POST" || req["template"] != "mv_lyrics" || req["fps"] != float64(30) || req["duration_sec"] != 1.5 || req["width"] != float64(1080) || req["height"] != float64(1920) || req["props"] == nil {
+					t.Error(req)
+				}
+				w.Header().Set("Content-Type", "video/webm")
+				w.WriteHeader(status)
+				w.Write([]byte("fixture"))
+			}))
+			defer server.Close()
+			t.Setenv("DEVER_REMOTION_URL", server.URL)
+			path := filepath.Join(t.TempDir(), "overlay.webm")
+			err := renderRemotionOverlay(context.Background(), path, remotionPackaging{Template: "mv_lyrics"}, 1080, 1920, 30, 1.5)
+			if status != 200 {
+				if err == nil || !strings.Contains(err.Error(), "503") {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil || string(b) != "fixture" {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+func TestBroadcastEncode(t *testing.T) {
+	dir := t.TempDir()
+	clip := filepath.Join(dir, "clip.mp4")
+	overlay := filepath.Join(dir, "layer.webm")
+	out := filepath.Join(dir, "out.mp4")
+	run := func(args ...string) {
+		t.Helper()
+		if log, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, log)
+		}
+	}
+	run("-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=64x96:r=30:d=1", "-f", "lavfi", "-i", "sine=f=330:d=1", "-c:v", "libx264", "-c:a", "aac", clip)
+	run("-loglevel", "error", "-f", "lavfi", "-i", "color=blue@0.2:s=64x96:r=30:d=2,format=yuva420p", "-c:v", "libvpx-vp9", "-threads", "1", overlay)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/webm")
+		http.ServeFile(w, r, overlay)
+	}))
+	defer server.Close()
+	t.Setenv("DEVER_REMOTION_URL", server.URL)
+	comp := ffmpegComposition{BroadcastAudio: true, PreserveAmbience: true, Settings: ffmpegCompositionSettings{TargetResolution: "1080p", QualityPreset: "broadcast", FPS: 30}, Packaging: &remotionPackaging{Template: "xhs_lifestyle"}, Clips: []ffmpegCompositionClip{{VisualVideo: clip, Duration: 1, OriginalVolume: .5, FlashIn: true, ColorGrade: "cool", TransitionToNext: ffmpegCompositionTransition{Type: "fadewhite", DurationMS: 200}}, {VisualVideo: clip, Duration: 1, OriginalVolume: .5, ColorGrade: "warm"}}, AudioTracks: []ffmpegCompositionGlobalAudio{{ID: "n", Kind: "narration", Audio: clip, Volume: .8, Fit: "trim"}, {ID: "m1", Kind: "music", Audio: clip, Volume: .2, Duck: true, FadeOut: .2}, {ID: "m2", Kind: "music", Audio: clip, StartTime: .8, Volume: .2, Duck: true, FadeIn: .2}}, SFXCues: []ffmpegSFXCue{{Type: "chime", TimeSec: 1.2, Volume: .2}}}
+	args, mode, err := buildFFmpegLocalCompositionArgs(context.Background(), dir, out, "ffprobe", comp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"overlay=", "xfade=transition=fadewhite", "volume=0.500", "ratio=3.2", "alimiter=limit=0.79", "afade=t=in", "afade=t=out", "adelay=1200|1200", "amix=inputs=5"} {
+		if !strings.Contains(strings.Join(args, " "), part) {
+			t.Fatal("missing", part)
+		}
+	}
+	if mode != ffmpegCompositionModeTranscode {
+		t.Fatal(mode)
+	}
+	run(args...)
+	probe, err := newFFmpegProbeCache("ffprobe").Probe(context.Background(), out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.Width != 1080 || probe.Height != 1920 || !probe.HasAudio || probe.Duration < 1.77 || probe.Duration > 1.85 {
+		t.Fatal(probe)
+	}
+}

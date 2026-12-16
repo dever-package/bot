@@ -60,7 +60,7 @@ func storyboardSheetBatches(canvas map[string]any, nodes []canvasRunNode) []stor
 			if textValue(shot["id"]) != shotID {
 				continue
 			}
-			if boolValue(shot["continue_previous"]) || boolValue(shot["match_previous"]) {
+			if shot["keyframe_mode"] == "ref_image" || shot["first_frame"] != nil || shot["reference_image"] != nil || boolValue(shot["continue_previous"]) || boolValue(shot["match_previous"]) {
 				break
 			}
 			var scenes []string

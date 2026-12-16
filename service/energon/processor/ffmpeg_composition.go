@@ -27,6 +27,10 @@ const (
 )
 
 type ffmpegComposition struct {
+	Packaging             *remotionPackaging             `json:"packaging"`
+	SFXCues               []ffmpegSFXCue                 `json:"sfx_cues"`
+	BroadcastAudio        bool                           `json:"broadcast_audio"`
+	PreserveAmbience      bool                           `json:"preserve_ambience"`
 	StoryboardVoiceTiming bool                           `json:"storyboard_voice_timing"`
 	Version               int                            `json:"version"`
 	Clips                 []ffmpegCompositionClip        `json:"clips"`
@@ -35,6 +39,8 @@ type ffmpegComposition struct {
 }
 
 type ffmpegCompositionClip struct {
+	FlashIn              bool                        `json:"flash_in"`
+	ColorGrade           string                      `json:"color_grade"`
 	ID                   string                      `json:"id"`
 	Title                string                      `json:"title"`
 	VisualVideo          string                      `json:"visual_video"`
@@ -104,11 +110,14 @@ type ffmpegCompositionTransition struct {
 }
 
 type ffmpegCompositionSettings struct {
-	Resolution string `json:"resolution"`
-	FPS        int    `json:"fps"`
+	TargetResolution string `json:"target_resolution"`
+	QualityPreset    string `json:"quality_preset"`
+	Resolution       string `json:"resolution"`
+	FPS              int    `json:"fps"`
 }
 
 type ffmpegPreparedClip struct {
+	BroadcastAudio          bool
 	ColorFilter             string
 	Clip                    ffmpegCompositionClip
 	VisualVideoInputIndex   int
@@ -223,8 +232,14 @@ func buildFFmpegLocalCompositionArgs(
 	}
 	inputArgs := ffmpegCommandArgs()
 	prepared := make([]ffmpegPreparedClip, 0, len(composition.Clips))
+	hasOverlay := composition.Packaging != nil && composition.Packaging.Template != "" && composition.Packaging.Template != "none"
+	needsFilters := hasOverlay || len(composition.SFXCues) > 0 || composition.BroadcastAudio || composition.Settings.QualityPreset != "" || composition.Settings.TargetResolution != ""
 	nextInputIndex := 0
 	for index, clip := range composition.Clips {
+		if composition.PreserveAmbience && clip.OriginalAudio == "" {
+			clip.OriginalAudio = clip.VisualVideo
+		}
+		needsFilters = needsFilters || clip.FlashIn || (clip.ColorGrade != "" && clip.ColorGrade != "none")
 		current, currentArgs, nextIndex, prepareErr := prepareFFmpegCompositionClip(
 			ctx,
 			probeCache,
@@ -250,6 +265,7 @@ func buildFFmpegLocalCompositionArgs(
 			current.Duration = min(current.Duration, videoDuration)
 			current.VideoPadDuration = 0
 		}
+		current.BroadcastAudio = composition.BroadcastAudio
 		inputArgs = append(inputArgs, currentArgs...)
 		prepared = append(prepared, current)
 		nextInputIndex = nextIndex
@@ -276,6 +292,14 @@ func buildFFmpegLocalCompositionArgs(
 		if musicOnly && tr.SeamlessContinuation && next.Clip.SourceStart == 0 && len(next.SpeechTracks) == 0 && !next.Clip.ADRAlign && next.Duration > 0.6 && next.VisualProbe.VideoDuration > 0.6 {
 			if err := trimFFmpegContinuationHead(ctx, next); err != nil {
 				return nil, "", err
+			}
+		}
+	}
+	if composition.BroadcastAudio || composition.Settings.QualityPreset == "broadcast" {
+		for i := range prepared {
+			c := &prepared[i]
+			if c.Clip.SourceStart == 0 && len(c.SpeechTracks) == 0 && !c.Clip.ADRAlign && !c.Clip.PreserveNativeSpeech && c.Duration > 1.0 && c.VisualProbe.VideoDuration > 1.0 && (!c.HasOriginalAudio || c.Clip.OriginalVolume <= 0.35) {
+				_ = trimFFmpegFrozenI2VHead(ctx, c)
 			}
 		}
 	}
@@ -312,13 +336,27 @@ func buildFFmpegLocalCompositionArgs(
 	if err := prepareFFmpegColorMatches(ctx, prepared); err != nil {
 		return nil, "", err
 	}
+	switch composition.Settings.TargetResolution {
+	case "1080p":
+		w, h := prepared[0].VisualProbe.Width, prepared[0].VisualProbe.Height
+		if resolution != "" {
+			w, h = parseFFmpegResolutionDims(resolution)
+		}
+		resolution = "1920x1080"
+		if h > w {
+			resolution = "1080x1920"
+		}
+	case "":
+	default:
+		return nil, "", fmt.Errorf("不支持的 target_resolution %q", composition.Settings.TargetResolution)
+	}
 	if resolution == "" {
 		resolution, err = ffmpegCompositionAutoResolution(prepared[0])
 		if err != nil {
 			return nil, "", err
 		}
 	}
-	if len(composition.AudioTracks) == 0 {
+	if !needsFilters && len(composition.AudioTracks) == 0 {
 		if !composition.StoryboardVoiceTiming {
 			fastArgs, fastConcat, fastErr := buildFFmpegFastConcatArgs(
 				workspace,
@@ -355,7 +393,7 @@ func buildFFmpegLocalCompositionArgs(
 	if err != nil {
 		return nil, "", err
 	}
-	globalAudio, globalAudioArgs, _, err := prepareFFmpegCompositionGlobalAudio(
+	globalAudio, globalAudioArgs, nextInputIndex, err := prepareFFmpegCompositionGlobalAudio(
 		ctx,
 		probeCache,
 		composition.AudioTracks,
@@ -366,13 +404,29 @@ func buildFFmpegLocalCompositionArgs(
 		return nil, "", err
 	}
 	inputArgs = append(inputArgs, globalAudioArgs...)
+	for i, cue := range composition.SFXCues {
+		if cue.TimeSec < 0 || cue.TimeSec >= timeline.TotalDuration {
+			return nil, "", fmt.Errorf("音效 %d 开始时间超出全片范围", i+1)
+		}
+		if err := validateFFmpegCompositionVolume("音效", cue.Volume); err != nil {
+			return nil, "", err
+		}
+		path := filepath.Join(workspace, fmt.Sprintf("sfx-%d.wav", i))
+		duration, err := writeFFmpegSFX(path, cue.Type)
+		if err != nil {
+			return nil, "", err
+		}
+		inputArgs = append(inputArgs, "-i", path)
+		globalAudio = append(globalAudio, ffmpegPreparedGlobalAudio{Track: ffmpegCompositionGlobalAudio{Kind: "sfx", StartTime: cue.TimeSec, Volume: cue.Volume}, InputIndex: nextInputIndex, Duration: duration})
+		nextInputIndex++
+	}
 
 	filters, videoLabel, audioLabel, err := buildFFmpegCompositionFilters(
 		workspace,
 		prepared,
 		resolution,
 		fps,
-		timeline,
+		timeline, composition.Settings,
 	)
 	if err != nil {
 		return nil, "", err
@@ -382,8 +436,18 @@ func buildFFmpegLocalCompositionArgs(
 		audioLabel,
 		globalAudio,
 		timeline.TotalDuration,
-		hasFFmpegOriginalAmbientBed(prepared),
+		hasFFmpegOriginalAmbientBed(prepared), composition.BroadcastAudio,
 	)
+	if hasOverlay {
+		width, height := parseFFmpegResolutionDims(resolution)
+		path := filepath.Join(workspace, "overlay.webm")
+		if err := renderRemotionOverlay(ctx, path, *composition.Packaging, width, height, fps, timeline.TotalDuration); err != nil {
+			return nil, "", fmt.Errorf("渲染包装层失败: %w", err)
+		}
+		inputArgs = append(inputArgs, "-c:v", "libvpx-vp9", "-i", path)
+		filters = append(filters, fmt.Sprintf("[%s][%d:v:0]overlay=eof_action=pass[vpackaged]", videoLabel, nextInputIndex))
+		videoLabel = "vpackaged"
+	}
 	args := append(inputArgs,
 		"-filter_complex", strings.Join(filters, ";"),
 		"-map", "["+videoLabel+"]",
@@ -919,10 +983,34 @@ func buildFFmpegCompositionFilters(
 	clips []ffmpegPreparedClip,
 	resolution string,
 	fps int,
-	timeline ffmpegCompositionTimeline,
+	timeline ffmpegCompositionTimeline, settings ffmpegCompositionSettings,
 ) ([]string, string, string, error) {
 	filters := make([]string, 0, len(clips)*4+8)
 	for index, clip := range clips {
+		visualFilter := ffmpegCompositionVideoNormalizeFilter(clip.VisualProbe, resolution, fps) + clip.ColorFilter
+		switch settings.QualityPreset {
+		case "broadcast":
+			visualFilter += ",unsharp=5:5:0.70:3:3:0.32"
+		case "":
+		default:
+			return nil, "", "", fmt.Errorf("不支持的 quality_preset %q", settings.QualityPreset)
+		}
+		switch clip.Clip.ColorGrade {
+		case "", "none":
+		case "cool":
+			visualFilter += ",eq=saturation=0.78:contrast=1.04,colorbalance=bs=.06:rs=-.035"
+		case "warm":
+			visualFilter += ",colorbalance=rm=.045:bm=-.045,eq=saturation=1.08"
+		case "culinary":
+			visualFilter += ",eq=saturation=1.18:contrast=1.06,colorbalance=rm=.07:gm=.018:bm=-.045"
+		case "cinema":
+			visualFilter += ",eq=contrast=1.09:saturation=.88,colorbalance=bs=.035:rh=.035"
+		default:
+			return nil, "", "", fmt.Errorf("不支持的 color_grade %q", clip.Clip.ColorGrade)
+		}
+		if clip.Clip.FlashIn {
+			visualFilter += ",fade=t=in:st=0:d=0.14:color=white"
+		}
 		videoPadFilter := ""
 		if clip.VideoPadDuration > 0 {
 			videoPadFilter = fmt.Sprintf(
@@ -936,7 +1024,7 @@ func buildFFmpegCompositionFilters(
 			videoPadFilter,
 			formatFFmpegSeconds(clip.Clip.SourceStart),
 			formatFFmpegSeconds(clip.Duration),
-			ffmpegCompositionVideoNormalizeFilter(clip.VisualProbe, resolution, fps)+clip.ColorFilter,
+			visualFilter,
 			index,
 		))
 		filters = appendFFmpegCompositionClipAudioFilters(filters, clips, index)
@@ -1154,6 +1242,9 @@ func appendFFmpegCompositionClipAudioFilters(
 		if speech.Track.Tempo > 1.001 {
 			tempoFilter = "atempo=" + strconv.FormatFloat(speech.Track.Tempo, 'f', 4, 64) + ","
 		}
+		if clip.BroadcastAudio && speech.Track.Kind == "narration" {
+			tempoFilter += broadcastNarrationEQ + ","
+		}
 		filters = append(filters, fmt.Sprintf(
 			"[%d:a:0]atrim=start=%s:duration=%s,asetpts=PTS-STARTPTS,%saresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%s,adelay=%d|%d,apad,atrim=duration=%s[%s]",
 			speech.InputIndex,
@@ -1169,7 +1260,7 @@ func appendFFmpegCompositionClipAudioFilters(
 		mixInputs = append(mixInputs, "["+speechLabel+"]")
 	}
 	return append(filters, fmt.Sprintf(
-		"%samix=inputs=%d:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95,atrim=duration=%s[%s]",
+		"%samix=inputs=%d:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.79:attack=5:release=60:level=false,atrim=duration=%s[%s]",
 		strings.Join(mixInputs, ""),
 		len(mixInputs),
 		formatFFmpegSeconds(clip.Duration),
@@ -1227,12 +1318,14 @@ func buildFFmpegSpeechWindowsDuckingFilter(inputLabel, outputLabel string, windo
 	return fmt.Sprintf("[%s]volume='%s':eval=frame[%s]", inputLabel, expr, outputLabel)
 }
 
+const broadcastNarrationEQ = "highpass=f=80,volume=1.25,alimiter=limit=0.79:attack=5:release=60:level=false"
+
 func appendFFmpegCompositionGlobalAudioFilters(
 	filters []string,
 	baseAudioLabel string,
 	tracks []ffmpegPreparedGlobalAudio,
 	totalDuration float64,
-	hasOriginalBed bool,
+	hasOriginalBed, broadcast bool,
 ) ([]string, string) {
 	if len(tracks) == 0 {
 		return filters, baseAudioLabel
@@ -1259,16 +1352,35 @@ func appendFFmpegCompositionGlobalAudioFilters(
 			duckCount++
 		}
 	}
+	var narration []string
+	if broadcast && duckCount > 0 {
+		for i, t := range tracks {
+			if t.Track.Kind == "narration" {
+				narration = append(narration, fmt.Sprintf("[global_audio%d]", i))
+			}
+		}
+	}
 	if duckCount > 0 {
-		labels := "[audio_base_mix]"
+		key := baseAudioLabel
+		mix := "audio_base_mix"
+		if len(narration) > 0 {
+			key = "narration_key"
+			mix = "narration_mix"
+			filters = append(filters, fmt.Sprintf("%samix=inputs=%d:normalize=0[%s]", strings.Join(narration, ""), len(narration), key))
+		} else {
+			baseAudioLabel = mix
+		}
+		labels := "[" + mix + "]"
 		for index := 0; index < duckCount; index++ {
 			labels += fmt.Sprintf("[audio_duck%d]", index)
 		}
-		filters = append(filters, fmt.Sprintf("[%s]asplit=%d%s", baseAudioLabel, duckCount+1, labels))
-		baseAudioLabel = "audio_base_mix"
+		filters = append(filters, fmt.Sprintf("[%s]asplit=%d%s", key, duckCount+1, labels))
 	}
 	duckIndex := 0
 	mixInputs := []string{"[" + baseAudioLabel + "]"}
+	if len(narration) > 0 {
+		mixInputs = append(mixInputs, "[narration_mix]")
+	}
 	for index, prepared := range tracks {
 		track := prepared.Track
 		trackLabel := fmt.Sprintf("global_audio%d", index)
@@ -1287,6 +1399,9 @@ func appendFFmpegCompositionGlobalAudioFilters(
 		}
 		if !track.Loop && track.Tempo > 1.001 {
 			audioFilters = append(audioFilters, "atempo="+strconv.FormatFloat(track.Tempo, 'f', 4, 64))
+		}
+		if broadcast && track.Kind == "narration" {
+			audioFilters = append(audioFilters, broadcastNarrationEQ)
 		}
 		audioFilters = append(audioFilters,
 			"aresample=48000",
@@ -1317,16 +1432,22 @@ func appendFFmpegCompositionGlobalAudioFilters(
 			trackLabel,
 		))
 		if track.Duck && track.Kind == "music" {
+			ratio := "8"
+			if broadcast {
+				ratio = "3.2"
+			}
 			ducked := trackLabel + "_ducked"
-			filters = append(filters, fmt.Sprintf("[%s][audio_duck%d]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=250[%s]", trackLabel, duckIndex, ducked))
+			filters = append(filters, fmt.Sprintf("[%s][audio_duck%d]sidechaincompress=threshold=0.02:ratio=%s:attack=15:release=250[%s]", trackLabel, duckIndex, ratio, ducked))
 			duckIndex++
 			trackLabel = ducked
 		}
-		mixInputs = append(mixInputs, "["+trackLabel+"]")
+		if len(narration) == 0 || track.Kind != "narration" {
+			mixInputs = append(mixInputs, "["+trackLabel+"]")
+		}
 	}
 	outputLabel := "audio_final"
 	filters = append(filters, fmt.Sprintf(
-		"%samix=inputs=%d:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95,atrim=duration=%s[%s]",
+		"%samix=inputs=%d:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.79:attack=5:release=60:level=false,atrim=duration=%s[%s]",
 		strings.Join(mixInputs, ""),
 		len(mixInputs),
 		formatFFmpegSeconds(totalDuration),
@@ -1392,14 +1513,14 @@ func prepareFFmpegDialogueADR(
 		if strings.TrimSpace(clip.VisualVideo) == "" {
 			continue
 		}
+		outgoing := clip.TransitionToNext
+		preserveWindow := clip.PreserveNativeSpeech || outgoing.SeamlessContinuation || outgoing.ReactionCut || outgoing.SoundLeadMS > 0
+		if clipIdx > 0 {
+			incoming := composition.Clips[clipIdx-1].TransitionToNext
+			preserveWindow = preserveWindow || incoming.SeamlessContinuation || incoming.ReactionCut || incoming.SoundLeadMS > 0
+		}
 		if !clip.ADRAlign || len(clip.SpeechTracks) == 0 {
 			if clip.OriginalVolume > 0 && len(clip.SpeechTracks) == 0 && len(clip.SubtitleTracks) > 0 {
-				outgoing := clip.TransitionToNext
-				preserveWindow := clip.PreserveNativeSpeech || outgoing.SeamlessContinuation || outgoing.ReactionCut || outgoing.SoundLeadMS > 0
-				if clipIdx > 0 {
-					incoming := composition.Clips[clipIdx-1].TransitionToNext
-					preserveWindow = preserveWindow || incoming.SeamlessContinuation || incoming.ReactionCut || incoming.SoundLeadMS > 0
-				}
 				if err := prepareFFmpegNativeAudioSubtitles(ctx, adrDir, probeCache, clip, clipIdx, preserveWindow); err != nil {
 					return err
 				}
@@ -1417,7 +1538,7 @@ func prepareFFmpegDialogueADR(
 		// For uncropped ADR dialogue clips, analyze the full actual video duration so
 		// audio-driven shots that expanded beyond the initial LLM estimate are never cut off;
 		// auto-trim below then trims dead leading/trailing silence back to the spoken window.
-		if clip.SourceStart == 0 && probe.VideoDuration > 0 {
+		if !preserveWindow && clip.SourceStart == 0 && probe.VideoDuration > 0 {
 			clipDur = probe.VideoDuration
 		} else if clipDur <= 0 {
 			clipDur = probe.VideoDuration
@@ -1458,36 +1579,15 @@ func prepareFFmpegDialogueADR(
 			track.Fit = "trim"
 			track.Tempo = 1
 			clip.OriginalVolume = 0
-			// Auto-trim dead leading/trailing silence on uncropped dialogue shots
-			// so actors begin speaking promptly without awkward empty pauses.
-			leadTrim := 0.0
-			if clip.SourceStart == 0 && len(adrRes.Clauses) > 0 {
-				firstStart := adrRes.Clauses[0].ADRStart
-				lastEnd := adrRes.Clauses[len(adrRes.Clauses)-1].ADREnd
-				if firstStart > 0.55 {
-					leadTrim = math.Round((firstStart-0.30)*1000) / 1000
-				}
-				trimmedEnd := clipDur
-				if clipDur-lastEnd > 0.65 {
-					trimmedEnd = math.Min(clipDur, math.Round((lastEnd+0.40)*1000)/1000)
-				}
-				if trimmedEnd-leadTrim >= 0.8 {
-					clip.SourceStart = leadTrim
-					clip.Duration = math.Round((trimmedEnd-leadTrim)*1000) / 1000
-					track.SourceStart = leadTrim
-				} else {
-					leadTrim = 0
-					if clipDur > clip.Duration {
-						clip.Duration = clipDur
-					}
-				}
-			} else if clip.SourceStart == 0 && clipDur > clip.Duration {
+			// Preserve full original shot performance (including opening action and SFX
+			// before the actor starts speaking) instead of cropping leading intervals.
+			if clip.SourceStart == 0 && clipDur > clip.Duration {
 				clip.Duration = clipDur
 			}
 			shiftedClauses := make([]ADRClause, 0, len(adrRes.Clauses))
 			for _, c := range adrRes.Clauses {
-				start := math.Max(0, math.Round((c.ADRStart-leadTrim)*1000)/1000)
-				end := math.Min(clip.Duration, math.Round((c.ADREnd-leadTrim)*1000)/1000)
+				start := math.Max(0, math.Round(c.ADRStart*1000)/1000)
+				end := math.Min(clip.Duration, math.Round(c.ADREnd*1000)/1000)
 				if start >= clip.Duration-0.06 {
 					if len(shiftedClauses) > 0 {
 						shiftedClauses[len(shiftedClauses)-1].ADREnd = clip.Duration
@@ -1649,17 +1749,12 @@ func prepareFFmpegNativeAudioSubtitles(
 	leadTrim := 0.0
 	if clip.SourceStart == 0 && !preserveWindow {
 		firstStart := rawClauses[0].ADRStart
-		lastEnd := math.Max(rawClauses[len(rawClauses)-1].ADREnd, acousticEnd)
 		if firstStart > 0.55 {
 			leadTrim = math.Round((firstStart-0.30)*1000) / 1000
 		}
-		trimmedEnd := clipDur
-		if clipDur-lastEnd > 0.65 {
-			trimmedEnd = math.Min(clipDur, math.Round((lastEnd+0.40)*1000)/1000)
-		}
-		if trimmedEnd-leadTrim >= 0.8 {
+		if clipDur-leadTrim >= 0.8 {
 			clip.SourceStart = leadTrim
-			clip.Duration = math.Round((trimmedEnd-leadTrim)*1000) / 1000
+			clip.Duration = math.Round((clipDur-leadTrim)*1000) / 1000
 		} else {
 			leadTrim = 0
 			if clipDur > clip.Duration {

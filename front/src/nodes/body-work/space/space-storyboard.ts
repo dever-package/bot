@@ -1,4 +1,4 @@
-import { STORYBOARD_MATERIAL_LABELS, type StoryboardMaterial, type StoryboardMaterialType } from "./space-storyboard-material";
+import { STORYBOARD_MATERIAL_LABELS, type SpeechSettings, type StoryboardMaterial, type StoryboardMaterialType } from "./space-storyboard-material";
 import type { ChapterScreenplay } from "./space-screenplay";
 import { plainMarkdownTextFromRichOutput } from "../shared/content-output";
 import {
@@ -24,6 +24,7 @@ import type {
   StoryboardWorkType,
 } from "./types";
 
+import {normalizeTransitionType,type VideoComposeTransitionType,type Packaging,type ColorGrade,type SfxCue} from "./space-video-compose";
 export const STORYBOARD_VERSION = 9;
 export const MIN_STORYBOARD_SHOT_DURATION = 2;
 export const MAX_STORYBOARD_SHOTS = 50;
@@ -122,12 +123,22 @@ export function storyboardVoiceModeUsesExternalTTS(mode: unknown) {
   return mode === "dialogue" || mode === "narration";
 }
 
+export function storyboardUsesAudioFirst(workType?: StoryboardWorkType) {
+  return (
+    workType === "reading" ||
+    workType === "short_video" ||
+    workType === "promo" ||
+    workType === "mashup" ||
+    workType === "mv"
+  );
+}
+
 export function defaultStoryboardVoiceModeForWorkType(
   workType?: StoryboardWorkType,
 ): StoryboardVoiceMode {
   if (workType === "mv") return "off";
-  if (workType === "ad") return "narration";
-  return workType === "drama" ? "dialogue" : "native";
+  if (storyboardUsesAudioFirst(workType)) return "narration";
+  return "native";
 }
 
 export type StoryboardProductionPlan = {
@@ -157,6 +168,7 @@ export type StoryboardSpeakerMode = "visible" | "offscreen";
 export type StoryboardSpeech = Record<string, unknown> & {
   id: string;
   kind: StoryboardSpeechKind;
+  speech_settings?: SpeechSettings;
   text: string;
   start_time: number;
   end_time?: number;
@@ -253,8 +265,15 @@ export type StoryboardShot = Record<string, unknown> & {
   beat: string;
   transition: string;
   handoff?: StoryboardHandoff;
-  transition_type: "none";
-  transition_duration_ms: 0;
+  transition_type: VideoComposeTransitionType;
+  transition_duration_ms: number;
+  edit?: {color_grade?:ColorGrade;flash_in?:boolean;transition_type?:VideoComposeTransitionType;transition_duration_ms?:number;ambience_gain?:number};
+  keyframe_mode?:"ai_image"|"ref_image"|"continue_last_frame";
+  first_frame?:string;
+  reference_image?:string;
+  start_sec?:number;
+  end_sec?:number;
+  duration_sec?:number;
   description: string;
   spatial_layout: string;
   start_framing?: string;
@@ -304,6 +323,10 @@ export function storyboardShotLinksPreviousState(
 }
 
 export type StoryboardDocument = Record<string, unknown> & {
+ drive_mode?:"audio_first"|"shot_first";
+ narration_script?:{act:string;text:string;emotion:string;voice:string}[];
+ sfx_cues?:SfxCue[];
+ packaging?:Packaging;
   screenplay?: ChapterScreenplay;
   chapter_boundary?: {
     connection: "match" | "continue";
@@ -328,6 +351,7 @@ export type StoryboardDocument = Record<string, unknown> & {
   timeline_duration_ms?: number;
   lyrics_lrc?: string;
   narrator_voice: string;
+  speech_settings?: SpeechSettings;
   storyline: StoryboardStoryline;
   style_prompt: string;
   visual_mode: StoryboardVisualMode;
@@ -578,8 +602,7 @@ export function normalizeStoryboardOrder(
         matchesPrevious,
         continuesPrevious || (index === 0 && storyboard.chapter_boundary?.connection === "continue"),
       ),
-      transition_type: "none" as const,
-      transition_duration_ms: 0 as const,
+
       material_ids: uniqueStrings(shot.material_ids).filter((id) =>
         materialIDs.has(id),
       ),
@@ -838,6 +861,17 @@ export function storyboardProductionUsesNativeAudio(
     !storyboardUsesSoundtrackOnlyAudio(storyboard) &&
     storyboardProductionIncludesShotVideos(storyboard) &&
     storyboard.production_plan.voice_mode === "native"
+  );
+}
+
+export function storyboardProductionPreservesClipAudio(
+  storyboard: StoryboardDocument,
+) {
+  return (
+    !storyboardUsesSoundtrackOnlyAudio(storyboard) &&
+    storyboardProductionIncludesShotVideos(storyboard) &&
+    (storyboard.production_plan.voice_mode === "native" ||
+      storyboard.production_plan.voice_mode === "off")
   );
 }
 
@@ -1170,7 +1204,7 @@ function decodeStoryboardTimeline(
   );
   const timelineDurationMs = finiteNumber(row.timeline_duration_ms);
   if (
-    workType !== "mv" ||
+    !storyboardUsesAudioFirst(workType) ||
     startMs == null ||
     endMs == null ||
     soundtrackDurationMs == null ||
@@ -1364,8 +1398,8 @@ function decodeStoryboardShot(
     handoff: normalizeStoryboardHandoff(
       value.handoff, index > 0 || continuesChapter, matchesPrevious, continuesPrevious || continuesChapter,
     ),
-    transition_type: "none",
-    transition_duration_ms: 0,
+    transition_type: normalizeTransitionType(value.transition_type),
+    transition_duration_ms: Number(value.transition_duration_ms ?? 0),
     description: value.description,
     spatial_layout: stringValue(value.spatial_layout),
     start_framing: stringValue(value.start_framing),

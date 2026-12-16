@@ -496,7 +496,8 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 	for _, workType := range []string{
 		botmodel.StoryboardWorkTypeShort,
 		botmodel.StoryboardWorkTypeDrama,
-		botmodel.StoryboardWorkTypeAd,
+		botmodel.StoryboardWorkTypePromo,
+		botmodel.StoryboardWorkTypeShortVideo,
 		botmodel.StoryboardWorkTypeMV,
 	} {
 		t.Run(workType, func(t *testing.T) {
@@ -543,7 +544,7 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 			}
 			shotFields := []string{"spatial_layout", "material_ids", "start_framing", "end_framing", "shot_image_mode"}
 			if workType == "short" || workType == "drama" {
-				mode := map[string]string{"short": "native", "drama": "dialogue"}[workType]
+				mode := "native"
 				planFields := mapField(mapField(mapField(contract.Schema, "properties"), "production_plan"), "properties")
 				if !strings.Contains(contract.Prompt, "voice_mode="+mode) || !strings.Contains(requiredString(mapField(planFields, "voice_mode"), "description"), "voice_mode="+mode) {
 					t.Fatalf("%s missing default %s in prompt or schema", workType, mode)
@@ -735,5 +736,115 @@ func TestStoryboardReferencePromptPowerSourceCarriesAudioMode(t *testing.T) {
 	raw, err := json.Marshal(sources[0])
 	if err != nil || !strings.Contains(string(raw), "\"video_audio_mode\":\"silent\"") {
 		t.Fatalf("source wire format: %s %v", raw, err)
+	}
+}
+
+func TestStoryboardReferencePromptMVResilience(t *testing.T) {
+	if got := botmodel.StoryboardDefaultPackagingTemplate(botmodel.StoryboardWorkTypeMV); got != "none" {
+		t.Fatalf("expected MV default packaging template none, got %q", got)
+	}
+	minShots, maxShots, err := botmodel.StoryboardShotCountRange(74, 5, 5)
+	if err != nil || minShots != 15 || maxShots != 15 {
+		t.Fatalf("expected 74s with 5..5s to yield (15,15), got (%d,%d,%v)", minShots, maxShots, err)
+	}
+	if _, _, err := botmodel.StoryboardShotCountRange(300, 5, 5); err == nil {
+		t.Fatal("expected 300s with 5..5s to fail exceeding max shots")
+	}
+
+	lyrics := strings.Join([]string{
+		"第一行", "第二行", "第三行", "第四行", "第五行", "第六行",
+		"第七行", "第八行", "第九行", "第十行", "第十一行", "第十二行",
+	}, "\n")
+	shots := []any{
+		map[string]any{"id": "s1", "duration": 5, "lyric_line_indexes": []any{1, 2}},
+		map[string]any{"id": "s2", "duration": 5, "lyric_line_indexes": []any{3, 4}},
+		map[string]any{"id": "s3", "duration": 5, "lyric_line_indexes": []any{3, 5, 6}},
+		map[string]any{"id": "s4", "duration": 5, "lyric_line_indexes": []any{11, 12, 13, 14}},
+	}
+	lrc, err := normalizeStoryboardLyricsPlan(
+		map[string]any{botmodel.StoryboardLyricsInputKey: lyrics},
+		botmodel.StoryboardWorkTypeMV,
+		shots,
+	)
+	if err != nil {
+		t.Fatalf("expected out-of-range and backward lyric indexes sanitized cleanly, got %v", err)
+	}
+	if !strings.Contains(lrc, "第十二行") {
+		t.Fatalf("expected completed LRC to include final lyric line: %s", lrc)
+	}
+	lastIndexes := shots[3].(map[string]any)["lyric_line_indexes"].([]any)
+	for _, raw := range lastIndexes {
+		if raw.(int) > 12 {
+			t.Fatalf("out-of-range lyric line leaked into shot: %v", lastIndexes)
+		}
+	}
+}
+
+func TestStoryboardReferencePromptAllTypesContinuityAndScenes(t *testing.T) {
+	if strings.Contains(storyboardProfiles[botmodel.StoryboardWorkTypeMV], "允许非因果蒙太奇") {
+		t.Fatal("MV profile must not encourage non-causal montage by default")
+	}
+	for _, workType := range []string{
+		botmodel.StoryboardWorkTypeMV,
+		botmodel.StoryboardWorkTypeShortVideo,
+		botmodel.StoryboardWorkTypePromo,
+		botmodel.StoryboardWorkTypeReading,
+		botmodel.StoryboardWorkTypeMashup,
+	} {
+		t.Run(workType, func(t *testing.T) {
+			req := map[string]any{"storyboard_work_type": workType}
+			contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := func(pos string) map[string]any {
+				return map[string]any{"scale": "中景", "visible_layout": "室内餐桌与窗", "subject_to_target": pos, "coverage": "action"}
+			}
+			makeShot := func(id string, order int, mats []any, cont, match bool, camPath string) map[string]any {
+				return map[string]any{
+					"id": id, "order": order, "duration": 5, "beat": "日常推进", "description": "主角在室内",
+					"action_cues": []any{map[string]any{"done_at": 4.5, "action": "主角自然行动"}},
+					"camera_locked": true, "camera_instruction": "固定机位", "spatial_layout": "餐桌居中，窗在右侧",
+					"start_framing": frame("起势"), "end_framing": frame("落点"),
+					"continuity_state": map[string]any{"entry": "站立", "exit": "坐下"},
+					"continue_previous": cont, "match_previous": match,
+					"handoff": map[string]any{"outgoing_motion": "", "incoming": "", "camera_path": camPath, "match_action": false, "sound_cue": "", "sound_lead_ms": 0},
+					"transition": "", "transition_type": "none", "transition_duration_ms": 0, "continuity_anchor": "", "shared_end_shot_id": "",
+					"shot_image_mode": "first_frame", "material_ids": mats, "reference_keys": []any{}, "lyric_line_indexes": []any{}, "speech": []any{}, "captions": []any{},
+				}
+			}
+			raw := map[string]any{
+				"type": botmodel.OutputTypeStoryboard, "version": botmodel.StoryboardVersion, "title": "测试", "summary": "连续性检查",
+				"target_duration": 15, "target_shot_count": 3, "aspect_ratio": "16:9", "visual_mode": botmodel.StoryboardVisualModePhotoreal, "style_prompt": "纪实写实", "narrator_voice": "",
+				"storyline": map[string]any{"setup": "起", "development": "承", "payoff": "合"},
+				"production_plan": map[string]any{"voice_mode": "off", "subtitle_mode": "off"},
+				"materials": []any{
+					map[string]any{"id": "hero", "type": "character", "name": "主角", "prompt": "普通人", "voice": "", "reference_keys": []any{}},
+					map[string]any{"id": "room", "type": "scene", "name": "客厅", "prompt": "客厅空间", "voice": "", "reference_keys": []any{}},
+					map[string]any{"id": "street", "type": "scene", "name": "街道", "prompt": "街道空间", "voice": "", "reference_keys": []any{}},
+				},
+				"shots": []any{
+					makeShot("s1", 1, []any{"hero", "room"}, false, false, ""),
+					// LLM omitted both flags on same-scene consecutive shot:
+					makeShot("s2", 2, []any{"hero", "room"}, false, false, ""),
+					// Single non-walkthrough shot wrongly binds two scenes:
+					makeShot("s3", 3, []any{"hero", "room", "street"}, false, false, ""),
+				},
+			}
+			doc, err := contract.Normalize(raw, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shots := doc["shots"].([]any)
+			s2 := shots[1].(map[string]any)
+			wantMatch := workType != botmodel.StoryboardWorkTypeMashup
+			if s2["match_previous"] != wantMatch {
+				t.Fatalf("%s same-scene s2 match_previous=%v, want %v", workType, s2["match_previous"], wantMatch)
+			}
+			s3Mats := storyboardStringItems(shots[2].(map[string]any)["material_ids"])
+			if slices.Contains(s3Mats, "street") {
+				t.Fatalf("%s non-walkthrough shot should prune secondary scene, got %v", workType, s3Mats)
+			}
+		})
 	}
 }

@@ -1240,3 +1240,25 @@
 .ws-storyboard-shot-advanced[open] > summary {
   border-bottom: 1px solid var(--ws-border-subtle);
 }
+.ws-storyboard-stages, .ws-storyboard-stages ol { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem 1rem; }
+.ws-storyboard-stages { padding:.5rem .75rem; font-size:.78rem; }
+.ws-storyboard-stages ol { margin:0; padding:0; list-style-position: inside; }
+
+.ws-speech-options > summary,
+.ws-storyboard-import {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.ws-speech-options[open] > label {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  align-items: center;
+  margin-top: 8px;
+}
+
+.ws-speech-options select,
+.ws-speech-options input {
+  min-width: 0;
+  width: 100%;
+}

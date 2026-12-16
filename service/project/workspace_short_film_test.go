@@ -109,12 +109,13 @@ func TestCanvasShortFilmProductionDialogueMasterAndContinuity(t *testing.T) {
 		t.Fatalf("expected 2 lines in master:char:c1, got %d", got)
 	}
 
-	// s1 must depend on master:char:c1 and carry speech_line_id + speech_node_id,
-	// passing ONLY its single locked seat frame to the video model (never mixed character/scene stills).
-	s1Item := mapValue(shotNodes["s1"]["storyboard_item"])
-	if textValue(s1Item["speech_line_id"]) != "l1" || textValue(s1Item["speech_node_id"]) != textValue(c1Master["id"]) {
-		t.Fatalf("s1 missing audio-driven speech binding: %v", s1Item)
+	// Dialogue runs post-video: master:char:c1 depends on s1 & s3 (so dubbing locks onto the
+	// video actor's real voice), while s1 shoots directly from its single locked seat frame.
+	c1Deps := canvasStringList(valueAtPath(c1Master, "storyboard_item", "dependency_node_ids"))
+	if !slices.Contains(c1Deps, textValue(shotNodes["s1"]["id"])) || !slices.Contains(c1Deps, textValue(shotNodes["s3"]["id"])) {
+		t.Fatalf("expected master:char:c1 to depend on s1 and s3 videos, got %v", c1Deps)
 	}
+	s1Item := mapValue(shotNodes["s1"]["storyboard_item"])
 	if got := len(sliceValue(s1Item["reference_node_ids"])); got != 1 {
 		t.Fatalf("dialogue shot s1 must pass exactly 1 locked seat frame to video model, got %d: %v", got, s1Item["reference_node_ids"])
 	}
@@ -420,6 +421,20 @@ func TestCanvasShortFilmNativeCutRefresh(t *testing.T) {
 	if refresh()["seamless_continuation"] != true || refresh()["match_ambient_level"] != true {
 		t.Fatal("missing continuation")
 	}
+	plan["voice_mode"] = "off"
+	if refresh()["seamless_continuation"] != true || refresh()["carry_room_tone"] != true || refresh()["match_ambient_level"] != true {
+		t.Fatal("voice_mode=off short film should preserve seamless ambient transition")
+	}
+	offCanvas, err := canvasShortFilmProduction(source, document, powers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offNodes := sliceValue(offCanvas["nodes"])
+	offClips := sliceValue(valueAtPath(mapValue(offNodes[len(offNodes)-1]), "composer_draft", "video_composition", "clips"))
+	if len(offClips) == 0 || canvasFloat64Value(mapValue(offClips[0])["original_volume"]) != 1 {
+		t.Fatalf("voice_mode=off short film should preserve original_volume=1, got %v", offClips)
+	}
+	plan["voice_mode"] = "native"
 	incoming["continue_previous"] = false
 	draft["audio_tracks"] = []any{map[string]any{"id": "music", "kind": "music"}}
 	if refresh()["sound_lead_ms"] != 300 {
@@ -452,7 +467,7 @@ func TestCanvasShortFilmWorkTypes(t *testing.T) {
 	for _, tc := range []struct {
 		workType, voice string
 		allowed         bool
-	}{{"short", "native", true}, {"drama", "dialogue", true}, {"ad", "narration", false}, {"mv", "off", false}} {
+	}{{"short", "native", true}, {"drama", "native", true}, {"promo", "narration", false}, {"short_video", "narration", false}, {"mashup", "narration", false}, {"mv", "off", false}} {
 		source := map[string]any{"id": "board", "type": "power", "output_type": "storyboard", "composer_draft": map[string]any{"storyboard_work_type": tc.workType}}
 		_, err := prepareCanvasShortFilmRun(CanvasRunRequest{StartNodeID: "board", Canvas: map[string]any{"nodes": []any{source}}})
 		if (err == nil) != tc.allowed {
@@ -471,6 +486,14 @@ func TestCanvasShortFilmWorkTypes(t *testing.T) {
 				t.Errorf("%s/%s has different reference permissions", kind, spec.Key)
 			}
 		}
+	}
+}
+
+func TestSyncCanvasShotPromptDuration(t *testing.T) {
+	raw := "5.5–6 秒：周明低头划手机。本段仅推进至第 6 秒接点状态（手拿单子）。时长：6 秒"
+	got := syncCanvasShotPromptDuration(raw, 6, 8)
+	if !strings.Contains(got, "时长：8 秒") || !strings.Contains(got, "第 8 秒接点状态") || !strings.Contains(got, "5.5–8 秒：") {
+		t.Fatalf("expected prompt duration markers synced to 8s, got: %s", got)
 	}
 }
 

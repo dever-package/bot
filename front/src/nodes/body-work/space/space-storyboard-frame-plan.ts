@@ -15,7 +15,7 @@ export type StoryboardShotImageMode =
 export const DEFAULT_STORYBOARD_SHOT_IMAGE_MODE: StoryboardShotImageMode =
   "first_frame";
 
-export function normalizeStoryboardVideoFrameMode(value: unknown) {
+export function normalizeStoryboardVideoFrameMode(value: unknown): "first_last" | "first_frame" {
   return value === "first_last" ? "first_last" : "first_frame";
 }
 

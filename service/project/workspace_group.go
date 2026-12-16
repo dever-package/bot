@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	canvasGroupsExpandedKey      = "_groups_expanded"
-	canvasGroupExecutionParallel = 4
+	canvasGroupsExpandedKey       = "_groups_expanded"
+	canvasGroupExecutionParallel  = 8
+	canvasGroupLaneExecutionLimit = 4
 )
 
 func validateCanvasGroups(nodes map[string]canvasRunNode, edges []canvasRunEdge) error {
@@ -468,6 +469,7 @@ func (s WorkspaceService) executeCanvasGroupNodeBatch(
 	sheetFrames := map[string]string{}
 	completed := make(chan canvasRunnableNodeResult, canvasGroupExecutionParallel)
 	active := 0
+	activeByLane := map[string]int{}
 	var stopPayload map[string]any
 	for {
 		for len(pending) > 0 && active < canvasGroupExecutionParallel && stopPayload == nil {
@@ -557,10 +559,12 @@ func (s WorkspaceService) executeCanvasGroupNodeBatch(
 					slog.WarnContext(ctx, "分镜宫格生成失败，恢复逐镜首帧", "run_id", run.ID, "shots", len(batch.members), "error", err)
 				}
 			}
-			for _, node := range ready[:min(len(ready), canvasGroupExecutionParallel-active)] {
+			for _, node := range selectCanvasGroupDispatchNodes(ready, active, activeByLane) {
+				lane := canvasNodeExecutionLane(node)
 				node.storyboardSheetFrame = sheetFrames[node.ID]
 				delete(pending, node.ID)
 				active++
+				activeByLane[lane]++
 				go func() {
 					completed <- s.executeCanvasGroupReadyNode(ctx, req, run, plan, node, flowRunID, nodeRuns[node.ID], snapshot)
 				}()
@@ -576,6 +580,10 @@ func (s WorkspaceService) executeCanvasGroupNodeBatch(
 		// Release successors as each node finishes, while unrelated work continues.
 		execution := <-completed
 		active--
+		lane := canvasNodeExecutionLane(execution.Node)
+		if activeByLane[lane] > 0 {
+			activeByLane[lane]--
+		}
 		nodeID := execution.Node.ID
 		results = append(results, canvasNodeResult{NodeKey: nodeID, Payload: execution.Payload})
 		statusByID[nodeID] = execution.Status
@@ -641,6 +649,48 @@ func (s WorkspaceService) executeCanvasGroupReadyNode(
 		}
 	}()
 	return s.executeCanvasRunnableNode(ctx, req, run, plan, node, flowRunID, nodeRunID, results)
+}
+
+func selectCanvasGroupDispatchNodes(ready []canvasRunNode, active int, activeByLane map[string]int) []canvasRunNode {
+	if len(ready) == 0 || active >= canvasGroupExecutionParallel {
+		return nil
+	}
+	planned := make(map[string]int, len(activeByLane))
+	for lane, count := range activeByLane {
+		planned[lane] = count
+	}
+	selected := make([]canvasRunNode, 0, min(len(ready), canvasGroupExecutionParallel-active))
+	for _, node := range ready {
+		if active+len(selected) >= canvasGroupExecutionParallel {
+			break
+		}
+		lane := canvasNodeExecutionLane(node)
+		if planned[lane] >= canvasGroupLaneExecutionLimit {
+			continue
+		}
+		planned[lane]++
+		selected = append(selected, node)
+	}
+	return selected
+}
+
+func canvasNodeExecutionLane(node canvasRunNode) string {
+	itemType := canvasStoryboardItemType(node)
+	if node.OutputType == "video_compose" || itemType == "video_compose" {
+		return "compose"
+	}
+	if kind := strings.ToLower(strings.TrimSpace(firstText(node.PowerKind, node.Kind))); kind != "" {
+		return kind
+	}
+	switch itemType {
+	case "shot_image", "material":
+		return "image"
+	case "shot":
+		return "video"
+	case "speech":
+		return "audio"
+	}
+	return "default"
 }
 
 func canvasRunnableNodesInGroup(nodes []canvasRunNode, groupID string) []canvasRunNode {

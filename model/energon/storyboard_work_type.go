@@ -6,10 +6,13 @@ import (
 )
 
 const (
-	StoryboardWorkTypeShort = "short"
-	StoryboardWorkTypeDrama = "drama"
-	StoryboardWorkTypeMV    = "mv"
-	StoryboardWorkTypeAd    = "ad"
+	StoryboardWorkTypeShort      = "short"
+	StoryboardWorkTypeDrama      = "drama"
+	StoryboardWorkTypeMV         = "mv"
+	StoryboardWorkTypePromo      = "promo"
+	StoryboardWorkTypeShortVideo = "short_video"
+	StoryboardWorkTypeMashup     = "mashup"
+	StoryboardWorkTypeReading    = "reading"
 )
 
 const (
@@ -32,15 +35,13 @@ type StoryboardSoundPolicy struct {
 }
 
 var storyboardWorkTypeSpecs = []StoryboardWorkTypeSpec{
-	{Key: StoryboardWorkTypeShort, Name: "短片", Sort: 10},
-	{Key: StoryboardWorkTypeDrama, Name: "短剧", Sort: 15},
-	{
-		Key:                       StoryboardWorkTypeMV,
-		Name:                      "MV",
-		Sort:                      20,
-		RequiredReferencePurposes: []string{StoryboardReferencePurposeSoundtrack},
-	},
-	{Key: StoryboardWorkTypeAd, Name: "广告片", Sort: 30},
+	{Key: StoryboardWorkTypeShortVideo, Name: "短视频", Sort: 10},
+	{Key: StoryboardWorkTypePromo, Name: "宣传片", Sort: 20},
+	{Key: StoryboardWorkTypeMashup, Name: "混剪", Sort: 25},
+	{Key: StoryboardWorkTypeMV, Name: "MV", Sort: 30, RequiredReferencePurposes: []string{StoryboardReferencePurposeSoundtrack}},
+	{Key: StoryboardWorkTypeDrama, Name: "短剧", Sort: 40},
+	{Key: StoryboardWorkTypeShort, Name: "短片", Sort: 50},
+	{Key: StoryboardWorkTypeReading, Name: "阅读", Sort: 60},
 }
 
 func StoryboardUsesSceneTimeline(workType string) bool {
@@ -69,10 +70,8 @@ func DefaultStoryboardVoiceModeForWorkType(workType string) string {
 	switch strings.ToLower(strings.TrimSpace(workType)) {
 	case StoryboardWorkTypeMV:
 		return StoryboardVoiceModeOff
-	case StoryboardWorkTypeAd:
+	case StoryboardWorkTypeShortVideo, StoryboardWorkTypePromo, StoryboardWorkTypeMashup, StoryboardWorkTypeReading:
 		return StoryboardVoiceModeNarration
-	case StoryboardWorkTypeDrama:
-		return StoryboardVoiceModeDialogue
 	default:
 		return StoryboardVoiceModeNative
 	}
@@ -119,4 +118,30 @@ func cloneStoryboardWorkTypeSpec(spec StoryboardWorkTypeSpec) StoryboardWorkType
 	next := spec
 	next.RequiredReferencePurposes = cloneStoryboardStringValues(spec.RequiredReferencePurposes)
 	return next
+}
+
+func StoryboardUsesAudioFirst(workType string) bool {
+	return workType == StoryboardWorkTypeShortVideo || workType == StoryboardWorkTypePromo || workType == StoryboardWorkTypeMashup || workType == StoryboardWorkTypeMV || workType == StoryboardWorkTypeReading
+}
+func StoryboardDriveModeForWorkType(workType string) string {
+	if StoryboardUsesAudioFirst(workType) {
+		return "audio_first"
+	}
+	return "shot_first"
+}
+func StoryboardUsesContinuousTakes(workType string) bool { return workType == StoryboardWorkTypeShort }
+func StoryboardDefaultPackagingTemplate(workType string) string {
+	switch workType {
+	case StoryboardWorkTypeShortVideo, StoryboardWorkTypeMashup:
+		return "xhs_lifestyle"
+	case StoryboardWorkTypePromo:
+		return "variety_promo"
+	}
+	return "none"
+}
+func StoryboardDefaultAspectRatio(workType string) string {
+	if workType == StoryboardWorkTypeShortVideo || workType == StoryboardWorkTypeMashup || workType == StoryboardWorkTypeDrama {
+		return "9:16"
+	}
+	return "16:9"
 }

@@ -1,3 +1,4 @@
+import { SpeechControls } from "./space-speech-settings";
 import type { Dispatch, SetStateAction, ChangeEvent, ReactNode } from "react";
 import {
   ArrowDown,
@@ -265,6 +266,10 @@ export function StoryboardShotSpeechEditor({
                     </span>
                   </label>
                 </div>
+                {!readonly && (
+                  <SpeechControls title="单句表达" value={speech.speech_settings}
+                    onChange={(speech_settings) => updateSpeech(speech.id, { speech_settings })} />
+                )}
                 <label className="ws-storyboard-speech-text">
                   文本
                   <textarea

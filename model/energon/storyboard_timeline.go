@@ -95,6 +95,9 @@ func StoryboardShotCountRange(targetDuration, minShotDuration, maxShotDuration i
 	if maxShots > StoryboardMaxShots {
 		maxShots = StoryboardMaxShots
 	}
+	if minShots >= 1 && minShots <= StoryboardMaxShots && maxShots < minShots {
+		maxShots = minShots
+	}
 	if minShots < 1 || minShots > StoryboardMaxShots || minShots > maxShots {
 		return 0, 0, fmt.Errorf(
 			"%d 秒无法由 %d 到 %d 秒的镜头在最多 %d 镜内完整覆盖",

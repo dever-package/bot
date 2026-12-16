@@ -9,11 +9,18 @@ export const STORYBOARD_MATERIAL_LABELS: Record<
   prop: "道具",
 };
 
+export type SpeechSettings = {
+  style?: string;
+  instructions?: string;
+  rate?: number;
+};
+
 export type StoryboardMaterial = Record<string, unknown> & {
   id: string;
   type: StoryboardMaterialType;
   name: string;
   prompt: string;
   voice: string;
+  speech_settings?: SpeechSettings;
   reference_keys: string[];
 };

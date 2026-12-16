@@ -178,6 +178,11 @@ export function storyboardSpeechMasterItemID(
   storyboard: StoryboardDocument,
   speech: StoryboardSpeech,
 ) {
+  const separateNarration = storyboard.production_plan.voice_mode === "narration" &&
+    storyboard.shots.some((shot) => shot.speech.some((line) => Object.keys(line.speech_settings || {}).length));
+  if (storyboard.work_type === "reading" || separateNarration || Object.keys(speech.speech_settings || {}).length) {
+    return 'master:line:' + speech.id;
+  }
   if (
     speech.kind === "narration" ||
     storyboard.production_plan.voice_mode === "narration"
@@ -196,9 +201,6 @@ function storyboardShotVideoItems(
   storyboard: StoryboardDocument,
 ) {
   const requiredDurationValues = storyboardRequiredDurationValues(storyboard);
-  const voiceMode = storyboard.production_plan.voice_mode;
-  const usesDialogueAudio =
-    storyboardProductionIncludesVoice(storyboard) && voiceMode === "dialogue";
   const videos = storyboard.shots.map((shot, index) => {
     const captureDuration = storyboardCaptureDuration(shot);
     const { start, end } = storyboardVideoFrameBindings(storyboard.shots, index, storyboard.chapter_boundary?.connection === "continue");
@@ -211,27 +213,11 @@ function storyboardShotVideoItems(
       : [];
     // Pass ONLY the shot's locked start (and optional end) frame(s) to the video model.
     // Never append mixed character/scene material stills onto dialogue shots.
+    // For dialogue mode, shot videos run BEFORE dubbing so speech masters clone/convert
+    // directly from the video actor's real voice and lock lip-sync in post-video ADR.
     const referenceItems: StoryboardDerivedSourceItem[] = frames.map((frame) =>
       storyboardFrameSource(frame.shotId, frame.role),
     );
-    let speechLineId: string | undefined;
-    let speechMasterItemId: string | undefined;
-    if (usesDialogueAudio) {
-      const visibleDialogue = shot.speech.find(
-        (speech) =>
-          speech.kind === "dialogue" &&
-          speech.speaker_mode !== "offscreen" &&
-          Boolean(speech.text.trim()),
-      );
-      if (visibleDialogue) {
-        speechLineId = visibleDialogue.id;
-        speechMasterItemId = storyboardSpeechMasterItemID(
-          storyboard,
-          visibleDialogue,
-        );
-        dependencyItems.push({ type: "speech", id: speechMasterItemId });
-      }
-    }
     return {
       type: "shot" as const,
       visualContext: storyboardVisualContext(storyboard, storyboardShotMaterials(storyboard, shot)),
@@ -251,8 +237,6 @@ function storyboardShotVideoItems(
       shotDuration: captureDuration,
       requiredDurationValues,
       continuityAnchor: shot.continuity_anchor,
-      ...(speechLineId ? { speechLineId } : {}),
-      ...(speechMasterItemId ? { speechMasterItemId } : {}),
     };
   });
   if (storyboard.production_plan.output_target !== "shot_images") return videos;
@@ -350,6 +334,8 @@ function storyboardSpeechItems(storyboard: StoryboardDocument): StoryboardDerive
     id: string;
     title: string;
     voice: string;
+    instructions: string;
+    rate: number;
     kind: "dialogue" | "narration";
     characterId?: string;
     lines: NonNullable<StoryboardDerivedItem["masterLines"]>;
@@ -364,15 +350,16 @@ function storyboardSpeechItems(storyboard: StoryboardDocument): StoryboardDerive
       const text = speech.text.trim();
       if (!text) continue;
       const masterId = storyboardSpeechMasterItemID(storyboard, speech);
-      const isNarration = masterId === "master:narration" || voiceMode === "narration";
+      const isNarration = speech.kind === "narration" || voiceMode === "narration";
       let bucket = buckets.get(masterId);
       if (!bucket) {
         let title = "旁白配音母带";
         let voice = narratorVoice;
         let characterId: string | undefined;
+        let actor: StoryboardMaterial | undefined;
         if (!isNarration) {
           characterId = (speech.character_id || "").trim() || undefined;
-          const actor = characterId
+          actor = characterId
             ? storyboard.materials.find(
                 (material) =>
                   material.type === "character" && material.id === characterId,
@@ -382,8 +369,19 @@ function storyboardSpeechItems(storyboard: StoryboardDocument): StoryboardDerive
           title = `${label} 配音母带`;
           voice = (actor?.voice || "").trim() || narratorVoice;
         }
+        const settings = { ...storyboard.speech_settings, ...actor?.speech_settings, ...speech.speech_settings };
+        const defaultStyle =
+          storyboard.work_type === "reading"
+            ? "平稳阅读"
+            : storyboard.work_type === "drama" || storyboard.work_type === "short"
+              ? "情绪参考"
+              : "自然口语";
+        const style = settings.style || defaultStyle;
+        if (masterId.startsWith("master:line:")) title += " · " + speech.id;
         bucket = {
           id: masterId,
+          instructions: [style, settings.instructions?.trim()].filter(Boolean).join("\n"),
+          rate: settings.rate ?? 1,
           title,
           voice,
           kind: isNarration ? "narration" : "dialogue",
@@ -405,15 +403,29 @@ function storyboardSpeechItems(storyboard: StoryboardDocument): StoryboardDerive
 
   return order.map((masterId) => {
     const bucket = buckets.get(masterId)!;
+    const dependencyItems: StoryboardDerivedSourceItem[] = [];
+    if (bucket.kind === "dialogue" && storyboardProductionIncludesShotVideos(storyboard)) {
+      const seenShots = new Set<string>();
+      for (const line of bucket.lines) {
+        if (line.speakerMode === "offscreen" || !line.shotId || seenShots.has(line.shotId)) {
+          continue;
+        }
+        seenShots.add(line.shotId);
+        dependencyItems.push({ type: "shot", id: line.shotId });
+      }
+    }
     return {
       type: "speech",
       id: bucket.id,
       title: bucket.title,
       prompt: bucket.lines.map((line) => line.text).join("\n\n"),
+      ...(dependencyItems.length > 0 ? { dependencyItems } : {}),
       paramValues: {
         speechMode: "单人配音",
         language: "中文",
-        speed: "标准",
+        speed: "极速",
+        instructions: bucket.instructions,
+        rate: bucket.rate,
         ...(bucket.voice ? { voice: bucket.voice } : {}),
       },
       speechIds: bucket.lines.map((line) => line.lineId),

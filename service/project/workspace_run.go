@@ -723,6 +723,16 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	if err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
+	if ref := mapValue(node.StoryboardItem["bound_first_frame"]); canvasStoryboardItemType(node) == "shot_image" && ref != nil {
+		asset, content, err := resolveCanvasReference(ctx, projectID, canvasPromptReference{ReferenceType: canvasReferenceTypeAsset, ReferenceID: uint64Value(ref["asset_id"]), VersionID: uint64Value(ref["version_id"])})
+		if err != nil {
+			return nil, err
+		}
+		if len(botprotocol.ExtractPrimaryMediaURLs(content, botprotocol.MediaTypeImage)) == 0 {
+			return nil, fmt.Errorf("首帧资产缺少图片")
+		}
+		return canvasNodeRunPayload(req, run, node, nodeRunID, map[string]any{"status": "success", "output": content, "asset": asset}), nil
+	}
 	if err := validateCanvasChapterDependency(ctx, projectID, node, req.Canvas); err != nil {
 		return nil, err
 	}
@@ -742,12 +752,6 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	if err := validateCanvasStorySettingReferences(ctx, projectID, node, req.Canvas, nil, results); err != nil {
 		return nil, err
 	}
-	if err := applyCanvasStoryboardReferenceInput(ctx, projectID, input, node); err != nil {
-		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
-	}
-	if err := applyCanvasStoryboardLyricsSourceInput(ctx, projectID, req, input, node, previousOutput, results); err != nil {
-		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
-	}
 	if err := applyCanvasStorySettingInput(ctx, projectID, input, node, req.Canvas); err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
@@ -757,6 +761,12 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
 	if err := applyCanvasStoryboardVideoDurationOptions(ctx, input, node, req.Canvas); err != nil {
+		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
+	}
+	if err := applyCanvasStoryboardReferenceInput(ctx, projectID, input, node); err != nil {
+		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
+	}
+	if err := applyCanvasStoryboardLyricsSourceInput(ctx, projectID, req, input, node, previousOutput, results); err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
 	params := cloneInput(node.ParamValues)
@@ -791,12 +801,25 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	); err != nil {
 		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
+	mediaReferences, err = applyCanvasStoryboardDialogueVoiceReference(
+		ctx,
+		projectID,
+		req,
+		node,
+		results,
+		params,
+		mediaReferences,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
+	}
 	mediaReferences, err = applyCanvasStoryboardDialogueAudioInput(
 		ctx,
 		projectID,
 		req,
 		node,
 		results,
+		input,
 		params,
 		mediaReferences,
 	)
@@ -825,6 +848,19 @@ func (s WorkspaceService) runCanvasPowerNode(ctx context.Context, projectID uint
 	var result map[string]any
 	if node.storyboardSheetFrame != "" {
 		result = map[string]any{"status": teammodel.RunStatusSuccess, "output": map[string]any{"images": []string{node.storyboardSheetFrame}}}
+	} else if shouldRunCanvasStoryboardPerLineEmotionSpeech(node, params) {
+		result, err = s.runCanvasStoryboardEmotionDialogueSpeech(
+			ctx,
+			projectID,
+			req,
+			run,
+			node,
+			nodeRunID,
+			results,
+			input,
+			params,
+			mediaReferences,
+		)
 	} else {
 		result, err = s.runCanvasPowerRequests(
 			ctx,
@@ -2837,7 +2873,7 @@ func (s WorkspaceService) saveWorkspaceCanvasMaterial(ctx context.Context, proje
 	if err != nil {
 		return payload, fmt.Errorf("节点“%s”：%w", canvasRunNodeTitle(node), err)
 	}
-	payload, err = attachCanvasStoryboardReferences(payload, node)
+	payload, err = attachCanvasStoryboardReferences(ctx, projectID, payload, node)
 	if err != nil {
 		return payload, err
 	}

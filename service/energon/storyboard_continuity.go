@@ -14,6 +14,10 @@ const storyboardActionContinuityPrompt = `
 - before 是完整起拍状态，普通切镜必须原文承接该素材上一次的结果。未变化可整条省略并继承；首次建立状态且没有动作时 after 与 action 同时留空。有变化时 after 必须是完整结果，保留未变的部分，不只写变化项；action 写实际可见的动作。有多段动作就按发生顺序写；一次动作影响多项素材时复用同一句 action。真正跳时须重新建立当时状态，不用跳时省略观众必须看到的行动。
 - 构图只写机位、景别、焦点与遮挡，不另设人物或物件状态。涉及位置、接触、持物或道具形态的动作只在 facts 安排一次。action_cues 写这些动作的速度、收势、先后，以及不改变既定状态的可见表演和现场声，不另编一套物理动作；已经完成的动作只保留结果。素材只描述稳定外观，不预设镜头某一刻的开合、站位或动作。`
 
+func storyboardRequiresIndependentShots(workType string) bool {
+	return workType == botmodel.StoryboardWorkTypeMashup
+}
+
 func storyboardTracksContinuity(workType string) bool {
 	return botmodel.StoryboardUsesSceneTimeline(workType)
 }

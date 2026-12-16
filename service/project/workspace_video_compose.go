@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 
+	botmodel "github.com/dever-package/bot/model/energon"
 	assetservice "github.com/dever-package/bot/service/asset"
 	energonservice "github.com/dever-package/bot/service/energon"
 	energoninput "github.com/dever-package/bot/service/energon/input"
@@ -60,6 +61,33 @@ func refreshCanvasVideoCompositionReferences(
 	document, _ := findWorkspaceDocument(firstPresent(valueAtPath(source, "asset", "version", "content"), source["result_output"], source["resultOutput"], valueAtPath(source, "result", "output"), valueAtPath(source, "result_ref", "output")), storyboardType, storyboardWrapperKeys[:])
 	shots := canvasVideoCompositionItemsByID(document["shots"])
 	composition := cloneInput(raw)
+	audioFirst := botmodel.StoryboardUsesAudioFirst(textValue(document["work_type"]))
+	if audioFirst {
+		settings := cloneInput(mapValue(composition["settings"]))
+		if _, ok := settings["target_resolution"]; !ok {
+			settings["target_resolution"] = "1080p"
+		}
+		if _, ok := settings["quality_preset"]; !ok {
+			settings["quality_preset"] = "broadcast"
+		}
+		composition["settings"] = settings
+		if _, ok := composition["broadcast_audio"]; !ok {
+			composition["broadcast_audio"] = true
+		}
+		if _, ok := composition["preserve_ambience"]; !ok {
+			composition["preserve_ambience"] = true
+		}
+		for _, key := range []string{"packaging", "sfx_cues"} {
+			if v, ok := document[key]; ok && composition[key] == nil {
+				if key == "packaging" &&
+					canvasStoryboardSuppressesMVLyricsPackaging(document) &&
+					strings.EqualFold(textValue(mapValue(v)["template"]), "mv_lyrics") {
+					continue
+				}
+				composition[key] = v
+			}
+		}
+	}
 	rawClips := sliceValue(raw["clips"])
 	clips := make([]any, 0, len(rawClips))
 	for _, value := range rawClips {
@@ -92,6 +120,33 @@ func refreshCanvasVideoCompositionReferences(
 		}
 
 		shot := shots[clipID]
+		if audioFirst {
+			edit := mapValue(shot["edit"])
+			for _, key := range []string{"flash_in", "color_grade"} {
+				if v, ok := edit[key]; ok && clip[key] == nil {
+					clip[key] = v
+				}
+			}
+			if gain, ok := edit["ambience_gain"]; ok && firstPresent(clip["original_volume"], clip["originalVolume"]) == nil {
+				clip["original_volume"] = gain
+			}
+			var nextShot map[string]any
+			if nextIndex := len(clips) + 1; nextIndex < len(rawClips) {
+				nextShot = shots[textValue(mapValue(rawClips[nextIndex])["id"])]
+			}
+			if firstPresent(clip["transition_to_next"], clip["transitionToNext"]) == nil {
+				if transition := canvasAudioFirstClipTransition(document, shot, nextShot, edit); transition != nil {
+					clip["transition_to_next"] = transition
+				}
+			}
+			if shot["duration_sec"] != nil && clip["duration"] == nil {
+				clip["duration"] = shot["duration_sec"]
+				transition := mapValue(firstPresent(clip["transition_to_next"], clip["transitionToNext"]))
+				if kind := textValue(transition["type"]); len(clips)+1 < len(rawClips) && kind != "" && kind != "none" {
+					clip["duration"] = canvasFloat64Value(shot["duration_sec"]) + canvasFloat64Value(firstPresent(transition["duration_ms"], transition["durationMs"]))/1000
+				}
+			}
+		}
 		expectedDuration := baselineClip["duration"]
 		if len(baselineClips) == 0 {
 			expectedDuration = shot["duration"]
@@ -140,6 +195,29 @@ func refreshCanvasVideoCompositionReferences(
 	}
 	composition["clips"] = clips
 	rawTracks := sliceValue(firstPresent(raw["audio_tracks"], raw["audioTracks"]))
+	if audioFirst {
+		for _, value := range sliceValue(document["references"]) {
+			ref := mapValue(value)
+			if ref["purpose"] != botmodel.StoryboardReferencePurposeSoundtrack {
+				continue
+			}
+			found := false
+			for _, v := range rawTracks {
+				if uint64Value(mapValue(mapValue(v)["audio"])["asset_id"]) == uint64Value(ref["asset_id"]) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				kind := "narration"
+				if document["work_type"] == botmodel.StoryboardWorkTypeMV {
+					kind = "music"
+				}
+				rawTracks = append(rawTracks, map[string]any{"id": "master-" + textValue(ref["key"]), "audio": ref, "kind": kind, "volume": 1, "fit": "trim", "source_start": canvasFloat64Value(document[botmodel.StoryboardRangeStartMSKey]) / 1000})
+			}
+			break
+		}
+	}
 	if len(rawTracks) > 0 {
 		baselineTracks := canvasVideoCompositionItemsByID(firstPresent(baseline["audio_tracks"], baseline["audioTracks"]))
 		tracks := make([]any, 0, len(rawTracks))
@@ -183,6 +261,86 @@ func refreshCanvasVideoCompositionReferences(
 	return composition
 }
 
+func canvasAudioFirstClipTransition(document, shot, nextShot, edit map[string]any) map[string]any {
+	typ := textValue(edit["transition_type"])
+	hasExplicit := typ != "" && typ != botprotocol.VideoTransitionNone
+	if nextShot == nil {
+		if hasExplicit {
+			return map[string]any{"type": typ, "duration_ms": edit["transition_duration_ms"]}
+		}
+		return nil
+	}
+	hasTimeJump := strings.TrimSpace(textValue(valueAtPath(nextShot, "continuity_state", "time_jump"))) != ""
+	continues := boolValue(nextShot["continue_previous"]) && !hasTimeJump
+	matches := boolValue(nextShot["match_previous"]) && !hasTimeJump
+	if continues {
+		return map[string]any{
+			"type":                  botprotocol.VideoTransitionNone,
+			"duration_ms":           0,
+			"match_color":           true,
+			"seamless_continuation": true,
+		}
+	}
+	if hasExplicit {
+		transition := map[string]any{"type": typ, "duration_ms": edit["transition_duration_ms"]}
+		if matches {
+			transition["match_color"] = true
+		}
+		return transition
+	}
+	if matches {
+		return map[string]any{
+			"type":        botprotocol.VideoTransitionNone,
+			"duration_ms": 0,
+			"match_color": true,
+		}
+	}
+	if textValue(document["work_type"]) != botmodel.StoryboardWorkTypeMashup &&
+		canvasStoryboardShotSceneChanged(document, shot, nextShot) {
+		return map[string]any{"type": "crossfade", "duration_ms": 350}
+	}
+	return nil
+}
+
+func canvasStoryboardShotSceneChanged(document, currentShot, nextShot map[string]any) bool {
+	if document == nil || currentShot == nil || nextShot == nil {
+		return false
+	}
+	sceneIDs := map[string]bool{}
+	for _, raw := range sliceValue(document["materials"]) {
+		material := mapValue(raw)
+		if textValue(material["type"]) == "scene" {
+			if id := textValue(material["id"]); id != "" {
+				sceneIDs[id] = true
+			}
+		}
+	}
+	if len(sceneIDs) == 0 {
+		return false
+	}
+	currentScenes := map[string]bool{}
+	for _, id := range canvasStringList(currentShot["material_ids"]) {
+		if sceneIDs[id] {
+			currentScenes[id] = true
+		}
+	}
+	nextScenes := map[string]bool{}
+	for _, id := range canvasStringList(nextShot["material_ids"]) {
+		if sceneIDs[id] {
+			nextScenes[id] = true
+		}
+	}
+	if len(currentScenes) == 0 || len(nextScenes) == 0 {
+		return false
+	}
+	for id := range currentScenes {
+		if nextScenes[id] {
+			return false
+		}
+	}
+	return true
+}
+
 // Project the incoming shot's sound plan onto the outgoing clip after manual edits and reordering.
 func applyStoryboardAudioCuts(clips, audioTracks []any, document map[string]any, baselineRows []any) {
 	baseline := canvasVideoCompositionItemsByID(baselineRows)
@@ -208,6 +366,9 @@ func applyStoryboardAudioCuts(clips, audioTracks []any, document map[string]any,
 		prior, generated := baseline[id]
 		transition := firstPresent(clip["transition_to_next"], clip["transitionToNext"])
 		old := firstPresent(prior["transition_to_next"], prior["transitionToNext"])
+		if kind := textValue(mapValue(transition)["type"]); kind != "" && kind != botprotocol.VideoTransitionNone {
+			continue
+		}
 		if baselineRows != nil && (!generated || !reflect.DeepEqual(transition, old)) {
 			continue
 		}
@@ -254,7 +415,11 @@ func applyStoryboardAudioCuts(clips, audioTracks []any, document map[string]any,
 		if continues {
 			cut["seamless_continuation"] = true
 		}
-		if !nativePair || textValue(valueAtPath(document, "production_plan", "voice_mode")) != storyboardProductionNative ||
+		voiceMode := textValue(valueAtPath(document, "production_plan", "voice_mode"))
+		workType, _ := botmodel.NormalizeStoryboardWorkType(textValue(document["work_type"]))
+		preservesClipAudio := workType != botmodel.StoryboardWorkTypeMV &&
+			(voiceMode == storyboardProductionNative || voiceMode == storyboardProductionOff)
+		if !nativePair || !preservesClipAudio ||
 			(!continues && !boolValue(incoming["match_previous"])) || textValue(valueAtPath(incoming, "continuity_state", "time_jump")) != "" {
 			continue
 		}
@@ -468,9 +633,13 @@ func resolveCanvasVideoComposition(
 		return nil, err
 	}
 	return map[string]any{
-		"version":      canvasVideoCompositionVersion,
-		"clips":        clips,
-		"audio_tracks": audioTracks,
+		"version":           canvasVideoCompositionVersion,
+		"clips":             clips,
+		"audio_tracks":      audioTracks,
+		"packaging":         raw["packaging"],
+		"sfx_cues":          raw["sfx_cues"],
+		"broadcast_audio":   raw["broadcast_audio"],
+		"preserve_ambience": raw["preserve_ambience"],
 		"settings": resolveCanvasVideoCompositionSettings(
 			mapValue(raw["settings"]),
 		),
@@ -610,6 +779,8 @@ func resolveCanvasVideoClip(
 		"id":                     textValue(raw["id"]),
 		"title":                  firstText(raw["title"], label),
 		"visual_video":           visualVideo,
+		"flash_in":               raw["flash_in"],
+		"color_grade":            raw["color_grade"],
 		"duration":               duration,
 		"source_start":           canvasFloat64Value(firstPresent(raw["source_start"], raw["sourceStart"])),
 		"original_volume":        boundedCanvasVolume(firstPresent(raw["original_volume"], raw["originalVolume"]), 1),
@@ -854,8 +1025,10 @@ func resolveCanvasVideoTransition(label string, raw map[string]any) (map[string]
 
 func resolveCanvasVideoCompositionSettings(raw map[string]any) map[string]any {
 	return map[string]any{
-		"resolution": firstText(raw["resolution"], "auto"),
-		"fps":        firstPresent(raw["fps"], 0),
+		"resolution":        firstText(raw["resolution"], "auto"),
+		"target_resolution": raw["target_resolution"],
+		"quality_preset":    raw["quality_preset"],
+		"fps":               firstPresent(raw["fps"], 0),
 	}
 }
 

@@ -441,6 +441,9 @@ func (s WorkspaceService) preflightCanvasStoryboardFrame(
 			return nil, fmt.Errorf("“%s”预检失败：%w", canvasRunNodeTitle(node), err)
 		}
 		input := mergeCanvasPromptInput(req.Input, nil, node.ComposerPrompt)
+		if err := applyCanvasStoryboardVideoDurationOptions(ctx, input, node, req.Canvas); err != nil {
+			return nil, fmt.Errorf("“%s”预检失败：%w", canvasRunNodeTitle(node), err)
+		}
 		if err := applyCanvasStoryboardReferenceInput(ctx, projectID, input, node); err != nil {
 			return nil, fmt.Errorf("“%s”预检失败：%w", canvasRunNodeTitle(node), err)
 		}
@@ -679,6 +682,26 @@ func selectCanvasStoryboardFrameNodes(nodes []canvasRunNode, currentResults map[
 	for _, node := range nodes {
 		if !currentResults[node.ID] {
 			selected[node.ID] = true
+		}
+	}
+	// If an upstream node (e.g., a shot video) is scheduled to run in this frame execution,
+	// also schedule any dependent frame node (e.g., post-video dialogue speech masters or
+	// video composition) so it regenerates against the new upstream output instead of reusing
+	// stale assets from an earlier take.
+	changed := true
+	for changed {
+		changed = false
+		for _, node := range nodes {
+			if selected[node.ID] {
+				continue
+			}
+			for _, srcID := range canvasStoryboardSourceIDs(node) {
+				if selected[srcID] {
+					selected[node.ID] = true
+					changed = true
+					break
+				}
+			}
 		}
 	}
 	return selected

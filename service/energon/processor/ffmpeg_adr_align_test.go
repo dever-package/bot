@@ -2,6 +2,7 @@ package processor
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +118,278 @@ func TestLiveWhisperSliceAndADRAlignment(t *testing.T) {
 	}
 	if info, err := os.Stat(adr.OutputWAV); err != nil || info.Size() < 10000 {
 		t.Fatalf("expected valid ADR output WAV, got %v / %v", info, err)
+	}
+}
+
+func TestADRClauseTiming(t *testing.T) {
+	// Natural speed (1.0x) must be preserved when clauses fit within the shot window.
+	natural := []ADRClause{
+		{TTSStart: 0.0, TTSEnd: 1.19, MuseStart: 1.72, MuseEnd: 2.80, ADRStart: 1.72},
+		{TTSStart: 1.19, TTSEnd: 2.45, MuseStart: 2.91, MuseEnd: 4.10, ADRStart: 2.91},
+	}
+	if err := fitADRClauseTiming(natural, 6.0); err != nil {
+		t.Fatal(err)
+	}
+	if natural[0].Atempo != 1 || natural[1].Atempo != 1 {
+		t.Fatalf("expected natural 1.0x speed without forced tempo, got %+v", natural)
+	}
+	if natural[0].ADRStart != 1.72 || natural[1].ADRStart < 2.91 {
+		t.Fatalf("expected clauses locked to onset without overlap, got %+v", natural)
+	}
+
+	// Protective gentle tempo (<= 1.18x) only when a clause would overflow clipDur.
+	clauses := []ADRClause{
+		{TTSEnd: 0.34, MuseEnd: 0.31},
+		{TTSStart: 1.0, TTSEnd: 2.2, MuseStart: 1.0, ADRStart: 1.0, MuseEnd: 2.0},
+	}
+	if err := fitADRClauseTiming(clauses, 2.05); err != nil {
+		t.Fatal(err)
+	}
+	if clauses[0].Atempo != 1 || clauses[1].ADRStart < 0.92 || clauses[1].ADREnd > 2.051 || clauses[1].Atempo > adrHardMaxTempo {
+		t.Fatalf("unexpected protective timing: %+v", clauses)
+	}
+
+	// Severe overflow exceeding clipDur must fail cleanly rather than rushing above 1.18x.
+	tooShort := []ADRClause{
+		{TTSEnd: 0.34, MuseEnd: 0.31},
+		{TTSStart: 1.0, TTSEnd: 2.2, MuseStart: 1.0, ADRStart: 1.0, MuseEnd: 1.7},
+	}
+	if err := fitADRClauseTiming(tooShort, 1.7); err == nil {
+		t.Fatal("accepted over-compressed final line exceeding hard max tempo")
+	}
+
+	// Long clause 0 colliding heavily into clause 1 must fail rather than overlap or rush wildly.
+	overlap := []ADRClause{
+		{TTSEnd: 1.6, MuseStart: 0, MuseEnd: 0.8},
+		{TTSStart: 1, TTSEnd: 2.2, MuseStart: 1, ADRStart: 1, MuseEnd: 2},
+	}
+	if err := fitADRClauseTiming(overlap, 3); err == nil {
+		t.Fatal("accepted severe overlap with next line")
+	}
+}
+
+func TestSeparateADRBackgroundPreservesOutsideAndRestoresRoomTone(t *testing.T) {
+	const sr = 24000
+	const dur = 4.0
+	n := int(sr * dur)
+	orig := make([]float32, n)
+	vocal := make([]float32, n)
+
+	// Deterministic ambient room bed across the full clip (~ -41 dB broadband)
+	// plus strong 440Hz + 880Hz vocal tone strictly inside [1.2s, 2.6s].
+	state := uint32(2107)
+	nextRand := func() float64 {
+		state = state*1664525 + 1013904223
+		return (float64(state>>8)/float64(1<<24))*2.0 - 1.0
+	}
+	for i := 0; i < n; i++ {
+		sec := float64(i) / float64(sr)
+		amb := 0.015 * nextRand()
+		voice := 0.0
+		if sec >= 1.2 && sec <= 2.6 {
+			voice = 0.25*math.Sin(2*math.Pi*440*sec) + 0.12*math.Sin(2*math.Pi*880*sec)
+		}
+		vocal[i] = float32(voice)
+		orig[i] = float32(amb + voice)
+	}
+
+	bed := separateADRBackgroundSamples(orig, vocal, sr, 1.15, 2.65)
+	if len(bed) != n {
+		t.Fatalf("expected %d samples, got %d", n, len(bed))
+	}
+	// 1. Outside [1.15, 2.65] must be bit-for-bit identical to original audio.
+	for i := 0; i < int(1.10*sr); i++ {
+		if bed[i] != orig[i] {
+			t.Fatalf("non-speech sample %d modified: orig=%v bed=%v", i, orig[i], bed[i])
+		}
+	}
+	for i := int(2.70 * sr); i < n; i++ {
+		if bed[i] != orig[i] {
+			t.Fatalf("post-speech sample %d modified: orig=%v bed=%v", i, orig[i], bed[i])
+		}
+	}
+	// 2. Inside speech window [1.4, 2.4]: vocal energy removed and ambience stays continuous (no -85dB collapse).
+	rmsDB := func(s []float32, a, b float64) float64 {
+		i0, i1 := int(a*sr), int(b*sr)
+		var sum float64
+		for i := i0; i < i1; i++ {
+			v := float64(s[i])
+			sum += v * v
+		}
+		return 10 * math.Log10(sum/float64(i1-i0)+1e-11)
+	}
+	outDB := rmsDB(orig, 0.2, 1.0)
+	origSpeechDB := rmsDB(orig, 1.4, 2.4)
+	bedSpeechDB := rmsDB(bed, 1.4, 2.4)
+	if bedSpeechDB > origSpeechDB-12.0 {
+		t.Fatalf("expected strong vocal suppression inside speech window: orig=%.1fdB bed=%.1fdB", origSpeechDB, bedSpeechDB)
+	}
+	if bedSpeechDB < outDB-6.0 {
+		t.Fatalf("background collapsed during speech window: outside=%.1fdB bed_inside=%.1fdB", outDB, bedSpeechDB)
+	}
+}
+
+func TestLiveADRContinuation(t *testing.T) {
+	const job = "/dm/service/project/video/jobs/20261207-xiangqin-fansha/"
+	video := job + "raw/shots/shot_02_man.mp4"
+	voice := job + "work/audio_v2/line_02_man_v2.wav"
+	for _, path := range []string{video, voice} {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			t.Skip("benchmark asset not present")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	composition := ffmpegComposition{StoryboardVoiceTiming: true, Clips: []ffmpegCompositionClip{
+		{VisualVideo: video, Duration: 8, ADRAlign: true,
+			TransitionToNext: ffmpegCompositionTransition{SeamlessContinuation: true},
+			SpeechTracks:     []ffmpegCompositionSpeech{{ID: "s02", Audio: voice, Kind: "dialogue", Text: "姑娘，我这人直爽，年薪百万，婚后你辞职在家照顾我妈就行。"}}},
+		{VisualVideo: video, Duration: 1},
+	}}
+	cache := newFFmpegProbeCache("ffprobe")
+	if err := prepareFFmpegDialogueADR(ctx, t.TempDir(), cache, &composition); err != nil {
+		t.Fatal(err)
+	}
+	if err := planFFmpegStoryboardSpeech(ctx, cache, &composition); err != nil {
+		t.Fatal(err)
+	}
+	clip := composition.Clips[0]
+	track := clip.SpeechTracks[0]
+	if clip.SourceStart != 0 || clip.Duration != 8 || track.Audio == voice || track.SourceStart != 0 || track.Tempo != 1 {
+		t.Fatalf("continuation changed: start=%v duration=%v audio start=%v tempo=%v", clip.SourceStart, clip.Duration, track.SourceStart, track.Tempo)
+	}
+}
+
+func TestFitADRClauseTimingLocksMouthStartAndFitsFastBurst(t *testing.T) {
+	// Clauses stay locked to MuseStart at natural 1.0x speed when they fit without overlapping.
+	clauses := []ADRClause{
+		{Index: 0, TTSStart: 0.02, TTSEnd: 0.80, MuseStart: 1.12, MuseEnd: 1.73, ADRStart: 1.12},
+		{Index: 1, TTSStart: 1.66, TTSEnd: 2.28, MuseStart: 2.62, MuseEnd: 3.10, ADRStart: 2.62},
+		{Index: 2, TTSStart: 2.28, TTSEnd: 3.07, MuseStart: 3.30, MuseEnd: 3.97, ADRStart: 3.30},
+	}
+	if err := fitADRClauseTiming(clauses, 5.0); err != nil {
+		t.Fatalf("expected lip-locked fit, got error: %v", err)
+	}
+	for i, c := range clauses {
+		if c.Atempo < adrDefaultMinTempo-1e-4 || c.Atempo > adrHardMaxTempo+1e-4 {
+			t.Fatalf("clause %d tempo %.3f out of bounds", i, c.Atempo)
+		}
+		if c.ADRStart < c.MuseStart-0.085 {
+			t.Fatalf("clause %d shifted too early before mouth open: muse=%.3f adr=%.3f", i, c.MuseStart, c.ADRStart)
+		}
+		if c.ADREnd > 5.0+1e-4 {
+			t.Fatalf("clause %d end %.3f exceeds clip duration 5.0", i, c.ADREnd)
+		}
+		if i > 0 && c.ADRStart < clauses[i-1].ADREnd+0.014 {
+			t.Fatalf("clause %d start %.3f overlaps previous end %.3f", i, c.ADRStart, clauses[i-1].ADREnd)
+		}
+	}
+
+	// Impossible dialogue far exceeding clip remaining window must fail cleanly.
+	impossible := []ADRClause{
+		{Index: 0, TTSStart: 0.0, TTSEnd: 4.5, MuseStart: 2.5, MuseEnd: 4.5, ADRStart: 2.5},
+	}
+	if err := fitADRClauseTiming(impossible, 6.0); err == nil {
+		t.Fatal("expected impossible 4.5s line in 3.5s remaining clip window to fail")
+	}
+}
+
+func TestADRRefineTTSSliceIgnoresDistantLeadingAndTrailingBreath(t *testing.T) {
+	// 8.0s TTS clip where actual speech is at 5.18-6.34s, with a -32dB breath spike at 0.18s
+	// and a -33dB click at 7.80s (reproducing x_vector_only leading silence behavior).
+	env := make([]adrEnvelopeFrame, 400)
+	for i := range env {
+		sec := float64(i) * 0.02
+		db := -65.0
+		if sec >= 0.16 && sec <= 0.22 {
+			db = -32.0
+		} else if sec >= 5.16 && sec <= 6.36 {
+			db = -18.0
+		} else if sec >= 7.78 && sec <= 7.82 {
+			db = -33.0
+		}
+		env[i] = adrEnvelopeFrame{Time: sec, DB: db}
+	}
+	ttsChars := []adrCharSpan{
+		{Char: '太', Start: 5.18, End: 5.38},
+		{Char: '阳', Start: 5.38, End: 5.58},
+		{Char: '出', Start: 5.58, End: 5.88},
+		{Char: '来', Start: 5.88, End: 6.12},
+		{Char: '了', Start: 6.12, End: 6.34},
+	}
+	ts, te := adrRefineTTSSlice(env, ttsChars, 0, len(ttsChars)-1, 8.0)
+	if ts < 4.90 || ts > 5.20 {
+		t.Fatalf("expected ts near 5.14s (ignoring 0.18s breath), got %.3fs", ts)
+	}
+	if te < 6.34 || te > 6.55 {
+		t.Fatalf("expected te near 6.39s (ignoring 7.80s click), got %.3fs", te)
+	}
+
+	// Reproduces real x2_d2.wav: 4.5s of -16dB leading noise + -29dB bridge before -10dB speech at 5.30s.
+	for i := range env {
+		sec := float64(i) * 0.02
+		db := -65.0
+		if sec >= 0.20 && sec < 4.70 {
+			db = -16.0
+		} else if sec >= 4.70 && sec < 5.30 {
+			db = -29.0
+		} else if sec >= 5.30 && sec <= 6.34 {
+			db = -10.0
+		}
+		env[i] = adrEnvelopeFrame{Time: sec, DB: db}
+	}
+	ts2, te2 := adrRefineTTSSlice(env, ttsChars, 0, len(ttsChars)-1, 8.0)
+	if ts2 < 5.15 || ts2 > 5.35 {
+		t.Fatalf("expected ts2 near 5.28s (ignoring 0.20-4.70s noise + -29dB bridge), got %.3fs", ts2)
+	}
+	if te2 < 6.34 || te2 > 6.50 {
+		t.Fatalf("expected te2 near 6.37s, got %.3fs", te2)
+	}
+}
+
+func TestADRRefineTTSSlicePreservesTailWhenWhisperWordsTruncate(t *testing.T) {
+	// Reproduces real Whisper large-v3-turbo UTF-8 split truncation on v2_d2.wav (5.152s):
+	// words[] stopped at 4.08s even though active TTS speech continues to 5.12s.
+	const ttsDur = 5.152
+	env := make([]adrEnvelopeFrame, 258)
+	for i := range env {
+		sec := float64(i) * 0.02
+		db := -70.0
+		if sec >= 0.04 && sec <= 2.46 {
+			db = -18.0
+		} else if sec >= 2.86 && sec <= 5.12 {
+			db = -17.0
+		}
+		env[i] = adrEnvelopeFrame{Time: sec, DB: db}
+	}
+	ttsChars := []adrCharSpan{
+		{Char: '哥', Start: 0.20, End: 0.32, WordID: 0},
+		{Char: '紧', Start: 2.28, End: 2.46, WordID: 1},
+		{Char: '要', Start: 2.90, End: 3.04, WordID: 2},
+		{Char: '疗', Start: 3.86, End: 4.08, WordID: 3},
+	}
+
+	ts0, _ := adrRefineTTSSlice(env, ttsChars, 0, 1, ttsDur)
+	if ts0 > 0.05 {
+		t.Fatalf("expected leading speech before truncated first word to be preserved, got ts0=%.3f", ts0)
+	}
+	tsLast, teLast := adrRefineTTSSlice(env, ttsChars, 2, 3, ttsDur)
+	if tsLast < 2.75 || tsLast > 2.92 {
+		t.Fatalf("unexpected last clause start %.3f", tsLast)
+	}
+	if teLast < 5.10 || teLast > ttsDur+1e-6 {
+		t.Fatalf("expected truncated Whisper tail (4.08..5.12s) to be preserved, got teLast=%.3f", teLast)
+	}
+}
+
+func TestWhisperTranscriptHasCorruptWords(t *testing.T) {
+	if !whisperTranscriptHasCorruptWords(WhisperTranscript{Text: "爸,明天一早动手术\ufffd还差两万"}) {
+		t.Fatal("expected U+FFFD in transcript text to be detected")
+	}
+	if !whisperTranscriptHasCorruptWords(WhisperTranscript{Segments: []WhisperSegment{{Text: "保守治疗\ufffd别折腾"}}}) {
+		t.Fatal("expected U+FFFD in segment text to be detected")
+	}
+	if whisperTranscriptHasCorruptWords(WhisperTranscript{Text: "爸明天一早动手术还差两万"}) {
+		t.Fatal("unexpected corrupt flag on clean transcript")
 	}
 }

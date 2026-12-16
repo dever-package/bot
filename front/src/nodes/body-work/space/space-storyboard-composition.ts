@@ -1,8 +1,9 @@
 import {
   parseStoryboardOutput,
   isStoryboardConfirmed,
+  storyboardUsesAudioFirst,
   storyboardProductionIncludesVoice,
-  storyboardProductionUsesNativeAudio,
+  storyboardProductionPreservesClipAudio,
   storyboardUsesSoundtrackOnlyAudio,
   storyboardNarrationSpeech,
   storyboardSoundLeadMs,
@@ -86,7 +87,12 @@ export function storyboardVideoComposition(input: {
     }),
   );
   // 自动结果和基线经过同一归一化，避免保存后的数值变化被误判成人工编辑。
+  const audioFirst = storyboardUsesAudioFirst(input.storyboard.work_type);
   const generated = normalizeVideoComposition({
+    broadcast_audio:input.current?.broadcast_audio ?? (audioFirst || undefined),
+    preserve_ambience:input.current?.preserve_ambience ?? (audioFirst || undefined),
+    packaging:defaultStoryboardCompositionPackaging(input.storyboard, audioFirst),
+    sfx_cues:input.storyboard.sfx_cues ?? (audioFirst ? [] : undefined),
     version: 3,
     clips: fitStoryboardTimeline(
       generatedClips,
@@ -96,7 +102,7 @@ export function storyboardVideoComposition(input: {
       ...storyboardSoundtrackTracks(input.storyboard),
       ...storyboardNarrationTracks(input.storyboard, input.sourceNodeId, input.nodes),
     ],
-    settings: input.current?.settings || { resolution: "auto", fps: 0 },
+    settings: {resolution:"auto",fps:0,...(audioFirst ? {target_resolution:"1080p",quality_preset:"broadcast"}:{}),...input.current?.settings},
   }) as CanvasVideoComposition;
   const baseline = input.current?.storyboardBaseline;
   const soundtrackOnly = storyboardUsesSoundtrackOnlyAudio(input.storyboard);
@@ -131,13 +137,16 @@ export function storyboardVideoComposition(input: {
     if (!generatedClip) return;
     const current = currentClips.get(clip.id);
     const old = oldClips.get(clip.id);
-    const transition = storyboardAudioCut(input.storyboard, positions.get(clip.id)!, clip, clips[i + 1], audioTracks.some(track => track.kind !== "music"));
+    const transition = audioFirst
+      ? storyboardAudioFirstTransition(input.storyboard, positions.get(clip.id)!, clips[i + 1]?.id, generatedClip.transitionToNext)
+      : storyboardAudioCut(input.storyboard, positions.get(clip.id)!, clip, clips[i + 1], audioTracks.some(track => track.kind !== "music"));
     const manual = current && old && JSON.stringify(current.transitionToNext) !== JSON.stringify(old.transitionToNext);
     generatedClip.transitionToNext = transition;
     clip.transitionToNext = manual ? current.transitionToNext : transition;
   });
   return {
     ...generated,
+    ...Object.fromEntries((["packaging","sfx_cues"] as const).filter(key => input.current?.[key] !== undefined && JSON.stringify(input.current[key]) !== JSON.stringify(baseline?.[key])).map(key => [key,input.current?.[key]])),
     clips: soundtrackOnly
       ? clips.map((clip) => ({
           ...clip,
@@ -152,10 +161,87 @@ export function storyboardVideoComposition(input: {
           .map((track) => ({ ...track, volume: 1, kind: "music" as const }))
       : audioTracks,
     storyboardBaseline: {
+      packaging:generated.packaging, sfx_cues:generated.sfx_cues,
       clips: generated.clips.map(finalizeStoryboardVideoClip),
       audioTracks: generated.audioTracks,
     },
   };
+}
+
+function defaultStoryboardCompositionPackaging(
+  storyboard: StoryboardDocument,
+  audioFirst: boolean,
+): CanvasVideoComposition["packaging"] {
+  if (!audioFirst) {
+    return storyboard.packaging;
+  }
+  const suppressMVLyrics =
+    storyboard.work_type === "mv" &&
+    storyboard.production_plan?.subtitle_mode !== "auto";
+  if (suppressMVLyrics) {
+    if (storyboard.packaging && storyboard.packaging.template !== "mv_lyrics") {
+      return storyboard.packaging;
+    }
+    return { template: "none", props: {} };
+  }
+  if (storyboard.packaging) {
+    return storyboard.packaging;
+  }
+  const template =
+    storyboard.work_type === "short_video" || storyboard.work_type === "mashup"
+      ? "xhs_lifestyle"
+      : storyboard.work_type === "promo"
+        ? "variety_promo"
+        : "mv_lyrics";
+  return { template, props: {} };
+}
+
+function storyboardAudioFirstTransition(
+  storyboard: StoryboardDocument,
+  index: number,
+  nextId: string | undefined,
+  authored: VideoComposeClip["transitionToNext"],
+): VideoComposeClip["transitionToNext"] {
+  const incoming = storyboard.shots[index + 1];
+  if (!nextId || !incoming || nextId !== incoming.id) {
+    return authored;
+  }
+  const hasExplicitTransition = authored.type !== "none" || authored.durationMs > 0;
+  const hasTimeJump = Boolean(incoming.continuity_state?.time_jump?.trim());
+  const continues = Boolean(incoming.continue_previous) && !hasTimeJump;
+  const matches = Boolean(incoming.match_previous) && !hasTimeJump;
+  if (continues || matches) {
+    const base: VideoComposeClip["transitionToNext"] = continues
+      ? { type: "none", durationMs: 0, matchColor: true, seamlessContinuation: true }
+      : { ...authored, matchColor: true };
+    return base;
+  }
+  if (
+    !hasExplicitTransition &&
+    storyboard.work_type !== "mashup" &&
+    storyboardShotsChangedScene(storyboard, storyboard.shots[index], incoming)
+  ) {
+    return { type: "crossfade", durationMs: 350 };
+  }
+  return authored;
+}
+
+function storyboardShotsChangedScene(
+  storyboard: StoryboardDocument,
+  currentShot: StoryboardShot | undefined,
+  nextShot: StoryboardShot | undefined,
+): boolean {
+  if (!currentShot || !nextShot) return false;
+  const sceneIds = new Set(
+    storyboard.materials
+      .filter((material) => material.type === "scene")
+      .map((material) => material.id),
+  );
+  if (sceneIds.size === 0) return false;
+  const currentScenes = currentShot.material_ids.filter((id) => sceneIds.has(id));
+  const nextScenes = nextShot.material_ids.filter((id) => sceneIds.has(id));
+  if (currentScenes.length === 0 || nextScenes.length === 0) return false;
+  return !currentScenes.some((id) => nextScenes.includes(id));
 }
 
 function storyboardAudioCut(storyboard: StoryboardDocument, index: number, clip: VideoComposeClip, next: VideoComposeClip | undefined, hasExternalVoice: boolean): VideoComposeClip["transitionToNext"] {
@@ -164,7 +250,7 @@ function storyboardAudioCut(storyboard: StoryboardDocument, index: number, clip:
   if (!next || next.id !== incoming?.id) return cut;
   if ((incoming.continue_previous || incoming.match_previous) && !incoming.continuity_state?.time_jump) cut.matchColor = true;
   if (incoming.continue_previous) cut.seamlessContinuation = true;
-  if (!storyboardProductionUsesNativeAudio(storyboard) || hasExternalVoice ||
+  if (!storyboardProductionPreservesClipAudio(storyboard) || hasExternalVoice ||
       (!incoming.match_previous && !incoming.continue_previous) || incoming.continuity_state?.time_jump) return cut;
   if ([clip, next].some(item => item.duration < 1 || item.sourceStart || item.originalVolume <= 0 || item.adrAlign || item.speechTracks.length ||
       videoComposeMediaReferenceKey(item.visualVideo) !== videoComposeMediaReferenceKey(item.originalAudioSource))) return cut;
@@ -192,6 +278,8 @@ function mergeStoryboardVideoClip(
     "visualVideo",
     "originalAudioSource",
     "sourceStart",
+    "flash_in",
+    "color_grade",
     "duration",
     "originalVolume",
     "useOriginalVideo",
@@ -296,8 +384,8 @@ function storyboardSoundtrackTracks(
         : {}),
       startTime: 0,
       sourceStart: (storyboard.storyboard_range_start_ms || 0) / 1000,
-      kind: "music",
-      volume: storyboardUsesSoundtrackOnlyAudio(storyboard) ? 1 : 0.35,
+      kind: storyboardUsesAudioFirst(storyboard.work_type) && storyboard.work_type !== "mv" ? "narration" : "music",
+      volume: storyboardUsesAudioFirst(storyboard.work_type) ? 1 : 0.35,
       fit: "trim",
       loop: false,
       fadeOut: isStoryboardSoundtrackSegment(storyboard) ? 0 : 1,
@@ -312,13 +400,6 @@ function storyboardNarrationTracks(
 ): VideoComposeGlobalAudioTrack[] {
   if (!storyboardProductionIncludesVoice(storyboard)) return [];
   const voiceMode = storyboard.production_plan.voice_mode;
-  const masterNode = findStoryboardItemNode(
-    nodes,
-    sourceNodeId,
-    "speech",
-    "master:narration",
-  );
-  const masterAudio = assetReference(masterNode);
   const items =
     voiceMode === "narration"
       ? (() => {
@@ -339,6 +420,8 @@ function storyboardNarrationTracks(
         })()
       : storyboardNarrationSpeech(storyboard);
   return items.map(({ speech, startTime }) => {
+    const masterId = storyboardSpeechMasterItemID(storyboard, speech);
+    const masterAudio = assetReference(findStoryboardItemNode(nodes, sourceNodeId, "speech", masterId));
     const directAudio = assetReference(
       findStoryboardItemNode(nodes, sourceNodeId, "speech", speech.id),
     );
@@ -348,7 +431,7 @@ function storyboardNarrationTracks(
     return {
       id: speech.id,
       ...(audio ? { audio } : {}),
-      speechMasterId: "master:narration",
+      speechMasterId: masterId,
       startTime,
       sourceStart: 0,
       kind: "narration",
@@ -442,19 +525,27 @@ function storyboardVideoClip(input: {
         Boolean(speech.text.trim()),
     );
   const visualVideo = originalVideo;
-  const nativeAudio = storyboardProductionUsesNativeAudio(input.storyboard);
-  const storyboardTransition = {
-    type: "none" as const,
-    durationMs: 0,
-  };
+  const preserveClipAudio = storyboardProductionPreservesClipAudio(input.storyboard);
+  const edit = input.shot.edit;
+  const authoredTransition = {type:edit?.transition_type ?? input.shot.transition_type ?? "none", durationMs:edit?.transition_duration_ms ?? input.shot.transition_duration_ms ?? 0};
+  const storyboardTransition = storyboardUsesAudioFirst(input.storyboard.work_type)
+    ? storyboardAudioFirstTransition(
+        input.storyboard,
+        input.index,
+        input.storyboard.shots[input.index + 1]?.id,
+        authoredTransition,
+      )
+    : authoredTransition;
+  const overlap = input.index + 1 < input.storyboard.shots.length && storyboardTransition.type !== "none" ? storyboardTransition.durationMs / 1000 : 0;
 
   const clip: VideoComposeClip = {
     id: input.shot.id,
     title: `镜头 ${input.shot.order || input.index + 1}`,
     ...(visualVideo ? { visualVideo } : {}),
     ...(originalVideo ? { originalAudioSource: originalVideo } : {}),
-    duration: input.shot.duration,
-    originalVolume: nativeAudio ? 1 : 0,
+    duration: input.shot.duration_sec == null ? input.shot.duration : input.shot.duration_sec + overlap,
+    color_grade:edit?.color_grade, flash_in:edit?.flash_in,
+    originalVolume: edit?.ambience_gain ?? (preserveClipAudio ? 1 : 0),
     ...(hasVisibleDialogue ? { adrAlign: true } : {}),
     speechTracks,
     subtitleTracks: [],

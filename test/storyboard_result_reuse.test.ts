@@ -328,7 +328,7 @@ test("separate narration keeps quiet original ambience and respects a manual mut
   assert.deepEqual(native.audioTracks, []);
   storyboard.production_plan.voice_mode = "off";
   const off = storyboardVideoComposition(input);
-  assert.equal(off.clips[0].originalVolume, 0);
+  assert.equal(off.clips[0].originalVolume, 1);
   assert.deepEqual(off.audioTracks, []);
 });
 

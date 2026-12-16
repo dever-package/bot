@@ -408,9 +408,9 @@ test("旁白单次整段生成母带并按各自入点映射，原视频静音�
   composition.clips[1].originalVolume = 0.7;
   assert.equal(storyboardVideoComposition({ ...input, current: composition }).clips[1].originalVolume, 0.7);
   document.production_plan.voice_mode = "off";
-  const muted = storyboardVideoComposition(input);
-  assert.equal(muted.audioTracks.length, 0);
-  assert.ok(muted.clips.every((clip) => clip.originalVolume === 0));
+  const ambient = storyboardVideoComposition(input);
+  assert.equal(ambient.audioTracks.length, 0);
+  assert.ok(ambient.clips.every((clip) => clip.originalVolume === 1));
 });
 
 test("接点有同期台词就不用环境声渐接，也不叠加独立配音", () => {
@@ -691,4 +691,89 @@ test("中文原声使用大陆普通话，尊重角色方言与外语台词", ()
 test("修表铺三镜用前镜视频，随身表只在入场后出现",()=>{
  const fixture=JSON.parse(readFileSync(new URL("./storyboard_watch_shop.json",import.meta.url),"utf8"));const doc=storyboard(fixture.shots,"final_video",fixture.materials.map(m=>({prompt:"",voice:"",reference_keys:[],...m})));
  const frames=shotImages(doc);assert.deepEqual(plain(frames.map(f=>f.id)),["start:s1","start:s3"]);assert.deepEqual(plain(frames[1].dependencyItems),[{type:"shot",id:"s2"}]);assert.ok(frames.every(f=>!f.referenceItems.some(r=>r.type==="prop")));
+});
+
+test("MV 关闭字幕时不注入 mv_lyrics 包装，手动覆盖与开启字幕仍保留", () => {
+  const doc = storyboard([{ id: "s1", duration: 5 }]);
+  doc.work_type = "mv";
+  doc.production_plan.voice_mode = "off";
+  doc.production_plan.subtitle_mode = "off";
+  doc.packaging = { template: "mv_lyrics", props: { subtitles: [{ from: 0, to: 5, text: "错字" }] } };
+  const clean = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] });
+  assert.equal(clean.packaging?.template, "none");
+
+  const manual = storyboardVideoComposition({
+    storyboard: doc,
+    sourceNodeId: "board",
+    nodes: [],
+    current: { ...clean, packaging: { template: "mv_lyrics", props: {} } },
+  });
+  assert.equal(manual.packaging?.template, "mv_lyrics");
+
+  doc.production_plan.subtitle_mode = "auto";
+  delete doc.packaging;
+  const withLyrics = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] });
+  assert.equal(withLyrics.packaging?.template, "mv_lyrics");
+});
+
+test("音频先行作品同场衔接开启色彩匹配与无缝续接，跨场景换场默认柔切，混剪保留硬切", () => {
+  const materials = [
+    { id: "hero", type: "character", name: "主角", prompt: "", voice: "", reference_keys: [] },
+    { id: "room", type: "scene", name: "客厅", prompt: "", voice: "", reference_keys: [] },
+    { id: "coast", type: "scene", name: "海滨", prompt: "", voice: "", reference_keys: [] },
+  ];
+  const doc = storyboard([
+    { id: "s1", duration: 5, duration_sec: 5, material_ids: ["hero", "room"] },
+    { id: "s2", duration: 5, duration_sec: 5, material_ids: ["hero", "room"], continue_previous: true },
+    { id: "s3", duration: 5, duration_sec: 5, material_ids: ["hero", "coast"] },
+  ], "final_video", materials);
+  doc.work_type = "mv";
+  doc.timeline_duration_ms = 15000;
+  doc.production_plan.voice_mode = "off";
+  doc.production_plan.subtitle_mode = "off";
+  const mvComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] });
+  assert.deepEqual(plain(mvComp.clips[0].transitionToNext), {
+    type: "none",
+    durationMs: 0,
+    matchColor: true,
+    seamlessContinuation: true,
+  });
+  assert.deepEqual(plain(mvComp.clips[1].transitionToNext), {
+    type: "crossfade",
+    durationMs: 350,
+  });
+  assert.equal(mvComp.clips[1].duration, 5.35);
+  const netDuration = mvComp.clips.reduce((sum, clip, idx) =>
+    sum + clip.duration - (idx < mvComp.clips.length - 1 && clip.transitionToNext.type !== "none" ? clip.transitionToNext.durationMs / 1000 : 0), 0);
+  assert.equal(Math.round(netDuration * 1000), 15000);
+
+  doc.work_type = "mashup";
+  const mashupComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] });
+  assert.deepEqual(plain(mashupComp.clips[1].transitionToNext), {
+    type: "none",
+    durationMs: 0,
+  });
+});
+
+test("无配音短片合成默认保留原片环境音与无缝环境声过渡，MV 仍静音原片", () => {
+  const doc = storyboard([
+    { id: "s1", duration: 5, material_ids: ["owner", "shop"] },
+    { id: "s2", duration: 5, material_ids: ["owner", "shop"], continue_previous: true },
+  ], "final_video");
+  doc.work_type = "short";
+  doc.production_plan.voice_mode = "off";
+  doc.production_plan.subtitle_mode = "off";
+  const nodes = [
+    { id: "v1", storyboardItem: { sourceNodeId: "board", itemType: "shot", itemId: "s1" }, resultRef: { asset_id: 101, version_id: 201 } },
+    { id: "v2", storyboardItem: { sourceNodeId: "board", itemType: "shot", itemId: "s2" }, resultRef: { asset_id: 102, version_id: 202 } },
+  ];
+  const shortComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes });
+  assert.ok(shortComp.clips.every((clip) => clip.originalVolume === 1));
+  assert.equal(shortComp.clips[0].transitionToNext.seamlessContinuation, true);
+  assert.equal(shortComp.clips[0].transitionToNext.carryRoomTone, true);
+  assert.equal(shortComp.clips[0].transitionToNext.matchAmbientLevel, true);
+
+  doc.work_type = "mv";
+  const mvComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes });
+  assert.ok(mvComp.clips.every((clip) => clip.originalVolume === 0));
 });

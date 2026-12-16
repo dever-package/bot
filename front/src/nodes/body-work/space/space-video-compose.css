@@ -866,3 +866,10 @@
     max-height: 42dvh;
   }
 }
+.ws-compose-finishing { margin: .5rem 0; padding: .625rem; border: 1px solid currentColor; border-color: color-mix(in srgb,currentColor 18%,transparent); border-radius: .5rem; }
+.ws-compose-finishing summary { cursor: pointer; font-weight: 600; }
+.ws-compose-finishing fieldset { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: .65rem; border: 0; padding: .75rem 0 0; }
+.ws-compose-finishing label { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; }
+.ws-compose-finishing input:not([type=checkbox]), .ws-compose-finishing select { min-width: 0; max-width: 100%; }
+.ws-compose-json { grid-column: 1/-1; }
+.ws-compose-json textarea { width: 100%; min-height: 9rem; font-family: monospace; }

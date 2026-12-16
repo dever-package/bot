@@ -1,3 +1,4 @@
+import { SpeechControls } from "./space-speech-settings";
 import { ScreenplayScenes } from "./space-screenplay";
 import { storyboardSettingSource } from "./space-story-setting-reference";
 import type { SpaceCanvasEdge } from "./types";
@@ -22,10 +23,11 @@ import {
   createStoryboardShot,
   isStoryboardConfirmed,
   normalizeStoryboardOrder,
+  parseStoryboardOutput,
   reconcileStoryboardContinuity,
   storyboardContentSummary,
   storyboardMaterialUsage,
-  storyboardTotalDuration,
+  storyboardTotalDuration, storyboardUsesAudioFirst,
   storyboardVoiceModeUsesExternalTTS,
   withStoryboardStylePrompt,
   type StoryboardDocument,
@@ -205,6 +207,7 @@ export function StoryboardView({
     );
   }, [draft.materials, draft.shots]);
   const [voiceOptions, setVoiceOptions] = useState<PowerParamOption[] | null>(null);
+  const [importError, setImportError] = useState("");
   const [voiceOptionsError, setVoiceOptionsError] = useState("");
   const needsVoiceOptions =
     Boolean(loadVoiceOptions) &&
@@ -613,10 +616,42 @@ export function StoryboardView({
         <header>
           <BookOpenText size={14} />
           <strong>内容简介</strong>
+          <button type="button" className="nodrag" onClick={() => {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" }));
+            link.download = "production.json";
+            link.click();
+            URL.revokeObjectURL(link.href);
+          }}>导出分镜</button>
+          {canEdit && !disabled && !sharedSetting && (
+            <label className="nodrag ws-storyboard-import">导入分镜
+              <input type="file" accept="application/json,.json" hidden onChange={async (event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (!file) return;
+                try {
+                  const incoming = parseStoryboardOutput(JSON.parse(await file.text()));
+                  if (!incoming || incoming.work_type !== draft.work_type) {
+                    throw new Error("请选择相同片型的完整分镜 JSON");
+                  }
+                  if (JSON.stringify(incoming.references) !== JSON.stringify(draft.references)) {
+                    throw new Error("引用素材不同，请先在当前画布绑定对应素材");
+                  }
+                  setImportError("");
+                  if (window.confirm('用“' + incoming.title + '”替换当前分镜草稿？')) {
+                    updateDraft((current) => ({ ...incoming, workflow: current.workflow, references: current.references }));
+                  }
+                } catch (error) {
+                  setImportError(error instanceof Error ? error.message : "导入失败");
+                }
+              }} />
+            </label>
+          )}
           {workTypeName ? (
             <span className="ws-storyboard-work-type">{workTypeName}</span>
           ) : null}
         </header>
+        {importError && <p role="alert">{importError}</p>}
         <p>{storyboardContentSummary(draft)}</p>
       </section>
 
@@ -756,6 +791,11 @@ export function StoryboardView({
                 </span>
               )}
             </label>
+            {canEdit && !disabled && storyboardVoiceModeUsesExternalTTS(draft.production_plan.voice_mode) && (
+              <SpeechControls title="全片表达" value={draft.speech_settings}
+                inherited={draft.work_type === "reading" ? "默认平稳阅读" : (draft.work_type === "drama" || draft.work_type === "short") ? "默认情绪参考" : "默认自然口语"}
+                onChange={(speech_settings) => updateDraft((current) => ({ ...current, speech_settings }))} />
+            )}
             {draft.production_plan.voice_mode === "dialogue"
               ? speakingCharacters.map((character) => {
                   const matchedOption = voiceOptions?.find(
@@ -767,7 +807,8 @@ export function StoryboardView({
                       : matchedOption.name
                     : character.voice || "未配置";
                   return (
-                    <label key={character.id}>
+                    <div key={character.id}>
+                    <label>
                       <strong>
                         {sharedSetting ? (
                           <SpaceTooltip label="默认继承共用设定角色音色；在此调整仅覆盖当前分镜，不影响其他章节">
@@ -841,6 +882,14 @@ export function StoryboardView({
                         <span>{currentLabel}</span>
                       )}
                     </label>
+                    {canEdit && !disabled && (
+                      <SpeechControls title="角色表达" value={character.speech_settings}
+                        onChange={(speech_settings) => updateDraft((current) => ({
+                          ...current,
+                          materials: current.materials.map((item) => item.id === character.id ? { ...item, speech_settings } : item),
+                        }))} />
+                    )}
+                    </div>
                   );
                 })
               : null}
@@ -946,6 +995,7 @@ export function StoryboardView({
       className={`ws-storyboard ${canEdit ? "is-editable" : "is-readonly"}`}
       aria-label="分镜脚本"
     >
+      <div className="ws-storyboard-stages" aria-label="制作步骤"><strong>{storyboardUsesAudioFirst(draft.work_type)?"音频先行":"表演先行"}</strong><ol>{["剧本与音频","首帧确认","逐镜出片","精剪包装"].map(step=><li key={step}>{step}</li>)}</ol></div>
       <div className="ws-storyboard-layout">
         {!renderWorkspace && summary}
 

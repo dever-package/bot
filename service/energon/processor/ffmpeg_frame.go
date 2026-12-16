@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,8 +25,7 @@ type VideoReviewSheet struct {
 }
 
 type VideoContinuityMetrics struct {
-	FirstFrameSSIM float64
-	HardCutTimes   []float64
+	HardCutTimes []float64
 }
 
 type VideoReviewInspection struct {
@@ -96,10 +96,18 @@ func ExtractVideoReviewSheets(ctx context.Context, videoURL, requestID string, r
 	return inspection.Sheets, nil
 }
 
-func InspectStoryboardVideo(ctx context.Context, videoURL, firstFrameURL, requestID string, requireSpeech bool) (VideoReviewInspection, error) {
-	inspection := VideoReviewInspection{
-		Continuity: VideoContinuityMetrics{FirstFrameSSIM: -1},
+func InspectStoryboardVideoHardCuts(ctx context.Context, videoURL string) ([]float64, error) {
+	media, err := openFFmpegVideoReviewMedia(ctx, videoURL)
+	if err != nil {
+		return nil, err
 	}
+	defer os.RemoveAll(media.workspace)
+	return media.detectHardCuts(ctx)
+}
+
+func InspectStoryboardVideo(ctx context.Context, videoURL, firstFrameURL, requestID string, requireSpeech bool) (VideoReviewInspection, error) {
+	_ = firstFrameURL
+	inspection := VideoReviewInspection{}
 	media, err := openFFmpegVideoReviewMedia(ctx, videoURL)
 	if err != nil {
 		return inspection, err
@@ -108,11 +116,6 @@ func InspectStoryboardVideo(ctx context.Context, videoURL, firstFrameURL, reques
 	if requireSpeech {
 		if _, err := media.reviewOriginalSound(ctx, true); err != nil {
 			return inspection, err
-		}
-	}
-	if refURL := strings.TrimSpace(firstFrameURL); refURL != "" {
-		if ssim, ssimErr := media.measureFirstFrameSSIM(ctx, refURL); ssimErr == nil {
-			inspection.Continuity.FirstFrameSSIM = ssim
 		}
 	}
 	if cuts, cutErr := media.detectHardCuts(ctx); cutErr == nil {
@@ -136,44 +139,7 @@ func InspectStoryboardVideo(ctx context.Context, videoURL, firstFrameURL, reques
 	return inspection, nil
 }
 
-var (
-	ffmpegSSIMAllPattern     = regexp.MustCompile(`All:([0-9]+(?:\.[0-9]+)?)`)
-	ffmpegShowinfoPTSTimePat = regexp.MustCompile(`pts_time:([0-9]+(?:\.[0-9]+)?)`)
-)
-
-func (media ffmpegVideoReviewMedia) measureFirstFrameSSIM(ctx context.Context, firstFrameURL string) (float64, error) {
-	refPath, err := newFFmpegMediaResolver(ctx, media.workspace).Resolve(firstFrameURL)
-	if err != nil {
-		return -1, err
-	}
-	firstFramePath := filepath.Join(media.workspace, "video-frame-0.png")
-	extract := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner", "-loglevel", "error",
-		"-i", media.videoPath, "-vf", "select=eq(n\\,0)", "-frames:v", "1", "-y", firstFramePath)
-	if raw, err := extract.CombinedOutput(); err != nil {
-		return -1, fmt.Errorf("提取视频第0帧失败：%w: %s", err, strings.TrimSpace(string(raw)))
-	}
-	compare := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner",
-		"-i", refPath, "-i", firstFramePath,
-		"-lavfi", buildFirstFrameSSIMFilter(media.probe.Width, media.probe.Height), "-f", "null", "-")
-	raw, err := compare.CombinedOutput()
-	if err != nil {
-		return -1, fmt.Errorf("计算首帧 SSIM 失败：%w: %s", err, strings.TrimSpace(string(raw)))
-	}
-	match := ffmpegSSIMAllPattern.FindStringSubmatch(string(raw))
-	if len(match) < 2 {
-		return -1, fmt.Errorf("未解析到首帧 SSIM 数值")
-	}
-	return strconv.ParseFloat(match[1], 64)
-}
-
-func buildFirstFrameSSIMFilter(width, height int) string {
-	if width > 0 && height > 0 {
-		// Video models cover-scale and center-crop reference stills to match output dimensions.
-		// Aligning the reference image the same way eliminates false-low SSIM from slight aspect-ratio crops.
-		return fmt.Sprintf("[0:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1[a];[1:v]scale=%d:%d,setsar=1[b];[a][b]ssim", width, height, width, height, width, height)
-	}
-	return "[1:v][0:v]scale2ref[b][a];[a][b]ssim"
-}
+var ffmpegShowinfoPTSTimePat = regexp.MustCompile(`pts_time:([0-9]+(?:\.[0-9]+)?)`)
 
 func (media ffmpegVideoReviewMedia) detectHardCuts(ctx context.Context) ([]float64, error) {
 	command := exec.CommandContext(ctx, media.ffmpegPath, "-hide_banner",
@@ -509,5 +475,97 @@ func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) e
 		}
 	}
 	clip.Clip.SubtitleTracks = subtitles
+	return nil
+}
+
+// trimFFmpegFrozenI2VHead trims 1-5 frozen leading initialization frames on AI-generated
+// (I2V) video clips when SourceStart is 0, preventing a brief still-frame hiccup on cuts.
+func trimFFmpegFrozenI2VHead(ctx context.Context, clip *ffmpegPreparedClip) error {
+	rate := clip.VisualProbe.VideoFrameRate
+	if rate < 5 || clip.Clip.SourceStart > 0 || clip.Duration <= 1.0 || clip.VisualProbe.VideoDuration <= 1.0 {
+		return nil
+	}
+	const (
+		w, h    = 96, 64
+		pixels  = w * h
+		maxTrim = 5
+	)
+	count := min(20, int(math.Floor(clip.VisualProbe.VideoDuration*rate)))
+	if count < 8 {
+		return nil
+	}
+	cmd := exec.CommandContext(
+		ctx, "ffmpeg", "-v", "error", "-i", clip.VisualVideoPath,
+		"-map", "0:v:0", "-frames:v", strconv.Itoa(count),
+		"-vf", "scale=96:64:flags=area,format=gray", "-vsync", "0", "-f", "rawvideo", "pipe:1",
+	)
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil // non-fatal: keep original head if probe fails
+	}
+	actualFrames := len(raw) / pixels
+	if actualFrames < 8 {
+		return nil
+	}
+	diffs := make([]float64, actualFrames-1)
+	for f := 0; f < actualFrames-1; f++ {
+		a := raw[f*pixels : (f+1)*pixels]
+		b := raw[(f+1)*pixels : (f+2)*pixels]
+		var sum int
+		for i := range a {
+			d := int(b[i]) - int(a[i])
+			if d < 0 {
+				d = -d
+			}
+			sum += d
+		}
+		diffs[f] = float64(sum) / float64(pixels)
+	}
+	tail := append([]float64(nil), diffs[min(4, len(diffs)-1):]...)
+	slices.Sort(tail)
+	refMotion := tail[len(tail)/2]
+	if refMotion < 0.6 {
+		return nil
+	}
+	thresh := math.Min(0.50, refMotion*0.20)
+	trimFrames := 0
+	for k := 0; k < min(maxTrim, len(diffs)-2); k++ {
+		if diffs[k] <= thresh {
+			trimFrames = k + 1
+		} else {
+			break
+		}
+	}
+	if trimFrames > 0 && trimFrames < maxTrim && trimFrames < len(diffs) && diffs[trimFrames] > refMotion*1.35 && refMotion > 4.0 {
+		trimFrames++
+	}
+	if trimFrames == 0 {
+		return nil
+	}
+	trimSec := float64(trimFrames) / rate
+	if clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0 && strings.TrimSpace(clip.Clip.OriginalAudio) != "" {
+		samples, audioErr := exec.CommandContext(
+			ctx, "ffmpeg", "-v", "error", "-i", clip.Clip.OriginalAudio,
+			"-map", "0:a:0", "-t", formatFFmpegSeconds(trimSec), "-f", "s16le", "pipe:1",
+		).Output()
+		if audioErr != nil {
+			return nil
+		}
+		for i := 0; i+1 < len(samples); i += 2 {
+			v := int16(uint16(samples[i]) | uint16(samples[i+1])<<8)
+			if v > 185 || v < -185 {
+				return nil
+			}
+		}
+	}
+	if clip.VisualProbe.VideoDuration-trimSec < clip.Duration {
+		// Only trim when clip has headroom or when broadcast allows keeping exact trimmed length
+		if clip.VisualProbe.VideoDuration-trimSec < 0.6 {
+			return nil
+		}
+		clip.Duration = clip.VisualProbe.VideoDuration - trimSec
+	}
+	clip.Clip.SourceStart = trimSec
+	clip.VideoPadDuration = 0
 	return nil
 }

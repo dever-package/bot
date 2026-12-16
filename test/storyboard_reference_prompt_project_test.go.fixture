@@ -9,15 +9,201 @@ import (
 	"testing"
 	"time"
 
+	botmodel "github.com/dever-package/bot/model/energon"
 	teammodel "github.com/dever-package/bot/model/team"
 	workspacemodel "github.com/dever-package/bot/model/workspace"
 	energonservice "github.com/dever-package/bot/service/energon"
 	energoninput "github.com/dever-package/bot/service/energon/input"
+	botprocessor "github.com/dever-package/bot/service/energon/processor"
 	teamservice "github.com/dever-package/bot/service/team"
 	"github.com/dever-package/bot/test/runtimefixture"
 	frontstream "github.com/dever-package/front/service/stream"
 )
 
+func TestStoryboardReferencePromptAudioFirstComposition(t *testing.T) {
+	first := map[string]any{"id": "a", "duration": 5, "keyframe_mode": "ref_image", "reference_keys": []any{"photo"}, "edit": map[string]any{"color_grade": "cool", "flash_in": true, "transition_type": "fade", "transition_duration_ms": 200, "ambience_gain": 0.4}}
+	ref := map[string]any{"key": "photo", "kind": "image", "asset_id": 12}
+	doc := map[string]any{"type": "storyboard", "work_type": "promo", "references": []any{ref}, "shots": []any{first, map[string]any{"id": "b", "duration": 5}}, "sfx_cues": []any{map[string]any{"type": "tick", "time_sec": 1, "volume": 0.3}}, botmodel.StoryboardRangeStartMSKey: 2000, botmodel.StoryboardRangeEndMSKey: 12000}
+	err := alignCanvasStoryboardMaster(doc, botprocessor.WhisperTranscript{Duration: 13, Segments: []botprocessor.WhisperSegment{{Start: 1, End: 7.25, Text: "第一幕"}, {Start: 8, End: 13, Text: "第二幕"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first["duration_sec"] != 5.25 || first["end_sec"] != 5.25 {
+		t.Fatal(first)
+	}
+	subs := sliceValue(valueAtPath(doc, "packaging", "props", "subtitles"))
+	if len(subs) != 2 || mapValue(subs[0])["from"] != 0.0 || mapValue(subs[1])["to"] != 10.0 {
+		t.Fatal(subs)
+	}
+	n := canvasRunNode{StoryboardItem: map[string]any{"item_type": "shot_image", "shot_id": "a", "frame_role": "start"}}
+	ready, err := prepareCanvasStoryboardProductionNodeFromDocument(n, doc)
+	if err != nil || !reflect.DeepEqual(ready.StoryboardItem["bound_first_frame"], ref) {
+		t.Fatal(ready.StoryboardItem, err)
+	}
+	canvas := map[string]any{"nodes": []any{map[string]any{"id": "board", "result_output": doc}}}
+	out := refreshCanvasVideoCompositionReferences(canvasRunNode{StoryboardItem: map[string]any{"source_node_id": "board"}}, map[string]any{"clips": []any{map[string]any{"id": "a"}}}, nil, canvas)
+	clip := mapValue(sliceValue(out["clips"])[0])
+	if out["broadcast_audio"] != true || out["preserve_ambience"] != true || valueAtPath(out, "settings", "target_resolution") != "1080p" || valueAtPath(out, "settings", "quality_preset") != "broadcast" || !reflect.DeepEqual(out["sfx_cues"], doc["sfx_cues"]) || !reflect.DeepEqual(out["packaging"], doc["packaging"]) || clip["flash_in"] != true || clip["duration"] != 5.25 || clip["color_grade"] != "cool" || clip["original_volume"] != 0.4 || valueAtPath(clip, "transition_to_next", "type") != "fade" {
+		t.Fatal(out)
+	}
+}
+
+func TestStoryboardReferencePromptMVSubtitleOffPackaging(t *testing.T) {
+	shot := map[string]any{"id": "s1", "duration": 5}
+	doc := map[string]any{
+		"type":                             "storyboard",
+		"work_type":                        "mv",
+		"production_plan":                  map[string]any{"voice_mode": "off", "subtitle_mode": "off"},
+		"packaging":                        map[string]any{"template": "mv_lyrics", "props": map[string]any{}},
+		"shots":                            []any{shot, map[string]any{"id": "s2", "duration": 5}},
+		botmodel.StoryboardRangeStartMSKey: 0,
+		botmodel.StoryboardRangeEndMSKey:   10000,
+	}
+	if err := alignCanvasStoryboardMaster(doc, botprocessor.WhisperTranscript{
+		Duration: 10,
+		Segments: []botprocessor.WhisperSegment{{Start: 0, End: 5.2, Text: "歌词一"}, {Start: 5.2, End: 10, Text: "歌词二"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if shot["duration_sec"] != 5.2 {
+		t.Fatalf("expected MV timeline alignment preserved, got %v", shot["duration_sec"])
+	}
+	if textValue(valueAtPath(doc, "packaging", "template")) != "none" || valueAtPath(doc, "packaging", "props", "subtitles") != nil {
+		t.Fatalf("expected MV subtitle_mode=off to suppress mv_lyrics packaging: %#v", doc["packaging"])
+	}
+
+	legacyDoc := map[string]any{
+		"type":            "storyboard",
+		"work_type":       "mv",
+		"production_plan": map[string]any{"voice_mode": "off", "subtitle_mode": "off"},
+		"packaging":       map[string]any{"template": "mv_lyrics", "props": map[string]any{"subtitles": []any{map[string]any{"text": "误识别"}}}},
+		"shots":           []any{map[string]any{"id": "s1", "duration": 5}},
+	}
+	canvas := map[string]any{"nodes": []any{map[string]any{"id": "board", "result_output": legacyDoc}}}
+	out := refreshCanvasVideoCompositionReferences(canvasRunNode{StoryboardItem: map[string]any{"source_node_id": "board"}}, map[string]any{"clips": []any{map[string]any{"id": "s1"}}}, nil, canvas)
+	if out["packaging"] != nil {
+		t.Fatalf("expected compose refresh to skip legacy mv_lyrics when subtitle_mode=off: %#v", out["packaging"])
+	}
+	manual := refreshCanvasVideoCompositionReferences(canvasRunNode{StoryboardItem: map[string]any{"source_node_id": "board"}}, map[string]any{
+		"packaging": map[string]any{"template": "mv_lyrics", "props": map[string]any{}},
+		"clips":     []any{map[string]any{"id": "s1"}},
+	}, nil, canvas)
+	if textValue(valueAtPath(manual, "packaging", "template")) != "mv_lyrics" {
+		t.Fatalf("expected explicit compose packaging override preserved: %#v", manual["packaging"])
+	}
+}
+
+func TestStoryboardReferencePromptPerLaneDispatch(t *testing.T) {
+	makeNode := func(id, kind string) canvasRunNode {
+		return canvasRunNode{ID: id, Type: "power", PowerKind: kind}
+	}
+	readyImages := []canvasRunNode{
+		makeNode("i1", "image"), makeNode("i2", "image"), makeNode("i3", "image"),
+		makeNode("i4", "image"), makeNode("i5", "image"), makeNode("i6", "image"),
+	}
+	picked := selectCanvasGroupDispatchNodes(readyImages, 0, map[string]int{})
+	if len(picked) != canvasGroupLaneExecutionLimit {
+		t.Fatalf("expected single image lane capped at %d, got %d", canvasGroupLaneExecutionLimit, len(picked))
+	}
+	mixed := append(append([]canvasRunNode(nil), readyImages...),
+		makeNode("v1", "video"), makeNode("v2", "video"), makeNode("v3", "video"),
+		makeNode("v4", "video"), makeNode("v5", "video"),
+	)
+	pickedMixed := selectCanvasGroupDispatchNodes(mixed, 0, map[string]int{})
+	if len(pickedMixed) != canvasGroupExecutionParallel {
+		t.Fatalf("expected mixed image+video lanes to reach %d total, got %d", canvasGroupExecutionParallel, len(pickedMixed))
+	}
+	imageCount, videoCount := 0, 0
+	for _, n := range pickedMixed {
+		switch canvasNodeExecutionLane(n) {
+		case "image":
+			imageCount++
+		case "video":
+			videoCount++
+		}
+	}
+	if imageCount != 4 || videoCount != 4 {
+		t.Fatalf("expected 4 image + 4 video dispatched concurrently, got image=%d video=%d", imageCount, videoCount)
+	}
+	nextPicked := selectCanvasGroupDispatchNodes([]canvasRunNode{makeNode("i5", "image"), makeNode("v5", "video")}, 7, map[string]int{"image": 3, "video": 4})
+	if len(nextPicked) != 1 || nextPicked[0].ID != "i5" {
+		t.Fatalf("expected freed image lane to dispatch i5 immediately, got %#v", nextPicked)
+	}
+}
+
+func TestStoryboardReferencePromptAudioFirstCleanSubtitlesAndTransitions(t *testing.T) {
+	doc := map[string]any{
+		"type":      "storyboard",
+		"work_type": "short_video",
+		"materials": []any{
+			map[string]any{"id": "kitchen", "type": "scene", "name": "厨房"},
+			map[string]any{"id": "living", "type": "scene", "name": "客厅"},
+		},
+		"narration_script": []any{
+			map[string]any{"act": "一", "text": "灶台油渍一擦就干净。", "emotion": "自然", "voice": ""},
+			map[string]any{"act": "二", "text": "客厅阳光立刻透亮。", "emotion": "轻松", "voice": ""},
+		},
+		"shots": []any{
+			map[string]any{"id": "s1", "duration": 5, "material_ids": []any{"kitchen"}},
+			map[string]any{"id": "s2", "duration": 5, "material_ids": []any{"kitchen"}, "continue_previous": true},
+			map[string]any{"id": "s3", "duration": 5, "material_ids": []any{"living"}},
+		},
+		botmodel.StoryboardRangeStartMSKey: 0,
+		botmodel.StoryboardRangeEndMSKey:   15000,
+	}
+	if err := alignCanvasStoryboardMaster(doc, botprocessor.WhisperTranscript{
+		Duration: 15,
+		Segments: []botprocessor.WhisperSegment{
+			{Start: 0, End: 5.0, Text: "早台游字一插就干劲"},
+			{Start: 5.0, End: 15.0, Text: "可厅杨光立可透量"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	subs := sliceValue(valueAtPath(doc, "packaging", "props", "subtitles"))
+	if len(subs) != 2 || textValue(mapValue(subs[0])["text"]) != "灶台油渍一擦就干净。" || textValue(mapValue(subs[1])["text"]) != "客厅阳光立刻透亮。" {
+		t.Fatalf("expected clean narration_script text to replace Whisper typos: %#v", subs)
+	}
+
+	canvas := map[string]any{"nodes": []any{map[string]any{"id": "board", "result_output": doc}}}
+	out := refreshCanvasVideoCompositionReferences(
+		canvasRunNode{StoryboardItem: map[string]any{"source_node_id": "board"}},
+		map[string]any{"clips": []any{map[string]any{"id": "s1"}, map[string]any{"id": "s2"}, map[string]any{"id": "s3"}}},
+		nil,
+		canvas,
+	)
+	clips := sliceValue(out["clips"])
+	t0 := mapValue(mapValue(clips[0])["transition_to_next"])
+	if t0["match_color"] != true || t0["seamless_continuation"] != true || textValue(t0["type"]) != "none" {
+		t.Fatalf("expected s1->s2 continuation to set match_color + seamless_continuation: %#v", t0)
+	}
+	t1 := mapValue(mapValue(clips[1])["transition_to_next"])
+	if textValue(t1["type"]) != "crossfade" || canvasFloat64Value(t1["duration_ms"]) != 350 {
+		t.Fatalf("expected s2->s3 cross-scene cut to default to 350ms crossfade: %#v", t1)
+	}
+	if s2Capture := canvasFloat64Value(mapValue(sliceValue(doc["shots"])[1])["capture_duration"]); s2Capture != 6 {
+		t.Fatalf("expected alignCanvasStoryboardMaster to pad capture_duration to 6 for 5s + 350ms crossfade, got %v", s2Capture)
+	}
+
+	// edit.transition_type="none" must NOT short-circuit continuity or cross-scene crossfade,
+	// and continue_previous must override accidental edit.transition_type="crossfade".
+	noneEdit := map[string]any{"transition_type": "none", "transition_duration_ms": 0}
+	if tr := canvasAudioFirstClipTransition(doc, mapValue(sliceValue(doc["shots"])[0]), mapValue(sliceValue(doc["shots"])[1]), noneEdit); tr["match_color"] != true || tr["seamless_continuation"] != true || textValue(tr["type"]) != "none" {
+		t.Fatalf("transition_type=none must not skip continuation flags: %#v", tr)
+	}
+	if tr := canvasAudioFirstClipTransition(doc, mapValue(sliceValue(doc["shots"])[0]), mapValue(sliceValue(doc["shots"])[1]), map[string]any{"transition_type": "crossfade", "transition_duration_ms": 400}); textValue(tr["type"]) != "none" || tr["seamless_continuation"] != true {
+		t.Fatalf("continue_previous must override edit crossfade: %#v", tr)
+	}
+	if tr := canvasAudioFirstClipTransition(doc, mapValue(sliceValue(doc["shots"])[1]), mapValue(sliceValue(doc["shots"])[2]), noneEdit); textValue(tr["type"]) != "crossfade" || canvasFloat64Value(tr["duration_ms"]) != 350 {
+		t.Fatalf("transition_type=none must not block cross-scene soft cut: %#v", tr)
+	}
+	if got := canvasStoryboardMaxShotDuration(map[string]any{botmodel.StoryboardDurationOptionsInputKey: []string{"5", "10"}}); got != 10 {
+		t.Fatalf("expected detected max shot duration 10, got %d", got)
+	}
+	if _, _, err := botmodel.StoryboardShotCountRange(270, 5, canvasStoryboardMaxShotDuration(map[string]any{botmodel.StoryboardDurationOptionsInputKey: []string{"5", "10"}})); err != nil {
+		t.Fatalf("expected 270s full song MV to pass with 10s model option: %v", err)
+	}
+}
 func TestStoryboardReferencePromptShortFilmProduction(t *testing.T) {
 	source := map[string]any{"id": "board", "type": "power", "output_type": "storyboard", "power": map[string]any{"id": 7}}
 	request, err := prepareCanvasShortFilmRun(CanvasRunRequest{
@@ -660,6 +846,14 @@ func TestStoryboardReferencePromptContinuousSourcePrefersNativeFrames(t *testing
 		{Key: "firstFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "frames"},
 		{Key: "lastFrame", Type: "file", AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "frames"},
 		{Key: "images", Type: "files", MaxFiles: 10, AcceptedKinds: []string{"image"}, ActiveWhenKey: "referenceMode", ActiveWhenValue: "references"},
+	}
+	cutSource := storyboardVideoSourceCandidate{source: energoninput.PowerSource{TargetID: 9, VideoAudioMode: "native"}, params: multiRefParams}
+	for _, connection := range []string{"cut", "new"} {
+		frames := energonservice.StoryboardVideoFramePlan{Mode: "first_frame", Connection: connection}
+		plan, err := (canvasStoryboardVideoPlan{hasExtraImageRefs: true}).withCompatibleSources([]storyboardVideoSourceCandidate{cutSource}, frames, true)
+		if err != nil || (connection == "cut" && plan.referenceMode != "frames") || (connection == "new" && plan.referenceMode != "references") {
+			t.Fatalf("%s: wrong camera reference mode: %+v / %v", connection, plan, err)
+		}
 	}
 	extraPlan := canvasStoryboardVideoPlan{selectedSource: true, hasExtraImageRefs: true}
 	if err := extraPlan.consider(9, multiRefParams, "first_frame", true); err != nil || extraPlan.referenceMode != "frames" || extraPlan.openingUsage != "firstFrame" {

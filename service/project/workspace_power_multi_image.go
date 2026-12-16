@@ -94,19 +94,7 @@ func (s WorkspaceService) runCanvasPowerRequests(
 		if err := validateCanvasStoryboardImageResult(node, result); err != nil {
 			return result, err
 		}
-		return s.reviewAndCorrectCanvasStoryboardShotVideo(
-			ctx,
-			projectID,
-			req,
-			run,
-			node,
-			nodeRunID,
-			requestID,
-			input,
-			params,
-			batches[0],
-			result,
-		)
+		return s.inspectCanvasStoryboardShotVideo(ctx, node, result)
 	}
 
 	outputs := make([]botprotocol.Output, 0, len(batches))
@@ -500,17 +488,9 @@ func canvasSuffixedRequestID(base, suffix string) string {
 	return base[:max(1, 64-len(suffix))] + suffix
 }
 
-func (s WorkspaceService) reviewAndCorrectCanvasStoryboardShotVideo(
+func (s WorkspaceService) inspectCanvasStoryboardShotVideo(
 	ctx context.Context,
-	projectID uint64,
-	req CanvasRunRequest,
-	run *teammodel.Run,
 	node canvasRunNode,
-	nodeRunID uint64,
-	requestID string,
-	input map[string]any,
-	params map[string]any,
-	references []energoninput.MediaReference,
 	result map[string]any,
 ) (map[string]any, error) {
 	if canvasStoryboardItemType(node) != "shot" || canvasRunStatus(result) != teammodel.RunStatusSuccess {
@@ -518,155 +498,28 @@ func (s WorkspaceService) reviewAndCorrectCanvasStoryboardShotVideo(
 	}
 	videoURLs := botprotocol.ExtractPrimaryMediaURLs(botprotocol.ExtractOutput(result), botprotocol.MediaTypeVideo)
 	if len(videoURLs) == 0 {
-		return result, nil
+		return nil, fmt.Errorf("镜头没有可用视频")
 	}
-	firstFrameURL, hasAudioRef := canvasShotReviewReferenceHints(references)
-	plan := firstText(params["prompt"], input["prompt"], node.ComposerPrompt)
-	billing := botprotocol.BillingContext{
-		TeamID:    run.TeamID,
-		ProjectID: run.ProjectID,
-		Scene:     "storyboard_video_review",
+	workType := strings.ToLower(strings.TrimSpace(firstText(node.StoryboardItem["work_type"], node.StoryboardWorkType)))
+	if workType == energonmodel.StoryboardWorkTypeMashup {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("skipped", nil, nil)), nil
 	}
-	gateway := energonservice.NewGatewayService()
-	firstReport, reviewErr := gateway.ReviewStoryboardVideoWithReport(
-		ctx,
-		canvasSuffixedRequestID(requestID, "-rv1"),
-		plan,
-		firstFrameURL,
-		videoURLs[0],
-		hasAudioRef,
-		billing,
-	)
-	if reviewErr != nil {
-		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("skipped", firstReport.Continuity, nil)), nil
+	cuts, err := botprocessor.InspectStoryboardVideoHardCuts(ctx, videoURLs[0])
+	if err != nil {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("skipped", nil, nil)), nil
 	}
-	if firstReport.Failure == nil {
-		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("pass", firstReport.Continuity, nil)), nil
-	}
-	failure := firstReport.Failure
-	if workspaceRunCanceled(ctx, run.ID) {
-		return result, nil
-	}
-
-	correction := fmt.Sprintf(
-		"\n【画面纠偏重生成】上一版在约 %.1f 秒出现违背事实或连续性缺陷：%s。请严格以输入首帧（图1）的实际画面、人物姿态和道具状态为第 0 秒起点直接生成视频（若文字描述与图1存在细微差异，一律以图1实际可见画面为准，不要停下来反问或请求确认），全程一镜到底、保持本镜原定运镜或固定机位，不另切机位，修正上述缺陷，确保首帧锁定、物理常识真实、道具数量恒定且人物肢体五官自然。",
-		failure.Seconds,
-		failure.Evidence,
-	)
-	retryInput := cloneInput(input)
-	if prompt := textValue(retryInput["prompt"]); prompt != "" {
-		retryInput["prompt"] = prompt + correction
-	}
-	retryParams := cloneInput(params)
-	if prompt := textValue(retryParams["prompt"]); prompt != "" {
-		retryParams["prompt"] = prompt + correction
-	} else {
-		retryParams["prompt"] = plan + correction
-	}
-
-	var (
-		retried  map[string]any
-		retryErr error
-	)
-	for _, suffix := range []string{"-fix1", "-fix2"} {
-		if workspaceRunCanceled(ctx, run.ID) {
-			break
-		}
-		retried, retryErr = s.runCanvasPowerRequest(
-			ctx,
-			projectID,
-			req,
-			run,
-			node,
-			nodeRunID,
-			canvasSuffixedRequestID(requestID, suffix),
-			retryInput,
-			retryParams,
-			references,
-			nil,
-		)
-		if retryErr == nil && canvasRunStatus(retried) == teammodel.RunStatusSuccess {
-			break
-		}
-	}
-	if retryErr != nil || canvasRunStatus(retried) != teammodel.RunStatusSuccess || workspaceRunCanceled(ctx, run.ID) {
-		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
-			"video_review_retried": true,
-			"video_review_warning": failure.Error(),
+	if len(cuts) > 0 {
+		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", cuts, map[string]any{
+			"video_review_warning": fmt.Sprintf("检测到视频在约 %.2f 秒可能存在中途硬切，如影响连贯性可在画布单独重生成本镜", cuts[0]),
 		})), nil
 	}
-	retryVideoURLs := botprotocol.ExtractPrimaryMediaURLs(botprotocol.ExtractOutput(retried), botprotocol.MediaTypeVideo)
-	if len(retryVideoURLs) == 0 {
-		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
-			"video_review_retried": true,
-			"video_review_warning": failure.Error(),
-		})), nil
-	}
-	secondReport, secondErr := gateway.ReviewStoryboardVideoWithReport(
-		ctx,
-		canvasSuffixedRequestID(requestID, "-rv2"),
-		plan,
-		firstFrameURL,
-		retryVideoURLs[0],
-		hasAudioRef,
-		billing,
-	)
-	if secondErr == nil && secondReport.Failure == nil {
-		return annotateCanvasVideoReviewMeta(retried, canvasVideoReviewMeta("pass", secondReport.Continuity, map[string]any{
-			"video_review_retried":        true,
-			"video_review_previous_issue": failure.Error(),
-		})), nil
-	}
-	if secondReport.Failure != nil {
-		if canvasPreferRetriedShotAttempt(firstReport.Continuity, secondReport.Continuity) {
-			return annotateCanvasVideoReviewMeta(retried, canvasVideoReviewMeta("warning", secondReport.Continuity, map[string]any{
-				"video_review_retried":        true,
-				"video_review_previous_issue": failure.Error(),
-				"video_review_warning":        secondReport.Failure.Error(),
-			})), nil
-		}
-		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
-			"video_review_retried":        true,
-			"video_review_kept_original":  true,
-			"video_review_warning":        failure.Error(),
-			"video_review_retry_rejected": secondReport.Failure.Error(),
-		})), nil
-	}
-	if !canvasPreferRetriedShotAttempt(firstReport.Continuity, secondReport.Continuity) {
-		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("warning", firstReport.Continuity, map[string]any{
-			"video_review_retried":       true,
-			"video_review_kept_original": true,
-			"video_review_warning":       failure.Error(),
-		})), nil
-	}
-	return annotateCanvasVideoReviewMeta(retried, canvasVideoReviewMeta("skipped", secondReport.Continuity, map[string]any{
-		"video_review_retried":        true,
-		"video_review_previous_issue": failure.Error(),
-	})), nil
+	return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("pass", nil, nil)), nil
 }
 
-func canvasPreferRetriedShotAttempt(first, retried botprocessor.VideoContinuityMetrics) bool {
-	if len(retried.HardCutTimes) != len(first.HardCutTimes) {
-		return len(retried.HardCutTimes) < len(first.HardCutTimes)
-	}
-	if first.FirstFrameSSIM >= 0 && retried.FirstFrameSSIM >= 0 {
-		if retried.FirstFrameSSIM+0.03 < first.FirstFrameSSIM {
-			return false
-		}
-		if retried.FirstFrameSSIM > first.FirstFrameSSIM+0.03 {
-			return true
-		}
-	}
-	return true
-}
-
-func canvasVideoReviewMeta(status string, metrics botprocessor.VideoContinuityMetrics, extra map[string]any) map[string]any {
+func canvasVideoReviewMeta(status string, hardCuts []float64, extra map[string]any) map[string]any {
 	meta := map[string]any{
 		"video_review_status":    status,
-		"video_review_hard_cuts": len(metrics.HardCutTimes),
-	}
-	if metrics.FirstFrameSSIM >= 0 {
-		meta["video_review_first_frame_ssim"] = metrics.FirstFrameSSIM
+		"video_review_hard_cuts": len(hardCuts),
 	}
 	for key, value := range extra {
 		meta[key] = value

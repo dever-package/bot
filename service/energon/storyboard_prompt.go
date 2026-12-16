@@ -35,7 +35,6 @@ const storyboardStableOutputContract = `你是影视编剧和分镜导演。根�
 - 调用 submit_output 前先在内部完成整段分镜规划并确定最终镜头总数。输出工具参数时，必须先输出 target_shot_count，再输出任何 shots 内容；在 shots 之前写入 storyline。shots 按拍摄顺序输出，一旦开始不得再改变 target_shot_count。
 - title 是作品中具体人物、地点或事件的短标题；summary 用一到三句话写明发生了什么和最后的可见结果，不写制作说明。
 - 镜头、素材、语音和字幕 id 必须简短、唯一且稳定。同一人物、地点或道具跨镜头始终复用同一个素材 id。
-- 所有镜头的 transition_type 为 none、transition_duration_ms 为 0。transition 写摄影上的承接意图，第一镜留空；不设计叠化、模糊、擦除或闪黑等画面特效。
 - 素材图和视频按段分别制作，须来自同一份完整编排。将用户适用于当前镜头的身份、服装、持物、姿态、道具数量、禁止变化和声音要求写入对应字段；不把后一镜动作混入当前镜头。
 - 生成段长不是动作时长。先按日常步速和实际路程排好全场动作，再按时间取首尾画面。原文只写在某处做事，就从能做这件事的位置开场，不另编一段赶路。原文或布局确有路程才按步数排，到位即接操作，不把“准备做”单排到段尾。接点落在操作中途，就画当时的手势、物件与支撑；剧情明确要等才停。跟拍可以跟手、物或视线。若行进贯穿接点，接点落在途中就画正在经过的同一地标和迈步姿态，不画成已经站定。取到立足处、未走完的通路和落点方位；原地戏不造路。
 - 动作写清谁把什么移到哪里。连续操作省略宾语时沿用原对象；移动整体不等于逐件整理其中的物品，除非剧本明写。相似物件按位置或持有者区分，其余物件数量和位置不变。先排操作自然完成的时刻，再排这个结果引起的反应：谁注意到了什么，视线移向谁或哪里，接着怎么回应。已改变的道具状态只继承，不重做操作；不靠停在终点或只让镜头移动填时长。保留原文指定的动作顺序、速度、停顿和对白。
@@ -91,7 +90,7 @@ const storyboardPerShotBoundaryRules = `起止画面与连续性：
 `
 
 const storyboardPerShotSoundRules = `声音与字幕：
-- dialogue 外部配音每镜最多一名可见发言人；有出镜对白的镜头不超过 10 秒，按台词实际节奏预留时长。换出镜发言人时自然切镜，可同场匹配；只给实际入画的人物分配素材，听者可同框自然反应。角色音色取自配音库。
+- dialogue 外部配音每镜最多一名可见发言人；有出镜对白的镜头不超过 10 秒，按台词实际节奏预留 1–1.5 秒起落气口（5–6 秒镜头单镜中文台词控制在约 12–18 字，8–10 秒镜头不超过约 28 字），避免塞入过长对白导致句尾被截断。换出镜发言人时自然切镜，可同场匹配；只给实际入画的人物分配素材，听者可同框自然反应。角色音色取自配音库。
 - narration 模式下全片所有 speech 使用 kind=narration，人物保持闭嘴静默表演。
 - production_plan.subtitle_mode：固定 off，captions 为空，speech.subtitle_enabled 为 false。
 - 不为各镜分别安排背景音乐，由全片合成 BGM 音轨统一承载；MV 的歌曲不写入镜头原生对白或环境声。
@@ -117,12 +116,23 @@ func storyboardOutputPrompt(contract storyboardGenerationContract) (string, erro
 		"同机位连续分段：每个不可逆的变化只排给一段；上一段写到接点当下，不预告下一段的结果。放置、递交等操作一拍做到支撑改变并脱手，除非原文还需握持；到位不再另排一次整理。随后拍已有的反应。接点落在反应中，就画已脱手的相对位置、视线与姿态，下一段从那一刻接演；仅在已有前景自然遮挡时借遮挡衔接，不为转场增加物件或运镜。",
 		"当前作品类型：" + contract.WorkTypeName + "（" + contract.WorkType + "）。\n" + profile,
 	}
+	if botmodel.StoryboardUsesAudioFirst(contract.WorkType) {
+		if storyboardRequiresIndependentShots(contract.WorkType) {
+			rules = append(rules, "独立并行制作各镜，不等待上一镜末帧。")
+		} else {
+			rules = append(rules, "单镜只绑定一个主场景素材（仅 continue_previous=true 且填写 camera_path 连续穿行进入相邻空间时允许两个场景）。同场相邻且无跳时优先 continue_previous=true 续拍或 match_previous=true 换机位；仅真正跨大场景换场时在 edit 中安排 300–400ms 的 crossfade，同场内保持 transition_type=none。")
+		}
+		rules = append(rules, "按母带时间规划镜头，在 edit 中安排转场、闪白和调色，sfx_cues 按时间点安排。包装模板默认 "+botmodel.StoryboardDefaultPackagingTemplate(contract.WorkType)+"。口播按幕填写 narration_script，使用 Qwen 配音；MV 只用歌曲。")
+	} else {
+		rules = append(rules, "所有镜头的 transition_type 为 none、transition_duration_ms 为 0。transition 写摄影上的承接意图，第一镜留空；不设计叠化、模糊、擦除或闪黑等画面特效。")
+	}
+	rules = append(rules, "未指定画幅时使用 "+botmodel.StoryboardDefaultAspectRatio(contract.WorkType))
 	if contract.WorkType == botmodel.StoryboardWorkTypeMV {
 		rules = append(rules, storyboardLyricsRules, "先按主音轨排整场动作和一条摄影路线，每镜用正常速度推进表演。只用主音轨，voice_mode 与 subtitle_mode 为 off。", storyboardPerShotBoundaryRules)
 	} else if contract.SceneTimeline {
 		rules = append(rules,
 			storyboardSceneTimelineRules,
-			"同场换机位时维持视线、动作与空间关系；换场或跳时从新场状态起拍。仅在已获准切镜且前一句已完整说完时，可在现有时长预算内安排一个短静默空镜、环境细节或新场建立镜作为缓冲；保持适用的空间光影和环境底声，不打断话轮。默认连续一镜到底的短片不加空镜。",
+			"同场换机位时在 spatial_layout 明写固定地标、人物画面侧与视线落点。正反打默认在对话轴同侧，双方视线相向；除非镜内看见越轴或人物换位，不镜像翻转站位。换场或跳时从新场状态起拍。仅在已获准切镜且前一句已完整说完时，可在现有时长预算内安排一个短静默空镜、环境细节或新场建立镜作为缓冲；保持适用的空间光影和环境底声，不打断话轮。默认连续一镜到底的短片不加空镜。",
 		)
 	} else {
 		rules = append(rules, storyboardCommonShotRules, storyboardPerShotBoundaryRules, storyboardPerShotSoundRules)
@@ -189,8 +199,8 @@ func storyboardGenerationContractForRequest(input map[string]any, maxShotDuratio
 	if !hasTimeline {
 		return contract, nil
 	}
-	if workType != botmodel.StoryboardWorkTypeMV {
-		return storyboardGenerationContract{}, fmt.Errorf("制作时间范围只适用于 MV 分镜")
+	if !botmodel.StoryboardUsesAudioFirst(workType) {
+		return storyboardGenerationContract{}, fmt.Errorf("制作时间范围只适用于音频先行分镜")
 	}
 	targetDuration := timeline.TargetDurationSeconds()
 	minShotCount, maxShotCount, err := botmodel.StoryboardShotCountRange(
@@ -214,7 +224,7 @@ func storyboardGenerationContractForRequest(input map[string]any, maxShotDuratio
 func storyboardDurationRules(contract storyboardGenerationContract) string {
 	base := fmt.Sprintf(`本次时长合同：
 - 每镜 duration 必须为 %d 至 %d 秒的整数。低于 %d 秒的内容并入相邻镜头；超过 %d 秒的内容必须拆开。
-- 需要切换取景时，优先在动作完成点、对白停顿或新信息出现处切镜，保留内容顺序；续拍只因生成时长拆段时，保留接点前后的同一运动阶段。按动作需要分配时长，不默认把总时长等分，不为填满时长让短动作变慢或在两端停住。时长多出的部分用有意义的正常速度动作，不延长无信息空镜。属于同一次连续拍摄的生成段使用 continue_previous；能在段内用运镜实现的景别、角度与空间变化不另起首帧。
+- 需要切换取景时，优先在动作完成点、对白停顿或新信息出现处切镜，保留内容顺序；续拍只因生成时长拆段时，保留接点前后的同一运动阶段。按动作需要分配时长，不默认把总时长等分，不为填满时长让短动作变慢或在两端停住，也不让人物保持同一静态举手/递物姿势僵持超过 2 秒，对话期间须伴随自然微动作、眼神或姿态推进。时长多出的部分用有意义的正常速度动作，不延长无信息空镜。属于同一次连续拍摄的生成段使用 continue_previous；能在段内用运镜实现的景别、角度与空间变化不另起首帧。
 - 先排完整动作，再到规定秒数取接点；不把短动作的结果存到镜尾，也不把已有的下一步留到下镜才开始。剧本写明的停顿照常保留。`, contract.MinShotDuration, contract.MaxShotDuration, contract.MinShotDuration, contract.MaxShotDuration)
 	if contract.SceneTimeline {
 		base = fmt.Sprintf("相邻 cut_at_second 之差为 %d 至 %d 秒。以正常速度排戏；不要用重复动作、减速或保持最后一帧补时长。剧情明确的停顿按原意保留。", contract.MinShotDuration, contract.MaxShotDuration)

@@ -225,11 +225,15 @@ func PlanStoryboardVideoFrames(document map[string]any, shotID string) (Storyboa
 			Continuous: shot["continue_previous"] == true || storyboardVideoSharesEnd(shots, index) ||
 				index == 0 && requiredString(mapField(document, "chapter_boundary"), "connection") == "continue",
 		}
+		independent := storyboardRequiresIndependentShots(requiredString(document, "work_type"))
+		if independent {
+			plan.Continuous = false
+		}
 		plan.Connection = "new"
 		plan.StartMaterialIDs = []string{}
 		hidden := storyboardStringItems(shot["opening_hidden_props"])
 		var previous []string
-		if index > 0 && requiredString(mapField(shot, "continuity_state"), "time_jump") == "" {
+		if !independent && index > 0 && requiredString(mapField(shot, "continuity_state"), "time_jump") == "" {
 			switch {
 			case shot["continue_previous"] == true:
 				plan.Connection = "continue"
@@ -265,36 +269,14 @@ func storyboardVideoSharesEnd(shots []any, index int) bool {
 
 func storyboardSpeechProductionPrompt(document map[string]any, itemID, editablePrompt string) (StoryboardProductionPrompt, error) {
 	if strings.HasPrefix(itemID, "master:") {
-		shots, _ := storyboardValueItems(document["shots"])
-		var lines []string
-		for _, rawShot := range shots {
-			shot := rawShot.(map[string]any)
-			speech, _ := storyboardValueItems(shot["speech"])
-			for _, rawSpeech := range speech {
-				line := rawSpeech.(map[string]any)
-				text := strings.TrimSpace(requiredString(line, "text"))
-				if text == "" {
-					continue
-				}
-				kind := requiredString(line, "kind")
-				switch {
-				case itemID == "master:narration" && kind == "narration":
-					lines = append(lines, text)
-				case strings.HasPrefix(itemID, "master:char:") && kind == "dialogue":
-					charID := strings.TrimPrefix(itemID, "master:char:")
-					if requiredString(line, "character_id") == charID {
-						lines = append(lines, text)
-					}
-				case strings.HasPrefix(itemID, "master:offscreen:") && kind == "dialogue":
-					speaker := strings.TrimPrefix(itemID, "master:offscreen:")
-					if requiredString(line, "character_id") == "" && firstStoryboardText(requiredString(line, "offscreen_speaker"), requiredString(line, "id")) == speaker {
-						lines = append(lines, text)
-					}
-				}
-			}
+		masters, err := PlanStoryboardSpeech(document)
+		if err != nil {
+			return StoryboardProductionPrompt{}, err
 		}
-		if len(lines) > 0 {
-			return StoryboardProductionPrompt{Prompt: firstStoryboardText(editablePrompt, strings.Join(lines, "\n\n"))}, nil
+		for _, master := range masters {
+			if master.ID == itemID {
+				return StoryboardProductionPrompt{Prompt: firstStoryboardText(editablePrompt, master.Prompt)}, nil
+			}
 		}
 		return StoryboardProductionPrompt{}, fmt.Errorf("分镜配音母带不存在: %s", itemID)
 	}
@@ -488,7 +470,7 @@ func storyboardShotImageProductionPrompt(
 		parts = append(parts, "按指定景别裁切，素材设定不要求完整入画，不为展示素材而扩大取景")
 	}
 	if !isEnd && shot["match_previous"] == true {
-		parts = append(parts, "沿用参考画面中仍适用的人物、道具与空间关系，按本镜首帧构图重新取景。严格继承同场既有画面的曝光度、色温、暗部层次和对比度，不擅自提亮或拉高饱和度。")
+		parts = append(parts, "沿用参考画面中仍适用的人物、道具与空间关系，按本镜首帧构图重新取景。按地标和视线保持对话轴线，接住上一镜最后的表情和持物手，不镜像翻转或重做动作。严格继承同场既有画面的曝光度、色温、暗部层次和对比度，不擅自提亮或拉高饱和度。")
 	}
 	parts = append(parts, storyboardProductionVisualStyle(context), storyboardProductionMaterialClause(context, shot, false, nil))
 	parts = append(parts,

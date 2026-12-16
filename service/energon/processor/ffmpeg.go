@@ -453,7 +453,7 @@ func appendFFmpegVideoEncodingArgs(args []string) []string {
 func ffmpegScalePadFilter(resolution string) string {
 	width, height, _ := strings.Cut(resolution, "x")
 	return fmt.Sprintf(
-		"scale=%s:%s:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%s:%s:(ow-iw)/2:(oh-ih)/2",
+		"scale=%s:%s:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=%s:%s:(ow-iw)/2:(oh-ih)/2",
 		width,
 		height,
 		width,

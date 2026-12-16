@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	botmodel "github.com/dever-package/bot/model/energon"
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
@@ -18,6 +19,7 @@ import (
 type writingBusyClient struct {
 	calls int
 	serve func(int, func(botprovider.StreamChunk) error) (*botprovider.Response, error)
+	do    func(int) (*botprovider.Response, error)
 }
 
 func (client *writingBusyClient) Stream(_ context.Context, _ botprovider.Request, write func(botprovider.StreamChunk) error) (*botprovider.Response, error) {
@@ -26,6 +28,10 @@ func (client *writingBusyClient) Stream(_ context.Context, _ botprovider.Request
 }
 
 func (client *writingBusyClient) Do(context.Context, botprovider.Request) (*botprovider.Response, error) {
+	if client.do != nil {
+		client.calls++
+		return client.do(client.calls)
+	}
 	return nil, errors.New("stream only")
 }
 func writingSourceClient(t *testing.T, ctx context.Context, client *writingBusyClient, stream *nativeOutputStream) (context.Context, botprovider.StreamClient) {
@@ -155,10 +161,50 @@ func testWritingBusyRetryRejectsUnrelatedFailures(t *testing.T) {
 	}
 }
 
+func testWritingBusyRetryNonStreamingMedia429(t *testing.T) {
+	original := sourceBusyNonStreamDelays
+	sourceBusyNonStreamDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond}
+	defer func() { sourceBusyNonStreamDelays = original }()
+
+	t.Run("recovers on fourth attempt", func(t *testing.T) {
+		waits := 0
+		stream := writingBusyStream(func(output botprotocol.Output) error {
+			if strings.Contains(botprotocol.AsText(output["text"]), "重试") {
+				waits++
+			}
+			return nil
+		})
+		client := &writingBusyClient{do: func(attempt int) (*botprovider.Response, error) {
+			if attempt <= 3 {
+				return &botprovider.Response{StatusCode: 429, Body: map[string]any{"error": map[string]any{"code": "gateway_concurrency_limit"}}}, nil
+			}
+			return &botprovider.Response{StatusCode: 200, Body: map[string]any{"data": []any{map[string]any{"url": "https://example.test/ok.png"}}}}, nil
+		}}
+		ctx, common := writingSourceClient(t, context.Background(), client, &stream)
+		resp, err := common.(botprovider.Client).Do(ctx, botprovider.Request{Operation: "submit"})
+		if err != nil || resp == nil || resp.StatusCode != 200 || client.calls != 4 || waits != 3 {
+			t.Fatalf("expected non-streaming 429 recovery on 4th attempt: calls=%d waits=%d resp=%v err=%v", client.calls, waits, resp, err)
+		}
+	})
+
+	t.Run("bounded at five retries", func(t *testing.T) {
+		stream := writingBusyStream(func(botprotocol.Output) error { return nil })
+		client := &writingBusyClient{do: func(_ int) (*botprovider.Response, error) {
+			return &botprovider.Response{StatusCode: 429, Body: map[string]any{"error": map[string]any{"code": "gateway_concurrency_limit"}}}, nil
+		}}
+		ctx, common := writingSourceClient(t, context.Background(), client, &stream)
+		resp, err := common.(botprovider.Client).Do(ctx, botprovider.Request{Operation: "submit"})
+		if err != nil || resp == nil || resp.StatusCode != 429 || client.calls != 6 {
+			t.Fatalf("expected non-streaming 429 bounded at 5 retries (6 calls): calls=%d resp=%v err=%v", client.calls, resp, err)
+		}
+	})
+}
+
 func TestWritingBusyRetry(t *testing.T) {
 	runtimefixture.New(t)
 	t.Run("explicit rejection", testWritingBusyRetryAfterExplicitRejection)
 	t.Run("bounded and cancelable", testWritingBusyRetryBoundedAndCancelable)
 	t.Run("partial output", testWritingBusyRetryNeverReplaysPartialOutput)
 	t.Run("unrelated errors", testWritingBusyRetryRejectsUnrelatedFailures)
+	t.Run("non-streaming media 429", testWritingBusyRetryNonStreamingMedia429)
 }

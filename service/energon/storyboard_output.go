@@ -28,7 +28,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 	}
 	singleShotEdit := requiredString(contractContext.RequestInput, "_storyboard_shot_edit") != ""
 	isMV := durationContract.WorkType == botmodel.StoryboardWorkTypeMV
-	isAd := durationContract.WorkType == botmodel.StoryboardWorkTypeAd
+	isPromo := durationContract.WorkType == botmodel.StoryboardWorkTypePromo
 	durationContract.SceneTimeline = storyboardTracksContinuity(durationContract.WorkType) && !singleShotEdit
 	durationContract.EditTimelineState = singleShotEdit && contractContext.RequestInput["_storyboard_edit_timeline_state"] == true
 	durationContract.ShotPerformance = !durationContract.SceneTimeline
@@ -121,7 +121,19 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 			}
 		}
 	}
-	if isMV || isAd {
+	if botmodel.StoryboardUsesAudioFirst(durationContract.WorkType) {
+		fields := mapField(shotSchema, "properties")
+		text := map[string]any{"type": "string"}
+		properties["packaging"] = map[string]any{"type": "object", "properties": map[string]any{"template": map[string]any{"type": "string", "enum": []string{"none", "xhs_lifestyle", "variety_promo", "mv_lyrics"}}, "props": map[string]any{"type": "object"}}, "required": []string{"template", "props"}}
+		if !isMV {
+			properties["narration_script"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"act": text, "text": text, "emotion": text, "voice": text}, "required": []string{"act", "text", "emotion", "voice"}}}
+		}
+		gain := map[string]any{"type": "number", "minimum": 0, "maximum": 1}
+		properties["sfx_cues"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"type": map[string]any{"type": "string", "enum": []string{"whoosh", "sub_boom", "chime", "pop", "tick"}}, "time_sec": map[string]any{"type": "number", "minimum": 0}, "volume": gain}, "required": []string{"type", "time_sec", "volume"}}}
+		fields["edit"] = map[string]any{"type": "object", "properties": map[string]any{"color_grade": map[string]any{"type": "string", "enum": []string{"none", "cool", "warm", "culinary", "cinema"}}, "flash_in": map[string]any{"type": "boolean"}, "ambience_gain": gain, "transition_type": map[string]any{"type": "string", "enum": []string{"none", "fade", "fadeblack", "fadewhite", "crossfade"}}, "transition_duration_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 5000}}}
+		fields["keyframe_mode"] = map[string]any{"type": "string", "enum": []string{"ai_image", "ref_image"}}
+	}
+	if isMV || isPromo {
 		fields := mapField(shotSchema, "properties")
 		shotSchema["required"] = append(shotSchema["required"].([]any), "handoff")
 		handoff := mapField(fields, "handoff")
@@ -143,7 +155,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 	return powerOutputContract{
 		Type:        "分镜脚本",
 		Description: description,
-		Strict:      durationContract.SceneTimeline || isMV || isAd,
+		Strict:      durationContract.SceneTimeline || isMV || isPromo,
 		Prompt:      prompt,
 		Schema:      schema,
 		Normalize: func(output map[string]any, requestInput map[string]any) (map[string]any, error) {
@@ -455,7 +467,7 @@ func normalizeStoryboardOutput(
 	if stylePrompt == "" {
 		stylePrompt = botmodel.DefaultStoryboardStylePrompt(visualMode, false)
 	}
-	aspectRatio := normalizeStoryboardAspectRatio(requiredString(input, "aspect_ratio"))
+	aspectRatio := normalizeStoryboardAspectRatio(firstStoryboardText(requiredString(input, "aspect_ratio"), botmodel.StoryboardDefaultAspectRatio(durationContract.WorkType)))
 	if mode := requiredString(settingStyle, "visual_mode"); mode != "" {
 		visualMode = mode
 		stylePrompt = requiredString(settingStyle, "style_prompt")
@@ -469,8 +481,9 @@ func normalizeStoryboardOutput(
 		targetDuration += duration
 	}
 	result := map[string]any{
-		"type":    botmodel.OutputTypeStoryboard,
-		"version": botmodel.StoryboardVersion,
+		"type":      botmodel.OutputTypeStoryboard,
+		"version":   botmodel.StoryboardVersion,
+		"work_type": durationContract.WorkType, "drive_mode": botmodel.StoryboardDriveModeForWorkType(durationContract.WorkType),
 		"workflow": map[string]any{
 			"status":       "draft",
 			"confirmed_at": "",
@@ -489,6 +502,20 @@ func normalizeStoryboardOutput(
 		"references":        []any{},
 		"shots":             shots,
 		"materials":         materials,
+	}
+	if botmodel.StoryboardUsesAudioFirst(durationContract.WorkType) {
+		for _, k := range []string{"narration_script", "sfx_cues", "packaging"} {
+			if v, ok := input[k]; ok {
+				result[k] = v
+			}
+		}
+		if durationContract.WorkType == botmodel.StoryboardWorkTypeMV &&
+			strings.EqualFold(requiredString(mapField(result, "packaging"), "template"), "mv_lyrics") {
+			result["packaging"] = map[string]any{"template": "none", "props": map[string]any{}}
+		}
+		if result["packaging"] == nil {
+			result["packaging"] = map[string]any{"template": botmodel.StoryboardDefaultPackagingTemplate(durationContract.WorkType), "props": map[string]any{}}
+		}
 	}
 	if durationContract.TargetDuration > 0 {
 		result[botmodel.StoryboardRangeStartMSKey] = durationContract.RangeStartMS
@@ -749,8 +776,18 @@ func normalizeStoryboardShots(
 			matchesPrevious = storyboardShouldMatchPrevious(previousMaterialIDs, materialIDSet, materialTypes)
 		}
 		continuesPrevious := index > 0 && continuePrevious
+		if storyboardRequiresIndependentShots(durationContract.WorkType) {
+			continuesPrevious = false
+			matchesPrevious = false
+		}
 		rawHandoff := mapField(row, "handoff")
 		cameraPath := requiredString(rawHandoff, "camera_path")
+		materialIDs, materialIDSet = pruneStoryboardExtraScenes(
+			materialIDs,
+			materialIDSet,
+			materialTypes,
+			continuesPrevious && cameraPath != "",
+		)
 		if continuesPrevious && cameraPath == "" && storyboardIntroducesScene(previousMaterialIDs, materialIDSet, materialTypes) {
 			if durationContract.SceneTimeline {
 				return nil, fmt.Errorf("镜头 %d 的续拍引入了新的场景素材，须明确连续运镜路径或在时间线上标记换场", index+1)
@@ -758,6 +795,13 @@ func normalizeStoryboardShots(
 			// 接不上尾帧但仍在同一场戏内时，以尾帧为底改图，不从零重画。
 			continuesPrevious = false
 			matchesPrevious = storyboardShouldMatchPrevious(previousMaterialIDs, materialIDSet, materialTypes)
+		}
+		hasTimeJump := strings.TrimSpace(requiredString(mapField(row, "continuity_state"), "time_jump")) != ""
+		if index > 0 && botmodel.StoryboardUsesAudioFirst(durationContract.WorkType) &&
+			!storyboardRequiresIndependentShots(durationContract.WorkType) &&
+			!continuesPrevious && !matchesPrevious && !hasTimeJump &&
+			storyboardShouldMatchPrevious(previousMaterialIDs, materialIDSet, materialTypes) {
+			matchesPrevious = true
 		}
 		if continuesPrevious {
 			matchesPrevious = false
@@ -864,10 +908,23 @@ func normalizeStoryboardShots(
 			"continue_previous":      continuesPrevious,
 			"continuity_anchor":      continuityAnchor,
 			"continuity_state":       continuityState,
-			"lyric_line_indexes":     normalizeStoryboardLyricLineIndexes(row["lyric_line_indexes"]),
+			"lyric_line_indexes":     normalizeStoryboardLyricLineIndexes(row["lyric_line_indexes"], 0, 0),
 			"speech":                 speech,
 			"captions":               captions,
 		})
+		shot := shots[len(shots)-1].(map[string]any)
+		if botmodel.StoryboardUsesAudioFirst(durationContract.WorkType) {
+			for _, k := range []string{"edit", "keyframe_mode", "first_frame", "reference_image"} {
+				if v, ok := row[k]; ok {
+					shot[k] = v
+				}
+			}
+		}
+		if continuesPrevious {
+			delete(shot, "first_frame")
+			delete(shot, "reference_image")
+			shot["keyframe_mode"] = "continue_last_frame"
+		}
 		if captureDuration > duration {
 			shots[len(shots)-1].(map[string]any)["capture_duration"] = captureDuration
 		}
@@ -901,6 +958,44 @@ func storyboardIntroducesScene(previous, current map[string]struct{}, materialTy
 	return false
 }
 
+func pruneStoryboardExtraScenes(
+	materialIDs []any,
+	materialIDSet map[string]struct{},
+	materialTypes map[string]string,
+	allowTransitionPair bool,
+) ([]any, map[string]struct{}) {
+	maxScenes := 1
+	if allowTransitionPair {
+		maxScenes = 2
+	}
+	scenes := 0
+	for _, raw := range materialIDs {
+		if id, ok := raw.(string); ok && materialTypes[id] == "scene" {
+			scenes++
+		}
+	}
+	if scenes <= maxScenes {
+		return materialIDs, materialIDSet
+	}
+	kept := make([]any, 0, len(materialIDs))
+	keptSet := make(map[string]struct{}, len(materialIDSet))
+	keptScenes := 0
+	for _, raw := range materialIDs {
+		id, _ := raw.(string)
+		if materialTypes[id] == "scene" {
+			if keptScenes >= maxScenes {
+				continue
+			}
+			keptScenes++
+		}
+		kept = append(kept, raw)
+		if id != "" {
+			keptSet[id] = struct{}{}
+		}
+	}
+	return kept, keptSet
+}
+
 func storyboardShouldMatchPrevious(
 	previousMaterialIDs map[string]struct{},
 	currentMaterialIDs map[string]struct{},
@@ -932,14 +1027,19 @@ func normalizeStoryboardLyricsPlan(requestInput map[string]any, workType string,
 		return "", nil
 	}
 	plans := make([]botmodel.StoryboardLyricShotPlan, 0, len(shots))
+	lastIndex := 0
 	for _, value := range shots {
 		shot := value.(map[string]any)
 		duration, _ := integerValue(shot["duration"])
-		indexes := normalizeStoryboardLyricLineIndexes(shot["lyric_line_indexes"])
+		indexes := normalizeStoryboardLyricLineIndexes(shot["lyric_line_indexes"], len(lyrics), lastIndex)
 		shot["lyric_line_indexes"] = indexes
 		plan := botmodel.StoryboardLyricShotPlan{Duration: duration}
 		for _, raw := range indexes {
-			plan.LineIndexes = append(plan.LineIndexes, raw.(int))
+			lineIndex := raw.(int)
+			plan.LineIndexes = append(plan.LineIndexes, lineIndex)
+			if lineIndex > lastIndex {
+				lastIndex = lineIndex
+			}
 		}
 		plans = append(plans, plan)
 	}
@@ -957,7 +1057,7 @@ func normalizeStoryboardLyricsPlan(requestInput map[string]any, workType string,
 	return botmodel.BuildStoryboardLyricsLRCFromInput(lyricsInput, completedPlans)
 }
 
-func normalizeStoryboardLyricLineIndexes(value any) []any {
+func normalizeStoryboardLyricLineIndexes(value any, maxLine int, minLine int) []any {
 	seen := map[int]struct{}{}
 	indexes := make([]int, 0)
 	items, ok := storyboardValueItems(value)
@@ -966,7 +1066,7 @@ func normalizeStoryboardLyricLineIndexes(value any) []any {
 	}
 	for _, raw := range items {
 		index, ok := integerValue(raw)
-		if !ok || index < 1 {
+		if !ok || index < 1 || (maxLine > 0 && index > maxLine) || index < minLine {
 			continue
 		}
 		if _, exists := seen[index]; exists {
@@ -989,7 +1089,7 @@ func normalizeStoryboardContinuityState(value any, workType string, shotIndex in
 		return nil, fmt.Errorf("镜头 %d 的连续状态格式无效", shotIndex+1)
 	}
 	result := map[string]any{"entry": requiredString(state, "entry"), "exit": requiredString(state, "exit")}
-	if workType == botmodel.StoryboardWorkTypeAd {
+	if workType == botmodel.StoryboardWorkTypePromo {
 		if len(state) != 2 || result["entry"] == "" || result["exit"] == "" {
 			return nil, fmt.Errorf("镜头 %d 的广告 continuity_state 只允许 entry、exit，二者均须为非空文本", shotIndex+1)
 		}

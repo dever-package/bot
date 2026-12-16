@@ -19,6 +19,8 @@ type ShotRowActions = {
   dropPlacement?: "before" | "after";
 };
 
+import {COLOR_GRADES} from "./space-video-compose";
+
 export function StoryboardShotList<Shot extends StoryboardReadableShot>({
   shots, storyboard, groups, promptVersion, onGenerate, onSave, onCreateRevision, onBusyChange,
   disabled = false, rowActions,
@@ -102,7 +104,7 @@ export function StoryboardShotList<Shot extends StoryboardReadableShot>({
                     onClick={(event) => { event.stopPropagation(); actions.onRemove?.(); }}><Trash2 size={12} /></button>
                 ) : undefined}
               >
-                <div className="ws-storyboard-shot-body">
+                <div className="ws-storyboard-shot-body"><small>{shot.keyframe_mode==="ref_image" || shot.first_frame || shot.reference_image ? "现成首帧" : shot.keyframe_mode==="continue_last_frame" || shot.continue_previous ? "续拍末帧" : "AI 生图"} · {COLOR_GRADES[shot.edit?.color_grade || "none"]}{shot.edit?.flash_in ? " · 闪白入场":""}</small>
                   <span className="ws-storyboard-shot-description">{shot.description.trim() || shot.beat.trim() || "暂无镜头描述"}</span>
                 </div>
                 {storyboard ? (

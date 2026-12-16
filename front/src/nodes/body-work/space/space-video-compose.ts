@@ -127,7 +127,33 @@ export type VideoComposeSubtitleTrack = {
   source: "speech" | "caption";
 };
 
+export const COLOR_GRADES = {
+  none: "原片",
+  cool: "冷灰痛点",
+  warm: "暖阳治愈",
+  culinary: "美食焦糖",
+  cinema: "电影胶片",
+} as const;
+export type ColorGrade = "" | keyof typeof COLOR_GRADES;
+export const PACKAGING_TEMPLATES = {
+  none: "无包装",
+  xhs_lifestyle: "小红书治愈竖屏",
+  variety_promo: "综艺宣传片",
+  mv_lyrics: "MV 动态歌词",
+} as const;
+export type Packaging = {
+  template: keyof typeof PACKAGING_TEMPLATES;
+  props: Record<string, unknown>;
+};
+export type SfxCue = {
+  type: "whoosh" | "sub_boom" | "chime" | "pop" | "tick";
+  time_sec: number;
+  volume: number;
+};
+
 export type VideoComposeClip = {
+  flash_in?: boolean;
+  color_grade?: ColorGrade;
   id: string;
   title: string;
   sourceEdgeId?: string;
@@ -154,14 +180,22 @@ export type VideoComposeClip = {
 };
 
 export type CanvasVideoComposition = {
+  broadcast_audio?: boolean;
+  preserve_ambience?: boolean;
+  packaging?: Packaging;
+  sfx_cues?: SfxCue[];
   version: 3;
   storyboardBaseline?: {
+    packaging?: Packaging;
+    sfx_cues?: SfxCue[];
     clips: VideoComposeClip[];
     audioTracks: VideoComposeGlobalAudioTrack[];
   };
   clips: VideoComposeClip[];
   audioTracks: VideoComposeGlobalAudioTrack[];
   settings: {
+    target_resolution?: "" | "1080p";
+    quality_preset?: "" | "broadcast";
     resolution: string;
     fps: number;
   };
@@ -201,6 +235,8 @@ export function normalizeVideoComposition(
     ...(Array.isArray(baseline.clips) && Array.isArray(baseline.audioTracks)
       ? {
           storyboardBaseline: {
+            packaging:baseline.packaging,
+            sfx_cues:baseline.sfx_cues ?? baseline.sfxCues,
             clips: baseline.clips
               .map(normalizeVideoComposeClip)
               .filter(Boolean) as VideoComposeClip[],
@@ -210,9 +246,15 @@ export function normalizeVideoComposition(
           },
         }
       : {}),
+    ...(row.broadcast_audio != null || row.broadcastAudio != null ? {broadcast_audio:booleanValue(row.broadcast_audio ?? row.broadcastAudio)}:{}),
+    ...(row.preserve_ambience != null || row.preserveAmbience != null ? {preserve_ambience:booleanValue(row.preserve_ambience ?? row.preserveAmbience)}:{}),
+    ...(row.packaging ? {packaging:{template:row.packaging.template,props:recordValue(row.packaging.props)}}:{}),
+    ...(Array.isArray(row.sfx_cues ?? row.sfxCues) ? {sfx_cues:(row.sfx_cues ?? row.sfxCues).map((cue:Record<string,any>)=>({type:cue.type,time_sec:cue.time_sec ?? cue.timeSec,volume:cue.volume}))}:{}),
     clips: clips as VideoComposeClip[],
     audioTracks: audioTracks as VideoComposeGlobalAudioTrack[],
     settings: {
+      ...(settings.target_resolution != null || settings.targetResolution != null ? {target_resolution:(settings.target_resolution ?? settings.targetResolution)==="1080p"?"1080p":""}:{}),
+      ...(settings.quality_preset != null || settings.qualityPreset != null ? {quality_preset:(settings.quality_preset ?? settings.qualityPreset)==="broadcast"?"broadcast":""}:{}),
       resolution: stringValue(settings.resolution) || "auto",
       fps: clampNumber(settings.fps, 0, 120, 0),
     },
@@ -319,6 +361,8 @@ function normalizeVideoComposeClip(value: unknown): VideoComposeClip | null {
   const sourceEdgeId = stringValue(row.sourceEdgeId ?? row.source_edge_id);
   const clip: VideoComposeClip = {
     id,
+    ...(row.flash_in != null || row.flashIn != null ? {flash_in:booleanValue(row.flash_in ?? row.flashIn)}:{}),
+    ...(row.color_grade != null || row.colorGrade != null ? {color_grade:row.color_grade ?? row.colorGrade}:{}),
     title: stringValue(row.title) || visualVideo?.label || "镜头",
     ...(sourceEdgeId ? { sourceEdgeId } : {}),
     ...(numberValue(row.sourceStart ?? row.source_start) > 0 ? {sourceStart: numberValue(row.sourceStart ?? row.source_start)} : {}),
@@ -528,7 +572,7 @@ function normalizeVideoComposeMediaItems(
   return result;
 }
 
-function normalizeTransitionType(value: unknown): VideoComposeTransitionType {
+export function normalizeTransitionType(value: unknown): VideoComposeTransitionType {
   const type = stringValue(value) as VideoComposeTransitionType;
   return VIDEO_COMPOSE_TRANSITION_GROUPS.some((group) =>
     group.options.some((option) => option.key === type),

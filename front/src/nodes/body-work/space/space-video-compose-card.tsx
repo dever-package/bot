@@ -9,6 +9,8 @@ import { SequenceCard } from "./space-sequence-card";
 import { SpaceTooltip } from "./space-tooltip";
 import { FirstFrameVideo } from "@/components/media/first-frame-video";
 
+import {COLOR_GRADES} from "./space-video-compose";
+
 export type VideoComposeClipPanel = "sound" | "transition";
 
 export function VideoComposeClipCard({
@@ -133,6 +135,7 @@ export function VideoComposeClipCard({
         ) : null}
       </div>
       <footer>
+        {(clip.color_grade && clip.color_grade!=="none" || clip.flash_in) && <small>{[clip.color_grade && COLOR_GRADES[clip.color_grade],clip.flash_in && "闪白"].filter(Boolean).join(" · ")}</small>}
         <CardAction
           active={soundActive}
           label="声音"

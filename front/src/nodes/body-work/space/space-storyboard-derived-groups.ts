@@ -437,6 +437,13 @@ function refreshStoryboardDerivedGroups(input: {
         ) || changed;
     }
   }
+  changed =
+    invalidateStoryboardFrameResults(
+      input.canvas.nodes,
+      nodes,
+      input.storyboardNode.id,
+      input.previousNodes,
+    ) || changed;
   if (storyboardProductionIncludesComposition(input.storyboard)) {
     const composition = syncStoryboardCompositionNode({
       nodes,

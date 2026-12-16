@@ -22,6 +22,7 @@ import {
   sameOrderedIds,
 } from "./space-ordered-list";
 import {
+  COLOR_GRADES, PACKAGING_TEMPLATES, type Packaging, type SfxCue, type ColorGrade,
   emptyVideoComposition,
   normalizeVideoComposition,
   formatVideoComposeDuration,
@@ -133,7 +134,8 @@ export function VideoComposeView({
     : undefined;
   const totalDuration = videoCompositionDuration(value);
   const blockingIssues = videoCompositionBlockingIssues(value);
-  const runDisabled =
+  const [jsonError,setJsonError] = useState(false);
+  const runDisabled = jsonError ||
     running ||
     readonly ||
     value.clips.length === 0 ||
@@ -428,6 +430,15 @@ export function VideoComposeView({
         )}
       </div>
 
+      <details className="ws-compose-finishing nodrag nopan nowheel"><summary>精剪与包装</summary>
+        <fieldset disabled={readonly || running}>
+          <label><input type="checkbox" checked={value.settings.target_resolution === "1080p" && value.settings.quality_preset === "broadcast"} onChange={e=>update({...value,settings:{...value.settings,target_resolution:e.target.checked?"1080p":"",quality_preset:e.target.checked?"broadcast":""}})} />1080P 广播超采锐化</label>
+          <label><input type="checkbox" checked={!!value.broadcast_audio} onChange={e=>update({...value,broadcast_audio:e.target.checked})}/>播音四轨混音</label>
+          <label><input type="checkbox" checked={!!value.preserve_ambience} onChange={e=>update({...value,preserve_ambience:e.target.checked})}/>保留真实环境音</label>
+          {selectedClip && <><label>调色预设 · {selectedClip.title}<select value={selectedClip.color_grade || "none"} onChange={e=>updateClip(selectedClip.id,{color_grade:e.target.value as ColorGrade})}>{Object.entries(COLOR_GRADES).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label><label><input type="checkbox" checked={!!selectedClip.flash_in} onChange={e=>updateClip(selectedClip.id,{flash_in:e.target.checked})}/>闪白入场</label></>}
+          <PackagingEditor value={value} update={update} onInvalid={setJsonError}/>
+        </fieldset>
+      </details>
       {selectedClip && activePanel ? (
         <VideoComposeClipInspector
           clip={selectedClip}
@@ -514,6 +525,160 @@ export function VideoComposeView({
           onClose={() => setPickerTarget("")}
         />
       ) : null}
+    </>
+  );
+}
+
+function PackagingEditor({
+  value,
+  update,
+  onInvalid,
+}: {
+  value: CanvasVideoComposition;
+  update: (v: CanvasVideoComposition) => void;
+  onInvalid: (invalid: boolean) => void;
+}) {
+  const template = value.packaging?.template || "none";
+  const props = value.packaging?.props || {};
+  const watermark = (props.watermark || {}) as Record<string, unknown>;
+  const progress = (props.progress_bar || {}) as Record<string, unknown>;
+  const patch = (change: Record<string, unknown>) =>
+    update({
+      ...value,
+      packaging: { template, props: { ...props, ...change } },
+    });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const applyJSON = (raw: string) => {
+    setDraft(raw);
+    try {
+      const obj = JSON.parse(raw);
+      if (
+        !obj ||
+        typeof obj.props !== "object" ||
+        obj.props === null ||
+        Array.isArray(obj.props) ||
+        !Array.isArray(obj.sfx_cues)
+      )
+        throw new Error("需要 props 对象和 sfx_cues 数组");
+      for (const cue of obj.sfx_cues) {
+        if (
+          !cue ||
+          !["whoosh", "sub_boom", "chime", "pop", "tick"].includes(cue.type) ||
+          !Number.isFinite(cue.time_sec) ||
+          cue.time_sec < 0 ||
+          !Number.isFinite(cue.volume) ||
+          cue.volume < 0 ||
+          cue.volume > 1
+        )
+          throw new Error("请检查音效类型、起点和音量（0–1）");
+      }
+      update({
+        ...value,
+        packaging: { template, props: obj.props },
+        sfx_cues: obj.sfx_cues as SfxCue[],
+      });
+      setError("");
+      onInvalid(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "JSON 格式错误");
+      onInvalid(true);
+    }
+  };
+  return (
+    <>
+      <label>
+        包装模板
+        <select
+          value={template}
+          onChange={(e) => {
+            setDraft(null);
+            setError("");
+            onInvalid(false);
+            update({
+              ...value,
+              packaging: {
+                template: e.target.value as Packaging["template"],
+                props,
+              },
+            });
+          }}
+        >
+          {Object.entries(PACKAGING_TEMPLATES).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {template !== "none" && (
+        <>
+          <label>
+            水印文字
+            <input
+              value={String(watermark.text ?? "")}
+              onChange={(e) =>
+                patch({ watermark: { ...watermark, text: e.target.value } })
+              }
+            />
+          </label>
+          <label>
+            水印透明度
+            <input
+              type="number"
+              min="0"
+              max="1"
+              step="0.05"
+              value={Number(watermark.opacity ?? 0.5)}
+              onChange={(e) =>
+                patch({
+                  watermark: {
+                    ...watermark,
+                    opacity: Math.min(1, Math.max(0, Number(e.target.value))),
+                  },
+                })
+              }
+            />
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={progress.enabled === true}
+              onChange={(e) =>
+                patch({
+                  progress_bar: { ...progress, enabled: e.target.checked },
+                })
+              }
+            />
+            底部进度条
+          </label>
+          <label>
+            进度条标签
+            <input
+              value={String(progress.label ?? "")}
+              onChange={(e) =>
+                patch({ progress_bar: { ...progress, label: e.target.value } })
+              }
+            />
+          </label>
+        </>
+      )}
+      <details className="ws-compose-json">
+        <summary>高级包装 Props / SFX JSON</summary>
+        <textarea
+          aria-label="高级包装 Props / SFX JSON"
+          aria-invalid={!!error}
+          value={
+            draft ??
+            JSON.stringify({ props, sfx_cues: value.sfx_cues ?? [] }, null, 2)
+          }
+          onChange={(e) => applyJSON(e.target.value)}
+          onBlur={() => {
+            if (!error) setDraft(null);
+          }}
+        />
+        {error && <small role="alert">{error}</small>}
+      </details>
     </>
   );
 }

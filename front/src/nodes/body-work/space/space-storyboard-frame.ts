@@ -189,6 +189,21 @@ export function storyboardFrameRunSummary(
       }
     }
   }
+  // If an upstream shot/asset is pending, re-run any dependent work node (such as
+  // post-video dialogue speech masters or video composition) instead of reusing stale output.
+  let propagated = true;
+  while (propagated) {
+    propagated = false;
+    for (const candidate of workNodes) {
+      if (scheduled.has(candidate.id)) continue;
+      const deps = candidate.storyboardItem?.dependencyNodeIds || [];
+      if (deps.some((id) => scheduled.has(id))) {
+        scheduled.add(candidate.id);
+        pendingNodes.push(candidate);
+        propagated = true;
+      }
+    }
+  }
   if (pendingNodes.length === 0) {
     return { pendingNodeIds: [] as string[], blockedReason: "制作区已完成" };
   }

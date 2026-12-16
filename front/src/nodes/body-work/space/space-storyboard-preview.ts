@@ -10,7 +10,7 @@ export type StoryboardReadableShot = Pick<
   | "camera_instruction"
   | "start_framing"
   | "shared_end_shot_id"
-> & {
+> & Partial<Pick<StoryboardShot,"keyframe_mode"|"first_frame"|"reference_image"|"continue_previous"|"edit">> & {
   speech: Pick<
     StoryboardShot["speech"][number],
     "id" | "kind" | "text" | "character_id"

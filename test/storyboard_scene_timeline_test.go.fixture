@@ -789,7 +789,7 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(longContract.Prompt, "同场连续叙事默认全程 continue_previous=true") || !strings.Contains(longContract.Prompt, "8–10 秒完整长段") {
+	if !strings.Contains(longContract.Prompt, "同场连续叙事默认全程 continue_previous=true") || !strings.Contains(longContract.Prompt, "同场默认每段 5 秒") {
 		t.Fatalf("expected motivated cut guidance")
 	}
 

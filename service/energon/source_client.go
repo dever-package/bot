@@ -12,6 +12,39 @@ import (
 	bottask "github.com/dever-package/bot/service/energon/task"
 )
 
+var (
+	sourceBusyStreamDelays    = []time.Duration{2 * time.Second, 4 * time.Second}
+	sourceBusyNonStreamDelays = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 45 * time.Second}
+)
+
+func sourceBusyRetryDelays(streaming bool) []time.Duration {
+	if streaming {
+		return sourceBusyStreamDelays
+	}
+	return sourceBusyNonStreamDelays
+}
+
+func sourceBusyRetryDelay(attempt int, streaming bool, response *botprovider.Response) time.Duration {
+	delays := sourceBusyRetryDelays(streaming)
+	delay := time.Duration(attempt+1) * 2 * time.Second
+	if attempt >= 0 && attempt < len(delays) {
+		delay = delays[attempt]
+	} else if len(delays) > 0 {
+		delay = delays[len(delays)-1]
+	}
+	if response != nil {
+		if raw := response.Headers["Retry-After"]; raw != "" {
+			if seconds, e := strconv.Atoi(strings.TrimSpace(raw)); e == nil && seconds > 0 {
+				delay = time.Duration(seconds) * time.Second
+			}
+		}
+	}
+	if delay > time.Minute {
+		delay = time.Minute
+	}
+	return delay
+}
+
 // The same client is passed to protocol submission, polling, cancellation and
 // authenticated result resolution. Only the leaf source context carries an account slot.
 type sourceClient struct{ base botprovider.Client }
@@ -62,7 +95,9 @@ func (client sourceClient) request(ctx context.Context, req botprovider.Request,
 		if guarded && guard.HasOutput() {
 			retry = false
 		}
-		if !retry || attempt >= 2 {
+		streaming := handler != nil
+		maxRetries := len(sourceBusyRetryDelays(streaming))
+		if !retry || attempt >= maxRetries {
 			if operation == "submit" && (response != nil && response.StatusCode < 400 && !call.async || knownSubmissionRejection(response) || retry) {
 				if completeErr := call.complete(context.WithoutCancel(ctx)); completeErr != nil {
 					return response, completeErr
@@ -78,21 +113,11 @@ func (client sourceClient) request(ctx context.Context, req botprovider.Request,
 			guard.Reset()
 		}
 
-		delay := time.Duration(attempt+1) * 2 * time.Second
-		if response != nil {
-			if raw := response.Headers["Retry-After"]; raw != "" {
-				if seconds, e := strconv.Atoi(strings.TrimSpace(raw)); e == nil && seconds > 0 {
-					delay = time.Duration(seconds) * time.Second
-				}
-			}
-		}
+		delay := sourceBusyRetryDelay(attempt, streaming, response)
 		if call.notify != nil {
-			if notifyErr := call.notify(fmt.Sprintf("来源并发繁忙，%d 秒后重试（%d/2）", int(delay/time.Second), attempt+1)); notifyErr != nil {
+			if notifyErr := call.notify(fmt.Sprintf("来源并发繁忙，%d 秒后重试（%d/%d）", int(delay/time.Second), attempt+1, maxRetries)); notifyErr != nil {
 				return response, notifyErr
 			}
-		}
-		if delay > time.Minute {
-			delay = time.Minute
 		}
 		timer := time.NewTimer(delay)
 		select {

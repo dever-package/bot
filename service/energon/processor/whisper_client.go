@@ -40,6 +40,19 @@ type WhisperTranscript struct {
 	Words    []WhisperWord    `json:"words"`
 }
 
+// TranscribeStoryboardMaster resolves a system media reference before uploading its audio to Whisper.
+func TranscribeStoryboardMaster(ctx context.Context, reference string) (WhisperTranscript, error) {
+	workspace, err := os.MkdirTemp("", "storyboard-master-")
+	if err != nil {
+		return WhisperTranscript{}, err
+	}
+	defer os.RemoveAll(workspace)
+	path, err := newFFmpegMediaResolver(ctx, workspace).Resolve(reference)
+	if err != nil {
+		return WhisperTranscript{}, err
+	}
+	return TranscribeWithWhisper(ctx, path, "", "")
+}
 func whisperServiceBaseURL() string {
 	if raw := strings.TrimSpace(os.Getenv("DEVER_WHISPER_URL")); raw != "" {
 		return strings.TrimRight(raw, "/")
@@ -54,6 +67,39 @@ func TranscribeWithWhisper(
 	mediaPath string,
 	language string,
 	initialPrompt string,
+) (WhisperTranscript, error) {
+	prompt := strings.TrimSpace(initialPrompt)
+	result, err := transcribeWithWhisperOnce(ctx, mediaPath, language, prompt)
+	if err != nil {
+		return WhisperTranscript{}, err
+	}
+	// faster-whisper large-v3-turbo can emit U+FFFD on Chinese prompts with full-width
+	// punctuation, aborting word-timestamp alignment mid-utterance. Retry cleanly without prompt.
+	if prompt != "" && whisperTranscriptHasCorruptWords(result) {
+		if retry, retryErr := transcribeWithWhisperOnce(ctx, mediaPath, language, ""); retryErr == nil && len(retry.Words) >= len(result.Words) {
+			return retry, nil
+		}
+	}
+	return result, nil
+}
+
+func whisperTranscriptHasCorruptWords(tr WhisperTranscript) bool {
+	if strings.ContainsRune(tr.Text, '\uFFFD') {
+		return true
+	}
+	for _, seg := range tr.Segments {
+		if strings.ContainsRune(seg.Text, '\uFFFD') {
+			return true
+		}
+	}
+	return false
+}
+
+func transcribeWithWhisperOnce(
+	ctx context.Context,
+	mediaPath string,
+	language string,
+	prompt string,
 ) (WhisperTranscript, error) {
 	file, err := os.Open(mediaPath)
 	if err != nil {
@@ -75,10 +121,8 @@ func TranscribeWithWhisper(
 	} else {
 		_ = writer.WriteField("language", "zh")
 	}
-	if prompt := strings.TrimSpace(initialPrompt); prompt != "" {
+	if prompt != "" {
 		_ = writer.WriteField("prompt", prompt)
-	} else {
-		_ = writer.WriteField("prompt", "以下是简体中文普通话台词。")
 	}
 	_ = writer.WriteField("response_format", "verbose_json")
 	_ = writer.WriteField("word_timestamps", "true")

@@ -3,6 +3,8 @@ package project
 import (
 	"context"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	botmodel "github.com/dever-package/bot/model/energon"
@@ -53,6 +55,8 @@ func normalizeCanvasStoryboardRunNode(node canvasRunNode) (canvasRunNode, error)
 	node.StoryboardReferences = references
 	if workType != botmodel.StoryboardWorkTypeMV {
 		node.StoryboardLyricsSourceID = ""
+	}
+	if !botmodel.StoryboardUsesAudioFirst(workType) {
 		node.StoryboardRangeStartMS = nil
 		node.StoryboardRangeEndMS = nil
 	}
@@ -136,7 +140,7 @@ func applyCanvasStoryboardReferenceInput(
 			"kind":    reference.Kind,
 			"purpose": reference.Purpose,
 		}
-		if node.StoryboardWorkType == botmodel.StoryboardWorkTypeMV && reference.Purpose == botmodel.StoryboardReferencePurposeSoundtrack {
+		if botmodel.StoryboardUsesAudioFirst(node.StoryboardWorkType) && reference.Purpose == botmodel.StoryboardReferencePurposeSoundtrack {
 			lyrics, durationMS, err := canvasStoryboardReferenceSoundtrack(ctx, projectID, reference)
 			if err != nil {
 				return err
@@ -152,12 +156,12 @@ func applyCanvasStoryboardReferenceInput(
 			if _, _, err := botmodel.StoryboardShotCountRange(
 				timeline.TargetDurationSeconds(),
 				node.StoryboardMinShotDuration,
-				botmodel.StoryboardMaxGeneratedShotDuration,
+				canvasStoryboardMaxShotDuration(input),
 			); err != nil {
 				return fmt.Errorf("制作范围无效: %w", err)
 			}
 			soundtrackTimeline = &timeline
-			if lyrics != "" {
+			if lyrics != "" && node.StoryboardWorkType == botmodel.StoryboardWorkTypeMV {
 				soundtrackLyrics = lyrics
 			}
 		}
@@ -172,6 +176,26 @@ func applyCanvasStoryboardReferenceInput(
 		input[botmodel.StoryboardSoundtrackDurationMSKey] = soundtrackTimeline.SoundtrackDurationMS
 	}
 	return applyCanvasStoryboardLyricsInput(input, soundtrackLyrics)
+}
+
+func canvasStoryboardMaxShotDuration(input map[string]any) int {
+	maxDuration := botmodel.StoryboardMaxGeneratedShotDuration
+	check := func(raw string) {
+		if seconds, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && seconds > maxDuration {
+			maxDuration = seconds
+		}
+	}
+	switch values := input[botmodel.StoryboardDurationOptionsInputKey].(type) {
+	case []string:
+		for _, raw := range values {
+			check(raw)
+		}
+	case []any:
+		for _, raw := range values {
+			check(textValue(raw))
+		}
+	}
+	return maxDuration
 }
 
 func applyCanvasStoryboardLyricsSourceInput(
@@ -295,7 +319,7 @@ func canvasExternalReferenceRequired(node map[string]any, assetID uint64) bool {
 	return false
 }
 
-func attachCanvasStoryboardReferences(payload map[string]any, node canvasRunNode) (map[string]any, error) {
+func attachCanvasStoryboardReferences(ctx context.Context, projectID uint64, payload map[string]any, node canvasRunNode) (map[string]any, error) {
 	if len(node.StoryboardReferences) == 0 && botmodel.NormalizeOutputType(node.OutputType) != botmodel.OutputTypeStoryboard {
 		return payload, nil
 	}
@@ -312,6 +336,28 @@ func attachCanvasStoryboardReferences(payload map[string]any, node canvasRunNode
 	); err != nil {
 		return payload, err
 	}
+	if botmodel.StoryboardUsesAudioFirst(node.StoryboardWorkType) && len(sliceValue(document["shots"])) > 0 {
+		for _, ref := range node.StoryboardReferences {
+			if ref.Purpose != botmodel.StoryboardReferencePurposeSoundtrack {
+				continue
+			}
+			_, content, err := resolveCanvasReference(ctx, projectID, canvasPromptReference{ReferenceType: canvasReferenceTypeAsset, ReferenceID: ref.AssetID, VersionID: ref.VersionID})
+			if err != nil {
+				return payload, err
+			}
+			urls := botprotocol.ExtractPrimaryMediaURLs(content, botprotocol.MediaTypeAudio)
+			if len(urls) == 0 {
+				return payload, fmt.Errorf("主音轨缺少音频")
+			}
+			transcript, err := botprocessor.TranscribeStoryboardMaster(ctx, urls[0])
+			if err != nil {
+				return payload, fmt.Errorf("主音轨对时失败: %w", err)
+			}
+			if err := alignCanvasStoryboardMaster(document, transcript); err != nil {
+				return payload, err
+			}
+		}
+	}
 	payload["output"] = document
 	if result := mapValue(payload["result"]); result != nil {
 		result["output"] = document
@@ -319,6 +365,199 @@ func attachCanvasStoryboardReferences(payload map[string]any, node canvasRunNode
 	return payload, nil
 }
 
+// Keep provider generation lengths integral. The edit timeline uses exact media seconds.
+func alignCanvasStoryboardMaster(document map[string]any, tr botprocessor.WhisperTranscript) error {
+	start := canvasFloat64Value(document[botmodel.StoryboardRangeStartMSKey]) / 1000
+	end := canvasFloat64Value(document[botmodel.StoryboardRangeEndMSKey]) / 1000
+	if end == 0 {
+		end = tr.Duration
+	}
+	if end <= start {
+		return fmt.Errorf("主音轨缺少有效时间范围")
+	}
+	shots := sliceValue(document["shots"])
+	var total float64
+	for _, raw := range shots {
+		d := canvasFloat64Value(mapValue(raw)["duration"])
+		if d <= 0 {
+			return fmt.Errorf("分镜缺少计划时长")
+		}
+		total += d
+	}
+	if total == 0 {
+		return fmt.Errorf("主音轨没有对应镜头")
+	}
+	subtitles := []any{}
+	var cuts []float64
+	for _, seg := range tr.Segments {
+		a, b := max(start, seg.Start), min(end, seg.End)
+		if b > a && strings.TrimSpace(seg.Text) != "" {
+			subtitles = append(subtitles, map[string]any{"from": a - start, "to": b - start, "text": strings.TrimSpace(seg.Text)})
+			cuts = append(cuts, b-start)
+		}
+	}
+	for _, word := range tr.Words {
+		if word.End > start && word.End < end {
+			cuts = append(cuts, word.End-start)
+		}
+	}
+	length := end - start
+	var prev, planned float64
+	for i, raw := range shots {
+		shot := mapValue(raw)
+		d := canvasFloat64Value(shot["duration"])
+		planned += d
+		boundary := length
+		if i+1 < len(shots) {
+			target := length * planned / total
+			boundary = target
+			limit := min(length*d/total, length*canvasFloat64Value(mapValue(shots[i+1])["duration"])/total) / 2
+			for _, cut := range cuts {
+				diff := math.Abs(cut - target)
+				if cut > prev && cut < length && diff < limit {
+					limit = diff
+					boundary = cut
+				}
+			}
+		}
+		shot["start_sec"] = prev
+		shot["end_sec"] = boundary
+		shot["duration_sec"] = boundary - prev
+		overlap := 0.0
+		if i+1 < len(shots) {
+			if transition := canvasAudioFirstClipTransition(document, shot, mapValue(shots[i+1]), mapValue(shot["edit"])); transition != nil {
+				if kind := textValue(transition["type"]); kind != "" && kind != "none" {
+					overlap = canvasFloat64Value(transition["duration_ms"]) / 1000
+				}
+			}
+		}
+		capture := int(math.Ceil(boundary - prev + overlap))
+		if capture > int(max(d, canvasFloat64Value(shot["capture_duration"]))) {
+			shot["capture_duration"] = capture
+		}
+		prev = boundary
+	}
+	packaging := mapValue(document["packaging"])
+	if canvasStoryboardSuppressesMVLyricsPackaging(document) {
+		if packaging == nil || strings.EqualFold(textValue(packaging["template"]), "mv_lyrics") {
+			document["packaging"] = map[string]any{"template": "none", "props": map[string]any{}}
+		}
+		return nil
+	}
+	if packaging == nil {
+		template := botmodel.StoryboardDefaultPackagingTemplate(textValue(document["work_type"]))
+		if textValue(document["work_type"]) == botmodel.StoryboardWorkTypeMV &&
+			strings.EqualFold(textValue(valueAtPath(document, "production_plan", "subtitle_mode")), storyboardProductionAuto) {
+			template = "mv_lyrics"
+		}
+		packaging = map[string]any{"template": template}
+		document["packaging"] = packaging
+	}
+	props := mapValue(packaging["props"])
+	if props == nil {
+		props = map[string]any{}
+		packaging["props"] = props
+	}
+	props["subtitles"] = alignStoryboardCleanSubtitleTexts(document, subtitles)
+	return nil
+}
+
+func alignStoryboardCleanSubtitleTexts(document map[string]any, subtitles []any) []any {
+	if len(subtitles) == 0 {
+		return subtitles
+	}
+	lines := make([]string, 0)
+	for _, raw := range sliceValue(document["narration_script"]) {
+		if text := strings.TrimSpace(textValue(mapValue(raw)["text"])); text != "" {
+			lines = append(lines, text)
+		}
+	}
+	if len(lines) == 0 {
+		return subtitles
+	}
+	if len(lines) == len(subtitles) {
+		result := make([]any, len(subtitles))
+		for i, raw := range subtitles {
+			item := cloneInput(mapValue(raw))
+			item["text"] = lines[i]
+			result[i] = item
+		}
+		return result
+	}
+	full := []rune(strings.Join(lines, ""))
+	if len(full) == 0 {
+		return subtitles
+	}
+	weights := make([]int, len(subtitles))
+	totalWeight := 0
+	for i, raw := range subtitles {
+		w := len([]rune(strings.TrimSpace(textValue(mapValue(raw)["text"]))))
+		if w <= 0 {
+			w = 1
+		}
+		weights[i] = w
+		totalWeight += w
+	}
+	result := make([]any, len(subtitles))
+	cursor := 0
+	elapsed := 0
+	for i, raw := range subtitles {
+		item := cloneInput(mapValue(raw))
+		elapsed += weights[i]
+		end := len(full)
+		if i+1 < len(subtitles) {
+			target := len(full) * elapsed / totalWeight
+			end = snapStoryboardSubtitleCut(full, cursor, target, len(subtitles)-i-1)
+		}
+		if end < cursor {
+			end = cursor
+		}
+		if text := strings.TrimSpace(string(full[cursor:end])); text != "" {
+			item["text"] = text
+		}
+		cursor = end
+		result[i] = item
+	}
+	return result
+}
+
+func snapStoryboardSubtitleCut(runes []rune, start, target, remaining int) int {
+	maxEnd := len(runes) - remaining
+	if maxEnd < start {
+		maxEnd = start
+	}
+	if target < start+1 {
+		target = min(maxEnd, start+1)
+	}
+	if target > maxEnd {
+		target = maxEnd
+	}
+	best := target
+	bestDist := 5
+	for idx := max(start+1, target-4); idx <= min(maxEnd, target+4); idx++ {
+		if strings.ContainsRune("。！？；，、,.!?;", runes[idx-1]) {
+			dist := idx - target
+			if dist < 0 {
+				dist = -dist
+			}
+			if dist < bestDist {
+				bestDist = dist
+				best = idx
+			}
+		}
+	}
+	return best
+}
+
+func canvasStoryboardSuppressesMVLyricsPackaging(document map[string]any) bool {
+	if document == nil || textValue(document["work_type"]) != botmodel.StoryboardWorkTypeMV {
+		return false
+	}
+	return !strings.EqualFold(
+		textValue(valueAtPath(document, "production_plan", "subtitle_mode")),
+		storyboardProductionAuto,
+	)
+}
 func applyStoryboardReferenceDocument(
 	document map[string]any,
 	workType string,

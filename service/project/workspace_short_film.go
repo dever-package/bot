@@ -158,8 +158,6 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 	references := sliceValue(document["references"])
 	materialNodes := map[string]string{}
 	materialTypes := map[string]string{}
-	materialNames := map[string]string{}
-	voices := map[string]string{}
 
 	// Two-stage material continuity: generate scenes first, then anchor each
 	// character portrait to the primary scene it appears in so lighting/palette match.
@@ -170,8 +168,6 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		id := textValue(material["id"])
 		mType := textValue(material["type"])
 		materialTypes[id] = mType
-		materialNames[id] = textValue(material["name"])
-		voices[id] = textValue(material["voice"])
 	}
 	charSceneIDs := map[string][]string{}
 	for _, rawShot := range shots {
@@ -221,96 +217,31 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 
 	plan := mapValue(document["production_plan"])
 	voiceMode := textValue(plan["voice_mode"])
+	workType, _ := botmodel.NormalizeStoryboardWorkType(textValue(document["work_type"]))
+	preservesClipAudio := workType != botmodel.StoryboardWorkTypeMV &&
+		(voiceMode == storyboardProductionNative || voiceMode == storyboardProductionOff)
 	usesExternalTTS := botmodel.StoryboardVoiceModeUsesExternalTTS(voiceMode)
 
-	// Single-pass per-character (and single narration) master speech nodes:
-	// one TTS call per speaker guarantees consistent voice timbre and global loudness.
-	type masterGroup struct {
-		itemID string
-		title  string
-		voice  string
-		kind   string
-		lines  []any
+	masters, err := energonservice.PlanStoryboardSpeech(document)
+	if err != nil {
+		return nil, err
 	}
-	masterOrder := []string{}
-	masterGroups := map[string]*masterGroup{}
+	if len(masters) > 0 && speechPower.ID == 0 {
+		return nil, fmt.Errorf("分镜要求另行配音，请配置语音合成能力")
+	}
 	lineToMasterItemID := map[string]string{}
 	lineToMasterNodeID := map[string]string{}
-	if usesExternalTTS {
-		for _, rawShot := range shots {
-			shot := mapValue(rawShot)
-			shotID := textValue(shot["id"])
-			for _, rawLine := range sliceValue(shot["speech"]) {
-				line := mapValue(rawLine)
-				lineID := textValue(line["id"])
-				text := textValue(line["text"])
-				if lineID == "" || text == "" {
-					continue
-				}
-				kind := textValue(line["kind"])
-				var masterItemID, groupTitle, voice string
-				if kind == "narration" || voiceMode == botmodel.StoryboardVoiceModeNarration {
-					masterItemID = "master:narration"
-					groupTitle = "旁白配音母带"
-					voice = textValue(document["narrator_voice"])
-					kind = "narration"
-				} else if charID := textValue(line["character_id"]); charID != "" {
-					masterItemID = "master:char:" + charID
-					name := firstText(materialNames[charID], charID)
-					groupTitle = name + " 配音母带"
-					voice = firstText(voices[charID], document["narrator_voice"])
-				} else {
-					speaker := firstText(line["offscreen_speaker"], lineID)
-					masterItemID = "master:offscreen:" + speaker
-					groupTitle = speaker + " 配音母带"
-					voice = textValue(document["narrator_voice"])
-				}
-				group, exists := masterGroups[masterItemID]
-				if !exists {
-					group = &masterGroup{
-						itemID: masterItemID,
-						title:  groupTitle,
-						voice:  voice,
-						kind:   kind,
-					}
-					masterGroups[masterItemID] = group
-					masterOrder = append(masterOrder, masterItemID)
-				}
-				group.lines = append(group.lines, map[string]any{
-					"line_id":      lineID,
-					"shot_id":      shotID,
-					"text":         text,
-					"start_time":   line["start_time"],
-					"speaker_mode": line["speaker_mode"],
-				})
-				lineToMasterItemID[lineID] = masterItemID
-			}
-		}
-		if len(masterOrder) > 0 {
-			if speechPower.ID == 0 {
-				return nil, fmt.Errorf("分镜要求另行配音，请配置语音合成能力")
-			}
-			for _, itemID := range masterOrder {
-				group := masterGroups[itemID]
-				paramValues := map[string]any{
-					"speechMode": "单人配音",
-					"language":   "中文",
-					"speed":      "标准",
-				}
-				if group.voice != "" {
-					paramValues["voice"] = group.voice
-				}
-				nodeID := add(speechPower, "speech", group.itemID, group.title,
-					map[string]any{
-						"speech_kind":  group.kind,
-						"master_lines": group.lines,
-					},
-					map[string]any{"param_values": paramValues},
-				)
-				for _, rawLine := range group.lines {
-					lineToMasterNodeID[textValue(mapValue(rawLine)["line_id"])] = nodeID
-				}
-			}
+	masterNodeByID := map[string]map[string]any{}
+	for _, master := range masters {
+		nodeID := add(speechPower, "speech", master.ID, master.Title,
+			map[string]any{"speech_kind": master.Kind, "master_lines": master.Lines},
+			map[string]any{"param_values": master.Params},
+		)
+		masterNodeByID[nodeID] = mapValue(nodes[len(nodes)-1])
+		for _, rawLine := range master.Lines {
+			lineID := textValue(mapValue(rawLine)["line_id"])
+			lineToMasterItemID[lineID] = master.ID
+			lineToMasterNodeID[lineID] = nodeID
 		}
 	}
 
@@ -335,7 +266,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 			videoDependencies = append(videoDependencies, previousVideoID)
 		}
 		speechTracks := []any{}
-		var primarySpeechLineID, primarySpeechNodeID string
+		dialogueMasterNodeIDs := []string{}
 		hasVisibleDialogue := false
 		for _, raw := range sliceValue(shot["speech"]) {
 			line := mapValue(raw)
@@ -357,12 +288,8 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 				} else {
 					if textValue(line["speaker_mode"]) != "offscreen" && masterNodeID != "" {
 						hasVisibleDialogue = true
-						if !slices.Contains(videoDependencies, any(masterNodeID)) {
-							videoDependencies = append(videoDependencies, masterNodeID)
-						}
-						if primarySpeechLineID == "" {
-							primarySpeechLineID = lineID
-							primarySpeechNodeID = masterNodeID
+						if !slices.Contains(dialogueMasterNodeIDs, masterNodeID) {
+							dialogueMasterNodeIDs = append(dialogueMasterNodeIDs, masterNodeID)
 						}
 					}
 					speechTracks = append(speechTracks, map[string]any{
@@ -424,10 +351,6 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 			"shot_id": shotID, "shot_image_mode": mode, "reference_node_ids": videoRefs,
 			"shared_start_shot_id": shared, "required_duration_values": []any{capture},
 		}
-		if primarySpeechLineID != "" && primarySpeechNodeID != "" {
-			videoMetadata["speech_line_id"] = primarySpeechLineID
-			videoMetadata["speech_node_id"] = primarySpeechNodeID
-		}
 		if len(videoDependencies) > 0 {
 			videoMetadata["dependency_node_ids"] = videoDependencies
 		}
@@ -436,8 +359,17 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		}}
 		attachShortFilmVisualReferences(videoDraft, videoMetadata, references, canvasStringList(shot["reference_keys"]), "video", true)
 		previousVideoID = add(videoPower, "shot", shotID, title, videoMetadata, videoDraft)
+		for _, masterNodeID := range dialogueMasterNodeIDs {
+			if masterNode := masterNodeByID[masterNodeID]; masterNode != nil {
+				item := mapValue(masterNode["storyboard_item"])
+				deps := sliceValue(item["dependency_node_ids"])
+				if !slices.Contains(deps, any(previousVideoID)) {
+					item["dependency_node_ids"] = append(deps, previousVideoID)
+				}
+			}
+		}
 		clip := map[string]any{"id": shotID, "title": title, "duration": duration, "original_volume": 0}
-		if voiceMode == storyboardProductionNative {
+		if preservesClipAudio {
 			clip["original_volume"] = 1
 		} else if voiceMode == botmodel.StoryboardVoiceModeDialogue && hasVisibleDialogue {
 			clip["original_volume"] = 0

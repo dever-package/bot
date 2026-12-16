@@ -58,7 +58,7 @@ func prepareFFmpegSeparateDubbingAmbience(
 	composition ffmpegComposition,
 	clips []ffmpegPreparedClip,
 ) error {
-	if !composition.StoryboardVoiceTiming || len(clips) == 0 {
+	if composition.PreserveAmbience || !composition.StoryboardVoiceTiming || len(clips) == 0 {
 		return nil
 	}
 	hasSeparateSpeech := false
@@ -326,7 +326,7 @@ func findBestCleanAmbientWindow(profile ffmpegClipAmbientProfile) ffmpegAmbientW
 			}
 			durSec := float64(winFrames) * separateDubbingFrameSeconds
 			// Reward longer duration, steadier envelope, and non-vocal spectral balance.
-			score := durSec*6.0 - spread*1.2 - (meanV - meanT)*0.8
+			score := durSec*6.0 - spread*1.2 - (meanV-meanT)*0.8
 			if score > best.score {
 				best = ffmpegAmbientWindow{
 					start:    float64(s) * separateDubbingFrameSeconds,

@@ -788,7 +788,11 @@ func (s Service) RunCanvasPower(ctx context.Context, req CanvasPowerRunRequest) 
 
 func canvasPowerRunInput(req CanvasPowerRunRequest) map[string]any {
 	input := mergeMaps(req.Input, req.Params)
-	if len(req.MediaReferences) > 0 {
+	// Never append the visual reference index block onto speech/audio prompts, or TTS
+	// models will speak "参考素材索引（顺序与本次媒体输入一致）..." out loud.
+	if len(req.MediaReferences) > 0 &&
+		!strings.EqualFold(strings.TrimSpace(req.Kind), "audio") &&
+		!strings.EqualFold(strings.TrimSpace(req.PowerKey), "tts") {
 		input["prompt"] = energoninput.AppendMediaReferenceIndex(
 			textValue(input["prompt"]),
 			req.MediaReferences,
