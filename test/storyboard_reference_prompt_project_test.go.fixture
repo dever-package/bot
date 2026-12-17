@@ -1324,7 +1324,11 @@ func TestStoryboardReferencePromptStoryAndCanvasSameVideoInput(t *testing.T) {
 				t.Fatalf("%s: only the bound frame pair should omit the planned framing: %s", mode, prompt)
 			}
 		}
-		for _, expected := range []string{"固定机位近景", "右手握杯望向窗外", "仍握杯，转头看门口", "抬眼回应画外来客", "请进。"} {
+		expectedList := []string{"固定机位近景", "仍握杯，转头看门口", "抬眼回应画外来客", "请进。"}
+		if mode == "references" {
+			expectedList = append(expectedList, "右手握杯望向窗外")
+		}
+		for _, expected := range expectedList {
 			if !strings.Contains(native.Prompt, expected) {
 				t.Fatalf("native sound lost %q", expected)
 			}
@@ -1390,8 +1394,8 @@ func TestStoryboardReferencePromptProductionAudioRouting(t *testing.T) {
 				t.Fatalf("mode=%s: line text presence mismatch: %s", scenario.voiceMode, prompt)
 			}
 			if scenario.workType != "mv" && scenario.voiceMode == "dialogue" {
-				if !strings.Contains(prompt, "画面一开始立刻开口不要提前沉默停顿") {
-					t.Fatal("dialogue mode missing audio-driven opening cue", prompt)
+				if !strings.Contains(prompt, "自然开口说出") {
+					t.Fatal("dialogue mode missing natural opening cue", prompt)
 				}
 			} else if scenario.workType != "mv" && scenario.voiceMode == "narration" {
 				if !strings.Contains(prompt, "完全静默表演") {

@@ -320,7 +320,136 @@ func prepareCanvasStoryboardContinuation(ctx context.Context, projectID uint64, 
 		"node_id": parentID, "asset_id": reference.ReferenceID, "version_id": reference.VersionID,
 		"video_url": urls[0], "frame_url": frameURL,
 	}
+	if canvasStoryboardItemType(node) == "shot_image" {
+		cameraAnchorShotID := firstText(node.StoryboardItem["camera_anchor_shot_id"], node.StoryboardItem["cameraAnchorShotId"])
+		if cameraAnchorShotID != "" {
+			anchorIdx := canvasStoryboardCameraAnchorRefIndex(cameraAnchorShotID, nodesByID, results, req.Canvas, references)
+			anchorRef, hasVideoAnchor, anchorErr := extractCanvasStoryboardCameraAnchorLastFrame(ctx, projectID, req, node, cameraAnchorShotID, nodesByID, results)
+			if anchorErr != nil {
+				return nil, nil, anchorErr
+			}
+			if !hasVideoAnchor && anchorIdx >= 0 {
+				anchorRef = references[anchorIdx]
+				anchorRef.Label = "同机位基准画面"
+				hasVideoAnchor = true
+			}
+			if hasVideoAnchor {
+				reordered := make([]energoninput.MediaReference, 0, len(references)+2)
+				reordered = append(reordered, anchorRef, frame)
+				for idx, ref := range references {
+					if idx != anchorIdx {
+						reordered = append(reordered, ref)
+					}
+				}
+				provenance["camera_anchor_shot_id"] = cameraAnchorShotID
+				provenance["camera_anchor_frame_url"] = anchorRef.URL
+				return reordered, provenance, nil
+			}
+		}
+	}
 	return append([]energoninput.MediaReference{frame}, references...), provenance, nil
+}
+
+// extractCanvasStoryboardCameraAnchorLastFrame extracts the actual last frame of the
+// most recent video shot sharing the same camera_setup_id. Using that shot's real video
+// end frame (instead of its outdated start frame before its action took place) locks the
+// camera angle and room geometry while keeping characters at their latest positions and
+// avoiding resurrecting props that were already handed over.
+func extractCanvasStoryboardCameraAnchorLastFrame(
+	ctx context.Context,
+	projectID uint64,
+	req CanvasRunRequest,
+	node canvasRunNode,
+	cameraAnchorShotID string,
+	nodesByID map[string]canvasRunNode,
+	results []canvasNodeResult,
+) (energoninput.MediaReference, bool, error) {
+	sourceNodeID := canvasStoryboardSourceNodeID(node)
+	var anchorNodeID string
+	for nodeID, candidate := range nodesByID {
+		if canvasStoryboardItemType(candidate) != "shot" {
+			continue
+		}
+		if sourceNodeID != "" && canvasStoryboardSourceNodeID(candidate) != sourceNodeID {
+			continue
+		}
+		if firstText(candidate.StoryboardItem["item_id"], candidate.StoryboardItem["itemId"], candidate.StoryboardItem["shot_id"], candidate.StoryboardItem["shotId"]) == cameraAnchorShotID {
+			anchorNodeID = nodeID
+			break
+		}
+	}
+	if anchorNodeID == "" {
+		return energoninput.MediaReference{}, false, nil
+	}
+	reference, ok := canvasNodeCurrentAssetReference(anchorNodeID, results, req.Canvas)
+	if !ok {
+		return energoninput.MediaReference{}, false, nil
+	}
+	_, content, err := resolveCanvasReference(ctx, projectID, reference)
+	if err != nil {
+		return energoninput.MediaReference{}, false, err
+	}
+	urls := canvasMediaURLs(content, "video")
+	if len(urls) != 1 {
+		return energoninput.MediaReference{}, false, nil
+	}
+	anchorNode := nodesByID[anchorNodeID]
+	snapshot := mapValue(anchorNode.StoryboardItem[canvasStoryboardProductionPreparedKey])
+	duration := canvasFloat64Value(snapshot["planned_duration"])
+	preserveSpeech, hasSpeechPlan := snapshot["preserve_native_speech"].(bool)
+	if duration == 0 || !hasSpeechPlan {
+		source := canvasNodeByID(canvasStoryboardSourceNodeID(anchorNode), req.Canvas)
+		doc, _ := storyboardDocument(firstPresent(valueAtPath(source, "asset", "version", "content"), source["result_output"], source["resultOutput"], valueAtPath(source, "result", "output"), valueAtPath(source, "result_ref", "output")))
+		for _, raw := range sliceValue(doc["shots"]) {
+			if shot := mapValue(raw); textValue(shot["id"]) == cameraAnchorShotID {
+				if duration == 0 {
+					duration = canvasFloat64Value(shot["duration"])
+				}
+				preserveSpeech = canvasStoryboardShotHasNativeSpeech(doc, shot)
+				break
+			}
+		}
+	}
+	frameURL, err := processor.ExtractStoryboardVideoLastFrame(ctx, urls[0], canvasChildRequestID(req.RequestID, node.ID+"-cam-anchor"), duration, preserveSpeech)
+	if err != nil {
+		return energoninput.MediaReference{}, false, err
+	}
+	return energoninput.MediaReference{
+		ReferenceType: canvasReferenceTypeAsset, ReferenceID: reference.ReferenceID, MediaIndex: 1,
+		Label: "同机位最近真实画面", Kind: "image", URL: frameURL,
+		Usage: canvasMediaUsageReference, StrictUsage: true, Required: true,
+	}, true, nil
+}
+
+func canvasStoryboardCameraAnchorRefIndex(
+	cameraAnchorShotID string,
+	nodesByID map[string]canvasRunNode,
+	results []canvasNodeResult,
+	canvas map[string]any,
+	references []energoninput.MediaReference,
+) int {
+	for nodeID, candidate := range nodesByID {
+		if canvasStoryboardItemType(candidate) != "shot_image" {
+			continue
+		}
+		role := firstText(candidate.StoryboardItem["frame_role"], candidate.StoryboardItem["frameRole"])
+		if role == "end" {
+			continue
+		}
+		if firstText(candidate.StoryboardItem["shot_id"], candidate.StoryboardItem["shotId"]) != cameraAnchorShotID {
+			continue
+		}
+		ref, ok := canvasNodeCurrentAssetReference(nodeID, results, canvas)
+		if !ok {
+			continue
+		}
+		for idx, item := range references {
+			if item.Kind == "image" && item.ReferenceID == ref.ReferenceID {
+				return idx
+			}
+		}
+	}
+	return -1
 }
 
 func canvasStoryboardShotHasNativeSpeech(document, shot map[string]any) bool {
@@ -769,6 +898,9 @@ func prepareCanvasStoryboardProductionNodeFromDocument(
 		}
 		if (frames.Connection == "cut" && role == "start") || (frames.Connection == "continue" && role == "end") {
 			node.StoryboardItem["shared_start_shot_id"] = frames.PreviousID
+		}
+		if frames.Connection == "cut" && role == "start" && frames.CameraAnchorShotID != "" {
+			node.StoryboardItem["camera_anchor_shot_id"] = frames.CameraAnchorShotID
 		}
 	}
 

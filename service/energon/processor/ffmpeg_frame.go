@@ -569,3 +569,226 @@ func trimFFmpegFrozenI2VHead(ctx context.Context, clip *ffmpegPreparedClip) erro
 	clip.VideoPadDuration = 0
 	return nil
 }
+
+// clipSpeechWindowBounds returns the earliest speech onset and latest speech end
+// within a prepared clip (relative to the clip's current trimmed start).
+func clipSpeechWindowBounds(clip ffmpegPreparedClip) (firstStart, lastEnd float64, hasSpeech bool) {
+	if clip.Clip.HasADRSpeechWindow {
+		return clip.Clip.ADRFirstSpeechStart, clip.Clip.ADRLastSpeechEnd, true
+	}
+	for _, sp := range clip.SpeechTracks {
+		start := sp.Track.StartTime
+		end := start + sp.Duration
+		if !hasSpeech {
+			firstStart, lastEnd, hasSpeech = start, end, true
+			continue
+		}
+		if start < firstStart {
+			firstStart = start
+		}
+		if end > lastEnd {
+			lastEnd = end
+		}
+	}
+	return firstStart, lastEnd, hasSpeech
+}
+
+// trimFFmpegStoryboardClipPerformance conservatively trims:
+//  1. Opening static I2V wake-up freeze frames (up to 0.35s, only well before speech/SFX onset).
+//  2. Trailing idle tail frames after both speech and visual motion have settled
+//     (always preserving >= 0.60s natural reaction linger and any trailing SFX transients).
+//
+// All video, ADR speech, and subtitle timestamps are shifted in lockstep.
+func trimFFmpegStoryboardClipPerformance(ctx context.Context, clip *ffmpegPreparedClip) error {
+	if clip == nil || clip.Clip.SourceStart > 0 {
+		return nil
+	}
+	rate := clip.VisualProbe.VideoFrameRate
+	videoDur := clip.VisualProbe.VideoDuration
+	if videoDur <= 0 {
+		videoDur = clip.VisualProbe.Duration
+	}
+	if rate < 5 || clip.Duration < 2.0 || videoDur < 2.0 {
+		return nil
+	}
+	analyzeDur := min(clip.Duration, videoDur)
+	totalFrames := int(math.Floor(analyzeDur * rate))
+	if totalFrames < 16 {
+		return nil
+	}
+	const (
+		w, h   = 96, 64
+		pixels = w * h
+	)
+	cmd := exec.CommandContext(
+		ctx, "ffmpeg", "-v", "error", "-i", clip.VisualVideoPath,
+		"-map", "0:v:0", "-frames:v", strconv.Itoa(totalFrames),
+		"-vf", "scale=96:64:flags=area,format=gray", "-vsync", "0", "-f", "rawvideo", "pipe:1",
+	)
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil // non-fatal: keep untrimmed clip on decode error
+	}
+	actualFrames := len(raw) / pixels
+	if actualFrames < 16 {
+		return nil
+	}
+	diffs := make([]float64, actualFrames-1)
+	for f := 0; f < actualFrames-1; f++ {
+		a := raw[f*pixels : (f+1)*pixels]
+		b := raw[(f+1)*pixels : (f+2)*pixels]
+		var sum int
+		for i := range a {
+			d := int(b[i]) - int(a[i])
+			if d < 0 {
+				d = -d
+			}
+			sum += d
+		}
+		diffs[f] = float64(sum) / float64(pixels)
+	}
+	sortedDiffs := append([]float64(nil), diffs...)
+	slices.Sort(sortedDiffs)
+	refMotion := sortedDiffs[int(float64(len(sortedDiffs)-1)*0.60)]
+	if refMotion < 0.45 {
+		return nil
+	}
+
+	firstSpeech, lastSpeech, hasSpeech := clipSpeechWindowBounds(*clip)
+
+	// Measure original clip audio envelope once (when available) so we never cut an SFX transient.
+	var audioEnv []adrEnvelopeFrame
+	audioFloorDB := -60.0
+	audioPath := clip.VisualVideoPath
+	if clip.HasOriginalAudio && strings.TrimSpace(clip.Clip.OriginalAudio) != "" {
+		audioPath = clip.Clip.OriginalAudio
+	}
+	if clip.VisualProbe.HasAudio || clip.HasOriginalAudio {
+		if _, env, envErr := adrSpeechEnvelope(ctx, audioPath, adrEnvelopeStepMS); envErr == nil && len(env) > 0 {
+			audioEnv = env
+			dbs := make([]float64, len(env))
+			for i, f := range env {
+				dbs[i] = f.DB
+			}
+			slices.Sort(dbs)
+			audioFloorDB = dbs[int(float64(len(dbs)-1)*0.25)]
+		}
+	}
+	sfxSpikeThresh := math.Max(audioFloorDB+8.0, -24.0)
+
+	// 1. Conservative opening freeze trim (max 0.35s, >= 0.25s clear of speech & SFX).
+	headTrim := 0.0
+	maxHeadSec := 0.35
+	if hasSpeech {
+		maxHeadSec = math.Min(maxHeadSec, firstSpeech-0.25)
+	} else if clip.Clip.PreserveNativeSpeech {
+		maxHeadSec = 0
+	}
+	if maxHeadSec >= 2.0/rate {
+		maxHeadFrames := min(int(math.Floor(maxHeadSec*rate)), len(diffs)-2)
+		headThresh := math.Max(0.30, math.Min(0.65, refMotion*0.25))
+		headFrames := 0
+		for k := 0; k < maxHeadFrames; k++ {
+			if diffs[k] <= headThresh {
+				headFrames = k + 1
+			} else {
+				break
+			}
+		}
+		if headFrames >= 2 {
+			candidate := float64(headFrames) / rate
+			hasOpeningSpike := false
+			for _, f := range audioEnv {
+				if f.Time > candidate+0.04 {
+					break
+				}
+				if f.DB > sfxSpikeThresh {
+					hasOpeningSpike = true
+					break
+				}
+			}
+			if !hasOpeningSpike {
+				headTrim = candidate
+			}
+		}
+	}
+
+	// 2. Conservative trailing idle trim (keep >= 0.60s post-speech and >= 0.55s post-motion linger).
+	newEnd := clip.Duration
+	tailSafeFloor := math.Max(2.4, clip.Duration*0.60)
+	canTrimTail := true
+	if hasSpeech {
+		tailSafeFloor = lastSpeech + 0.60
+	} else if clip.Clip.PreserveNativeSpeech {
+		canTrimTail = false
+	}
+	tailSafeFloor = math.Max(tailSafeFloor, clip.Duration-1.50)
+	tailSafeFloor = math.Max(tailSafeFloor, headTrim+2.20)
+	if canTrimTail && clip.Duration-tailSafeFloor >= 0.20 {
+		tailThresh := math.Max(0.45, math.Min(0.85, refMotion*0.30))
+		lastActive := -1
+		for k := len(diffs) - 1; k >= 0; k-- {
+			if diffs[k] > tailThresh {
+				lastActive = k
+				break
+			}
+		}
+		motionSafeEnd := tailSafeFloor
+		if lastActive >= 0 {
+			motionSafeEnd = float64(lastActive+1)/rate + 0.55
+		}
+		audioSafeEnd := tailSafeFloor
+		for _, f := range audioEnv {
+			if f.Time >= tailSafeFloor && f.Time <= clip.Duration && f.DB > sfxSpikeThresh {
+				if f.Time+0.30 > audioSafeEnd {
+					audioSafeEnd = f.Time + 0.30
+				}
+			}
+		}
+		candidateEnd := math.Max(tailSafeFloor, math.Max(motionSafeEnd, audioSafeEnd))
+		candidateEnd = math.Ceil(candidateEnd*rate) / rate
+		if candidateEnd < clip.Duration-0.20 {
+			newEnd = candidateEnd
+		}
+	}
+
+	if headTrim <= 0 && newEnd >= clip.Duration-0.001 {
+		return nil
+	}
+	newDuration := newEnd - headTrim
+	if newDuration < 1.5 {
+		return nil
+	}
+
+	clip.Clip.SourceStart += headTrim
+	clip.Duration = newDuration
+	clip.VideoPadDuration = 0
+	if clip.Clip.HasADRSpeechWindow {
+		clip.Clip.ADRFirstSpeechStart = math.Max(0, clip.Clip.ADRFirstSpeechStart-headTrim)
+		clip.Clip.ADRLastSpeechEnd = math.Min(newDuration, math.Max(0, clip.Clip.ADRLastSpeechEnd-headTrim))
+	}
+	for i := range clip.SpeechTracks {
+		sp := &clip.SpeechTracks[i]
+		if clip.Clip.ADRAlign {
+			sp.Track.SourceStart += headTrim
+			sp.Duration = math.Min(math.Max(0, sp.Duration-headTrim), newDuration)
+			sp.SourceDuration = math.Min(math.Max(0, sp.SourceDuration-headTrim), newDuration)
+		} else {
+			sp.Track.StartTime = math.Max(0, sp.Track.StartTime-headTrim)
+			if sp.Track.StartTime+sp.Duration > newDuration {
+				sp.Duration = math.Max(0, newDuration-sp.Track.StartTime)
+				sp.SourceDuration = math.Min(sp.SourceDuration, sp.Duration)
+			}
+		}
+	}
+	subtitles := make([]ffmpegCompositionSubtitle, 0, len(clip.Clip.SubtitleTracks))
+	for _, sub := range clip.Clip.SubtitleTracks {
+		sub.StartTime = math.Max(0, sub.StartTime-headTrim)
+		sub.EndTime = math.Min(newDuration, sub.EndTime-headTrim)
+		if sub.EndTime > sub.StartTime {
+			subtitles = append(subtitles, sub)
+		}
+	}
+	clip.Clip.SubtitleTracks = subtitles
+	return nil
+}

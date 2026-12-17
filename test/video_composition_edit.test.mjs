@@ -202,3 +202,201 @@ test("drama dialogue defaults to 情绪参考 and schedules speech masters after
   assert.equal(shotItems.length, 1);
   assert.deepEqual(wire(shotItems[0].dependencyItems), []);
 });
+
+test("returning camera_setup_id attaches dual anchors (camera anchor start frame + previous shot video)", () => {
+  const { STORYBOARD_DERIVED_GROUP_SPECS } = model("space-storyboard-derived-specs");
+  const shotImageSpec = STORYBOARD_DERIVED_GROUP_SPECS.find((spec) => spec.key === "shot_images");
+  const board = {
+    type: "storyboard",
+    version: 1,
+    work_type: "drama",
+    title: "同机位锁帧测试",
+    summary: "",
+    target_duration: 14,
+    target_shot_count: 3,
+    narrator_voice: "",
+    storyline: "",
+    style_prompt: "清晨写实",
+    visual_mode: "photoreal",
+    aspect_ratio: "16:9",
+    production_plan: { output_target: "final_video", shot_visual_strategy: "auto", voice_mode: "dialogue", subtitle_mode: "off" },
+    references: [],
+    materials: [
+      { id: "c1", type: "character", name: "陈叔", prompt: "围裙大叔", reference_keys: [] },
+      { id: "c2", type: "character", name: "小雨", prompt: "开衫女孩", reference_keys: [] },
+      { id: "s1", type: "scene", name: "早餐店", prompt: "清晨木桌", reference_keys: [] },
+    ],
+    shots: [
+      {
+        id: "shot1", order: 1, duration: 5, shot_image_mode: "first_frame", camera_setup_id: "cam_two_shot",
+        match_previous: false, continue_previous: false, material_ids: ["c1", "c2", "s1"], reference_keys: [],
+        description: "双人中景", video_prompt: "递豆浆", camera_instruction: "固定双人中景", spatial_layout: "",
+        start_framing: "双人中景", end_framing: "双人中景", transition: "", continuity_state: { entry: "", exit: "" },
+        handoff: { incoming: "", outgoing: "" }, speech: [],
+      },
+      {
+        id: "shot2", order: 2, duration: 4, shot_image_mode: "first_frame", camera_setup_id: "cam_ots_yu",
+        match_previous: true, continue_previous: false, material_ids: ["c1", "c2", "s1"], reference_keys: [],
+        description: "过肩近景", video_prompt: "微笑道谢", camera_instruction: "过肩固定", spatial_layout: "",
+        start_framing: "过肩近景", end_framing: "过肩近景", transition: "", continuity_state: { entry: "", exit: "" },
+        handoff: { incoming: "", outgoing: "" }, speech: [],
+      },
+      {
+        id: "shot3", order: 3, duration: 5, shot_image_mode: "first_frame", camera_setup_id: "cam_two_shot",
+        match_previous: true, continue_previous: false, material_ids: ["c1", "c2", "s1"], reference_keys: [],
+        description: "回到双人中景", video_prompt: "笑着摆手", camera_instruction: "固定双人中景", spatial_layout: "",
+        start_framing: "回到双人中景", end_framing: "回到双人中景", transition: "", continuity_state: { entry: "", exit: "" },
+        handoff: { incoming: "", outgoing: "" }, speech: [],
+      },
+    ],
+  };
+  const images = shotImageSpec.items(board);
+  assert.equal(images.length, 3);
+  assert.equal(images[1].sharedStartShotId, "shot1");
+  assert.equal(images[1].cameraAnchorShotId, undefined);
+  assert.equal(images[2].sharedStartShotId, "shot2");
+  assert.equal(images[2].cameraAnchorShotId, "shot1");
+  assert.deepEqual(wire(images[2].dependencyItems), [
+    { type: "shot_image", id: "start:shot1" },
+    { type: "shot", id: "shot2" },
+  ]);
+  assert.equal(images[2].referenceItems[0].id, "start:shot1");
+});
+
+test("shot_images group runs ready opening frames first while keeping video-dependent frames gated", () => {
+  const {
+    canvasGroupRunTargetNodeIds,
+    storyboardGroupRunBlockedReason,
+    storyboardRunBlockedReason,
+  } = model("space-group-runtime");
+
+  const setting = {
+    id: "char-1",
+    type: "power",
+    title: "陈叔",
+    power: { id: 7 },
+    storyboardItem: { sourceNodeId: "sb", itemType: "character", itemId: "c1" },
+  };
+  const s1Start = {
+    id: "s1-start",
+    type: "power",
+    title: "镜头 1 首帧",
+    power: { id: 7 },
+    storyboardItem: {
+      sourceNodeId: "sb",
+      itemType: "shot_image",
+      itemId: "start:s1",
+      shotId: "s1",
+      frameRole: "start",
+      dependencyNodeIds: ["char-1"],
+      referenceNodeIds: ["char-1"],
+    },
+  };
+  const s1Video = {
+    id: "s1-video",
+    type: "power",
+    title: "镜头 1",
+    power: { id: 42 },
+    storyboardItem: {
+      sourceNodeId: "sb",
+      itemType: "shot",
+      itemId: "s1",
+      dependencyNodeIds: ["s1-start"],
+      referenceNodeIds: ["s1-start"],
+    },
+  };
+  const s2Start = {
+    id: "s2-start",
+    type: "power",
+    title: "镜头 2 首帧",
+    power: { id: 7 },
+    storyboardItem: {
+      sourceNodeId: "sb",
+      itemType: "shot_image",
+      itemId: "start:s2",
+      shotId: "s2",
+      frameRole: "start",
+      dependencyNodeIds: ["s1-video", "char-1"],
+      referenceNodeIds: ["char-1"],
+    },
+  };
+  const s2Video = {
+    id: "s2-video",
+    type: "power",
+    title: "镜头 2",
+    power: { id: 42 },
+    storyboardItem: {
+      sourceNodeId: "sb",
+      itemType: "shot",
+      itemId: "s2",
+      dependencyNodeIds: ["s2-start"],
+      referenceNodeIds: ["s2-start"],
+    },
+  };
+  const shotImagesGroup = {
+    id: "group-shot-images",
+    type: "group",
+    title: "镜头参考图组",
+    group: { origin: "script", syncKey: "shot_images" },
+  };
+  const shotsGroup = {
+    id: "group-shots",
+    type: "group",
+    title: "镜头视频组",
+    group: { origin: "script", syncKey: "shots" },
+  };
+  const nodesByID = new Map(
+    [setting, s1Start, s1Video, s2Start, s2Video, shotImagesGroup, shotsGroup].map((n) => [n.id, n]),
+  );
+  const frameMembers = [s1Start, s2Start];
+  const videoMembers = [s1Video, s2Video];
+
+  // 1. Before settings exist: shot_images group is blocked on setting.
+  const noResults = () => false;
+  assert.equal(
+    storyboardGroupRunBlockedReason({ group: shotImagesGroup, members: frameMembers, nodesByID, hasResult: noResults }),
+    "请先生成前置素材“陈叔”",
+  );
+
+  // 2. Settings done, no videos yet: shot_images group is unblocked and targets ONLY s1-start.
+  const settingsDone = (n) => n.id === "char-1";
+  assert.equal(
+    storyboardGroupRunBlockedReason({ group: shotImagesGroup, members: frameMembers, nodesByID, hasResult: settingsDone }),
+    "",
+  );
+  assert.deepEqual(
+    canvasGroupRunTargetNodeIds({ members: frameMembers, hasResult: settingsDone, nodesByID, syncKey: "shot_images" }),
+    ["s1-start"],
+  );
+  assert.equal(
+    storyboardRunBlockedReason({ targets: [s2Start], nodesByID, hasResult: settingsDone }),
+    "等待“镜头 1”视频生成",
+  );
+  // One-click shot video group stays unblocked and auto-cascades missing start frames.
+  assert.equal(
+    storyboardGroupRunBlockedReason({ group: shotsGroup, members: videoMembers, nodesByID, hasResult: settingsDone }),
+    "",
+  );
+
+  // 3. s1-start done, s1-video not yet done: shot_images group clearly waits on 镜头 1 video.
+  const s1StartDone = (n) => n.id === "char-1" || n.id === "s1-start";
+  assert.equal(
+    storyboardGroupRunBlockedReason({ group: shotImagesGroup, members: frameMembers, nodesByID, hasResult: s1StartDone }),
+    "等待“镜头 1”视频生成",
+  );
+  assert.equal(
+    storyboardGroupRunBlockedReason({ group: shotsGroup, members: videoMembers, nodesByID, hasResult: s1StartDone }),
+    "",
+  );
+
+  // 4. s1-video done: s2-start becomes ready in shot_images group.
+  const s1VideoDone = (n) => n.id === "char-1" || n.id === "s1-start" || n.id === "s1-video";
+  assert.equal(
+    storyboardGroupRunBlockedReason({ group: shotImagesGroup, members: frameMembers, nodesByID, hasResult: s1VideoDone }),
+    "",
+  );
+  assert.deepEqual(
+    canvasGroupRunTargetNodeIds({ members: frameMembers, hasResult: s1VideoDone, nodesByID, syncKey: "shot_images" }),
+    ["s2-start"],
+  );
+});

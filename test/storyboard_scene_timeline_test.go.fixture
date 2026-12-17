@@ -138,7 +138,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	cameraShot := func(id, connection string, order, cut int) map[string]any {
 		return map[string]any{
 			"id": id, "order": order, "cut_at_second": cut, "camera_connection": connection,
-			"beat": "观察柜台前的反应", "description": "柜台与人物", "camera_moves": []any{},
+			"beat": "观察柜台前的反应", "description": "柜台与人物", "camera_setup_id": "cam_" + id, "camera_moves": []any{},
 			"start_framing": stillFrame(id+"入点", "客人在碗前"), "end_framing": stillFrame(id+"落点", "客人在碗前"), "spatial_layout": "柜台居中",
 			"shot_image_mode": "first_frame", "transition": "", "transition_type": "none", "transition_duration_ms": 0,
 			"shared_end_shot_id": "", "handoff": map[string]any{}, "material_ids": []any{"guest"},
@@ -233,7 +233,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	}
 	for _, candidate := range []map[string]any{first, follow, cut} {
 		image, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: requiredString(candidate, "id"), FrameRole: "end"})
-		if err != nil || strings.Contains(image.Prompt, "背景随实际位移产生视差") != (candidate["camera_locked"] == false) || strings.Contains(image.Prompt, "保留底图的画幅边界") != (candidate["camera_locked"] == true) {
+		if err != nil || strings.Contains(image.Prompt, "背景随视差自然变化") != (candidate["camera_locked"] == false) || strings.Contains(image.Prompt, "保留底图的画幅边界") != (candidate["camera_locked"] == true) {
 			t.Fatalf("wrong end-frame camera plan: %v / %s", err, image.Prompt)
 		}
 	}
@@ -246,7 +246,6 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	}
 	firstVideo, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "first", NativeAudio: true})
 	motionIndex := strings.Index(firstVideo.Prompt, "镜内动作与声音：0–2 秒："+firstAction)
-	paceIndex := strings.Index(firstVideo.Prompt, "按节拍以自然速度表演；只接已安排的动作或反应")
 	cameraIndex := strings.Index(firstVideo.Prompt, "运镜：2–5 秒："+cinema)
 	if !strings.Contains(requiredString(follow, "camera_instruction"), "固定机位") || strings.Contains(requiredString(first, "video_prompt"), cinema) {
 		t.Fatal("a camera move must not replace performance or leak into the following fixed shot")
@@ -261,7 +260,7 @@ func TestStoryboardSceneTimelineProjectsIntoExistingProduction(t *testing.T) {
 	if !strings.Contains(firstVideo.Prompt, firstAction+"；到第 2 秒可见："+handsClasped+"\n2–5 秒："+push) {
 		t.Fatalf("the intermediate performance was lost between the first and last frames: %s", firstVideo.Prompt)
 	}
-	if err != nil || motionIndex < 0 || paceIndex <= motionIndex || cameraIndex <= paceIndex {
+	if err != nil || motionIndex < 0 || cameraIndex <= motionIndex {
 		t.Fatalf("the video must receive the timed performance before the camera and framing: %v, %s", err, firstVideo.Prompt)
 	}
 	if follow["continue_previous"] != true || follow["start_framing"] != first["end_framing"] || cut["continue_previous"] != false || cut["match_previous"] != true || cut["start_framing"] != "中景，reaction入点，客人在碗前" {
@@ -606,8 +605,8 @@ func TestStoryboardSceneTimelinePreStagesPropsAndChecksSpeechAndMaterials(t *tes
 	if strings.Contains(shot2Prompt.Prompt, "温润米白陶瓷杯") {
 		t.Fatalf("pre-staged cup description should not re-dump in continuation video prompt: %s", shot2Prompt.Prompt)
 	}
-	if !strings.Contains(shot2Prompt.Prompt, "严禁凭空新增、复制或无故抹除首帧中已有的物件，首帧中未参与本镜动作的背景或已放好物件保持静止原状不动") {
-		t.Fatalf("missing static retired-object conservation constraint in continuation prompt: %s", shot2Prompt.Prompt)
+	if !strings.Contains(shot2Prompt.Prompt, "外观光线与物件位置承接首帧") || strings.Contains(shot2Prompt.Prompt, "保持静止原状不动") {
+		t.Fatalf("expected concise positive continuity rule without wax-statue lock: %s", shot2Prompt.Prompt)
 	}
 	// 5. Retired prop from shot1 (present in shot2 material_ids but inactive in shot2 action/exit) must be silenced in continuation video prompt
 	retiredDoc := baseDoc("深蓝针织开衫", 6.3, append(validProps, map[string]any{"material_id": "umbrella", "entry_mode": "in_frame", "placement": "访客手中", "state": "已收拢"}))
@@ -742,8 +741,8 @@ func TestStoryboardSceneTimelineStagingCheckAndSeparateDubbing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(videoPrompt.Prompt, "画面一开始立刻开口不要提前沉默停顿") || !strings.Contains(videoPrompt.Prompt, "欢迎光临") {
-		t.Fatalf("expected audio-driven dialogue prompt, got: %s", videoPrompt.Prompt)
+	if !strings.Contains(videoPrompt.Prompt, "自然开口说出") || !strings.Contains(videoPrompt.Prompt, "欢迎光临") {
+		t.Fatalf("expected natural dialogue prompt, got: %s", videoPrompt.Prompt)
 	}
 	if strings.Contains(videoPrompt.Prompt, "无声说话口型") {
 		t.Fatalf("dialogue prompt must not use broken silent-mouthing cue: %s", videoPrompt.Prompt)
@@ -951,7 +950,7 @@ func TestStoryboardSceneTimelineStagesPropInLaterOpening(t *testing.T) {
 func TestStoryboardSceneTimelinePropScaleAndNativeAccent(t *testing.T) {
 	shot := map[string]any{"material_ids": []any{"watch"}, "match_previous": true, "start_framing": "手握怀表", "speech": []any{map[string]any{"kind": "dialogue", "text": "几点了？", "character_id": "actor"}}}
 	ctx := storyboardProductionContext{materials: map[string]map[string]any{"watch": {"type": "prop"}, "actor": {"type": "character"}}}
-	image := storyboardShotImageProductionPrompt(ctx, shot, "start", "first_frame", "")
+	image := storyboardShotImageProductionPrompt(ctx, shot, "start", "first_frame", "", false)
 	video := storyboardShotVideoProductionPrompt(ctx, shot, "first_frame", "", "", true, storyboardCutPoints{})
 	for _, p := range []string{image, video} {
 		if !strings.Contains(p, "五官、桌面的物理比例") {

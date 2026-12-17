@@ -249,6 +249,7 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 	audioTracks := []any{}
 	var elapsed float64
 	var previousShotID, previousImage, previousVideoID string
+	shotStartNodes := map[string]string{}
 	for index, raw := range shots {
 		shot := mapValue(raw)
 		shotID := textValue(shot["id"])
@@ -310,6 +311,13 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 		start, shared := previousImage, previousShotID
 		if !continues {
 			startRefs := []any{}
+			var anchorNodeID string
+			if framePlan.Connection == "cut" && framePlan.CameraAnchorShotID != "" {
+				anchorNodeID = shotStartNodes[framePlan.CameraAnchorShotID]
+				if anchorNodeID != "" {
+					startRefs = append(startRefs, anchorNodeID)
+				}
+			}
 			for _, id := range framePlan.StartMaterialIDs {
 				if ref := materialNodes[id]; ref != "" {
 					startRefs = append(startRefs, ref)
@@ -318,11 +326,18 @@ func canvasShortFilmProduction(source, document map[string]any, powers []teamser
 			draft := cloneInput(imageDraft)
 			metadata := canvasShortFilmFrameMetadata(shotID, "start", startRefs)
 			if framePlan.Connection == "cut" {
-				metadata["dependency_node_ids"] = []any{previousVideoID}
+				deps := []any{}
+				if anchorNodeID != "" {
+					deps = append(deps, anchorNodeID)
+					metadata["camera_anchor_shot_id"] = framePlan.CameraAnchorShotID
+				}
+				deps = append(deps, previousVideoID)
+				metadata["dependency_node_ids"] = deps
 				metadata["shared_start_shot_id"] = framePlan.PreviousID
 			}
 			attachShortFilmVisualReferences(draft, metadata, references, canvasStringList(shot["reference_keys"]), "image", len(startRefs) == 0)
 			start = add(imagePower, "shot_image", "start:"+shotID, title+" 首帧", metadata, draft)
+			shotStartNodes[shotID] = start
 			shared = ""
 		}
 		end := ""

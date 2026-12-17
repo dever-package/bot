@@ -2,8 +2,10 @@ package processor
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -391,5 +393,133 @@ func TestWhisperTranscriptHasCorruptWords(t *testing.T) {
 	}
 	if whisperTranscriptHasCorruptWords(WhisperTranscript{Text: "爸明天一早动手术还差两万"}) {
 		t.Fatal("unexpected corrupt flag on clean transcript")
+	}
+}
+
+func TestFFmpegSameSceneAmbientCrossfade(t *testing.T) {
+	comp := ffmpegComposition{StoryboardVoiceTiming: true}
+	prev := ffmpegPreparedClip{
+		Duration: 5.0,
+		Clip: ffmpegCompositionClip{
+			ADRAlign:            true,
+			HasADRSpeechWindow:  true,
+			ADRFirstSpeechStart: 0.80,
+			ADRLastSpeechEnd:    3.60,
+			TransitionToNext:    ffmpegCompositionTransition{Type: "none", MatchColor: true},
+		},
+		SpeechTracks: []ffmpegPreparedSpeech{{Duration: 5.0}},
+	}
+	next := ffmpegPreparedClip{
+		Duration: 4.5,
+		Clip: ffmpegCompositionClip{
+			ADRAlign:            true,
+			HasADRSpeechWindow:  true,
+			ADRFirstSpeechStart: 0.50,
+			ADRLastSpeechEnd:    3.20,
+		},
+		SpeechTracks: []ffmpegPreparedSpeech{{Duration: 4.5}},
+	}
+	if !shouldCrossfadeFFmpegSameSceneAmbient(comp, prev, next) {
+		t.Fatal("expected same-scene speech-safe cut to enable 60ms ambient crossfade")
+	}
+
+	// Scene change (MatchColor=false) must not bleed room ambience across scenes.
+	sceneChange := prev
+	sceneChange.Clip.TransitionToNext.MatchColor = false
+	if shouldCrossfadeFFmpegSameSceneAmbient(comp, sceneChange, next) {
+		t.Fatal("scene change must not crossfade ambient bed")
+	}
+
+	// Speech ending right at cut boundary must not crossfade into dialogue.
+	lateSpeech := prev
+	lateSpeech.Clip.ADRLastSpeechEnd = 4.95
+	if shouldCrossfadeFFmpegSameSceneAmbient(comp, lateSpeech, next) {
+		t.Fatal("speech touching cut boundary must not crossfade")
+	}
+
+	next.AmbientCrossfadeMS = 60
+	filters, labels := applyFFmpegSameSceneAmbientCrossfades(nil, []ffmpegPreparedClip{prev, next})
+	if len(labels) != 2 || labels[0] != "axfkeep1" || labels[1] != "axfnext1" {
+		t.Fatalf("unexpected crossfade audio labels: %#v", labels)
+	}
+	joined := strings.Join(filters, ";")
+	for _, want := range []string{"afade=t=out:st=0:d=0.060:curve=tri", "afade=t=in:st=0:d=0.060:curve=tri", "amix=inputs=2:duration=first"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing crossfade filter stage %q in %s", want, joined)
+		}
+	}
+}
+
+func TestFFmpegStoryboardAutoTrimAndAmbientCrossfadeRender(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	ffprobePath, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	// Build two 5s 24fps clips:
+	// - 0.00..0.30s static (I2V wake-up freeze),
+	// - 0.30..3.00s active moving testsrc2,
+	// - 3.00..5.00s static idle tail,
+	// with quiet pink-noise room ambience.
+	makeClip := func(name string, toneFreq int) string {
+		p := filepath.Join(dir, name)
+		vFilter := "testsrc2=s=160x96:r=24:d=5,split=3[v0][v1][v2];" +
+			"[v0]trim=0:0.042,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=0.258,trim=0:0.30,setpts=PTS-STARTPTS[head];" +
+			"[v1]trim=0.30:3.00,setpts=PTS-STARTPTS[mid];" +
+			"[v2]trim=3.00:3.042,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1.958,trim=0:2.00,setpts=PTS-STARTPTS[tail];" +
+			"[head][mid][tail]concat=n=3:v=1:a=0,fps=24,format=yuv420p[vout]"
+		cmd := exec.CommandContext(ctx, ffmpegPath, "-y", "-v", "error",
+			"-filter_complex", vFilter,
+			"-f", "lavfi", "-i", fmt.Sprintf("sine=f=%d:r=48000:d=5,volume=0.02", toneFreq),
+			"-map", "[vout]", "-map", "0:a:0", "-t", "5",
+			"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", p)
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("create test clip %s: %v (%s)", name, runErr, string(out))
+		}
+		return p
+	}
+	c1 := makeClip("c1.mp4", 220)
+	c2 := makeClip("c2.mp4", 330)
+	outPath := filepath.Join(dir, "merged.mp4")
+	comp := ffmpegComposition{
+		Version:               ffmpegCompositionVersion,
+		StoryboardVoiceTiming: true,
+		Clips: []ffmpegCompositionClip{
+			{
+				ID: "s1", Title: "镜头1", VisualVideo: c1, OriginalAudio: c1, OriginalVolume: 1, Duration: 5,
+				TransitionToNext: ffmpegCompositionTransition{Type: "none", MatchColor: true},
+			},
+			{
+				ID: "s2", Title: "镜头2", VisualVideo: c2, OriginalAudio: c2, OriginalVolume: 1, Duration: 5,
+			},
+		},
+	}
+	args, _, err := buildFFmpegLocalCompositionArgs(ctx, dir, outPath, ffprobePath, comp)
+	if err != nil {
+		t.Fatalf("buildFFmpegLocalCompositionArgs failed: %v", err)
+	}
+	graph := strings.Join(args, " ")
+	if !strings.Contains(graph, "axfblend1") {
+		t.Fatalf("expected 60ms same-scene ambient crossfade in filter graph: %s", graph)
+	}
+	if out, runErr := exec.CommandContext(ctx, ffmpegPath, args...).CombinedOutput(); runErr != nil {
+		t.Fatalf("ffmpeg render failed: %v (%s)", runErr, string(out))
+	}
+	probe, err := newFFmpegProbeCache(ffprobePath).Probe(ctx, outPath)
+	if err != nil {
+		t.Fatalf("probe merged output: %v", err)
+	}
+	// Both clips had 0.30s static head + 2.00s static tail; auto-trim should tighten total below 9.2s
+	// while keeping >= 6.5s and keeping video/audio duration locked within 50ms.
+	if probe.VideoDuration >= 9.2 || probe.VideoDuration < 6.5 {
+		t.Fatalf("expected conservative auto-trim between 6.5s and 9.2s, got %.3fs", probe.VideoDuration)
+	}
+	if math.Abs(probe.VideoDuration-probe.AudioDuration) > 0.08 {
+		t.Fatalf("A/V sync drift detected: video=%.3fs audio=%.3fs", probe.VideoDuration, probe.AudioDuration)
 	}
 }

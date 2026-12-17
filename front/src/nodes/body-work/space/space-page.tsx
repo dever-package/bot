@@ -138,6 +138,7 @@ import {
 } from "./space-canvas-connection";
 import {
   canvasGroupRunTargetNodeIds,
+  storyboardGroupRunBlockedReason,
   storyboardRunBlockedReason,
   summarizeCanvasGroupRuntime,
   type CanvasGroupRuntimeSummary,
@@ -6025,6 +6026,7 @@ const CanvasWorkbench = memo(function CanvasWorkbench({
       sourceNode: group,
       members:
         canvasRenderIndex.groupMembersById.get(groupId) || EMPTY_CANVAS_NODES,
+      nodesByID: canvasRenderIndex.nodeById,
       runNode: onRunBackendNode,
       hasResult: (node) => nodeHasResultContent(node) && !storySettingUpdateReason(node, nodes),
       onError: setOperationError,
@@ -9925,21 +9927,12 @@ function storyboardFrameOverviewGroups({
   const sharedGroups = new Set(
     [...storyboardSettingNodes([...nodeById.values()], edges, frame.sourceNodeId).values()].map((node) => node.groupId!),
   );
-  const hasShotVideoGroup = frame.memberNodeIds.some((nodeId) => {
-    const node = nodeById.get(nodeId);
-    return (
-      node?.type === "group" &&
-      node.group?.origin === "script" &&
-      node.group.syncKey === "shots"
-    );
-  });
   const groups = [...new Set([...frame.memberNodeIds, ...sharedGroups])]
     .map((nodeId) => nodeById.get(nodeId))
     .filter(
       (node): node is SpaceCanvasNode =>
         node?.type === "group" &&
         node.group?.origin === "script" &&
-        !(hasShotVideoGroup && node.group.syncKey === "shot_images") &&
         (sharedGroups.size === 0 || !["characters", "scenes", "props"].includes(node.group.syncKey || "") || sharedGroups.has(node.id)),
     )
     .map((group) => {
@@ -11073,14 +11066,18 @@ function buildCanvasRenderIndex(
     runBlockedReasonByNodeId: new Map(
       nodes.map((node) => [
         node.id,
-        storyboardRunBlockedReason({
-          targets:
-            node.type === "group"
-              ? nodeLookup.groupMembersById.get(node.id) || []
-              : [node],
-          nodesByID: nodeLookup.nodeById,
-          hasResult,
-        }),
+        node.type === "group"
+          ? storyboardGroupRunBlockedReason({
+              group: node,
+              members: nodeLookup.groupMembersById.get(node.id) || [],
+              nodesByID: nodeLookup.nodeById,
+              hasResult,
+            })
+          : storyboardRunBlockedReason({
+              targets: [node],
+              nodesByID: nodeLookup.nodeById,
+              hasResult,
+            }),
       ]),
     ),
   };
@@ -12895,6 +12892,7 @@ async function runCanvasGroupNodeTargets(
   members: SpaceCanvasNode[],
   runNode: BackendNodeRunner,
   hasResult: (node: SpaceCanvasNode) => boolean,
+  nodesByID?: Map<string, SpaceCanvasNode>,
 ) {
   if (group.group?.origin !== "script") {
     await runNode(sourceNode);
@@ -12903,6 +12901,8 @@ async function runCanvasGroupNodeTargets(
   const targetNodeIds = canvasGroupRunTargetNodeIds({
     members,
     hasResult,
+    nodesByID,
+    syncKey: group.group?.syncKey,
   });
   await runNode(sourceNode, { targetNodeIds });
 }
@@ -12911,6 +12911,7 @@ function runCanvasGroupNodeAction({
   group,
   sourceNode,
   members,
+  nodesByID,
   runNode,
   hasResult,
   onError,
@@ -12920,9 +12921,17 @@ function runCanvasGroupNodeAction({
   group: SpaceCanvasNode;
   sourceNode: SpaceCanvasNode;
   members: SpaceCanvasNode[];
+  nodesByID?: Map<string, SpaceCanvasNode>;
   runNode: BackendNodeRunner;
 }) {
-  void runCanvasGroupNodeTargets(group, sourceNode, members, runNode, hasResult).catch(
+  void runCanvasGroupNodeTargets(
+    group,
+    sourceNode,
+    members,
+    runNode,
+    hasResult,
+    nodesByID,
+  ).catch(
     (error) => {
       onError(error instanceof Error ? error.message : "分组运行失败");
     },

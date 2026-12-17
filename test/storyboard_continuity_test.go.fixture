@@ -525,7 +525,7 @@ func TestStoryboardContinuityCameraRouteUsesSharedImageAcrossSpaces(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"首帧实际可见的姿态、视线、手与道具的接触和机位优先", previousMotion, motion, path} {
+	for _, want := range []string{"firstFrame 是上一段视频实际末帧", previousMotion, motion, path} {
 		if !strings.Contains(video.Prompt, want) {
 			t.Fatalf("video model request lost %q: %s", want, video.Prompt)
 		}
@@ -792,7 +792,7 @@ func TestStoryboardContinuityActionCutUsesSamePlannedInstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(image.Prompt, "第一张参考图是上一镜视频剪辑末点的真实末帧") ||
+	if !strings.HasPrefix(image.Prompt, "参考图分工：图1是上一镜真实末帧") ||
 		!strings.Contains(image.Prompt, newFraming) || !strings.Contains(image.Prompt, previousExit) || strings.Contains(image.Prompt, plannedStart) {
 		t.Fatalf("new angle does not reframe the planned boundary state: %s", image.Prompt)
 	}
@@ -800,7 +800,7 @@ func TestStoryboardContinuityActionCutUsesSamePlannedInstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if video.ReferenceMode != "frames" || !strings.HasPrefix(video.Prompt, "从本镜新机位首帧") ||
+	if video.ReferenceMode != "frames" || !strings.HasPrefix(video.Prompt, "从本镜首帧承接姿态") ||
 		strings.Contains(video.Prompt, plannedStart) || strings.Contains(video.Prompt, "右手压下盒盖") ||
 		!strings.Contains(video.Prompt, nextAction) || !strings.Contains(video.Prompt, "右手从关上的盒盖抬起") {
 		t.Fatalf("video does not start at the new opening and advance: %+v", video)

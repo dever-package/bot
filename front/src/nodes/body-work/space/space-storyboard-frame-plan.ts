@@ -47,11 +47,13 @@ export type StoryboardImageSequenceFrame = {
 type StoryboardFramePlanShot = {
   id: string;
   scene_index?: unknown;
+  camera_setup_id?: string;
   match_previous?: boolean;
   continue_previous?: boolean;
-  frame_plan?:{start_material_ids:readonly string[]};
+  frame_plan?:{start_material_ids:readonly string[]; camera_anchor_shot_id?: string};
  opening_hidden_props?:readonly string[];
   handoff?: { match_action?: boolean };
+  continuity_state?: { time_jump?: string };
   material_ids?: readonly string[];
   reference_keys?: readonly string[];
 };
@@ -234,7 +236,7 @@ export function storyboardFrameReferencePlan(
   materials: readonly { id: string; type: string }[],
 ): StoryboardFrameReferencePlan {
   const shot = shots[index];
-  const anchor = storyboardFrameAnchor(shots, index, role);
+  const anchor = storyboardFrameAnchor(shots, index, role, materials);
   if (!shot || !anchor) {
     return {
       anchorID: "",
@@ -267,6 +269,7 @@ function storyboardFrameAnchor(
   shots: readonly StoryboardFramePlanShot[],
   index: number,
   role: StoryboardFrameRole,
+  materials?: readonly { id: string; type: string }[],
 ) {
   const shot = shots[index];
   if (!shot) {
@@ -277,6 +280,46 @@ function storyboardFrameAnchor(
       return undefined;
     }
     return { id: shot.id, shotIndex: index, frameRole: "start" as const };
+  }
+  if (role === "start" && index > 0 && shot.match_previous && !shot.continue_previous) {
+    const plannedAnchorID = (shot.frame_plan?.camera_anchor_shot_id || "").trim();
+    if (plannedAnchorID) {
+      const anchorIndex = shots.findIndex((item, itemIdx) => itemIdx < index && item.id === plannedAnchorID && !item.continue_previous);
+      if (anchorIndex >= 0) {
+        return { id: plannedAnchorID, shotIndex: anchorIndex, frameRole: "start" as const };
+      }
+    }
+    const setupID = (shot.camera_setup_id || "").trim();
+    if (setupID) {
+      const prevID = shots[index - 1]?.id || "";
+      const sceneIDs = new Set(
+        (shot.material_ids || []).filter((id) => materials?.some((m) => m.id === id && m.type === "scene")),
+      );
+      let anchorIndex = -1;
+      for (let i = index - 1; i >= 0; i--) {
+        const candidate = shots[i];
+        if (sceneIDs.size > 0) {
+          const candidateScenes = (candidate.material_ids || []).filter((id) =>
+            materials?.some((m) => m.id === id && m.type === "scene"),
+          );
+          if (candidateScenes.length > 0 && !candidateScenes.some((id) => sceneIDs.has(id))) {
+            break;
+          }
+        }
+        if (
+          !candidate.continue_previous &&
+          candidate.id !== prevID &&
+          (candidate.camera_setup_id || "").trim() === setupID
+        ) {
+          anchorIndex = i;
+          break;
+        }
+        if ((candidate.continuity_state?.time_jump || "").trim()) break;
+      }
+      if (anchorIndex >= 0) {
+        return { id: shots[anchorIndex].id, shotIndex: anchorIndex, frameRole: "start" as const };
+      }
+    }
   }
   return undefined;
 }

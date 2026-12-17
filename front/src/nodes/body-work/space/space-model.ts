@@ -859,6 +859,7 @@ function normalizeCanvasStoryboardItem(value: unknown) {
     continuityAnchor: stringValue(row.continuity_anchor),
     sharedEndShotId: stringValue(row.shared_end_shot_id),
     sharedStartShotId: stringValue(row.shared_start_shot_id),
+    cameraAnchorShotId: stringValue(row.camera_anchor_shot_id),
     optional:
       row.optional === true ||
       row.optional === 1 ||

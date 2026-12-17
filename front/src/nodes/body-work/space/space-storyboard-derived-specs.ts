@@ -78,6 +78,7 @@ export type StoryboardDerivedItem = {
   continuityAnchor?: string;
   sharedEndShotId?: string;
   sharedStartShotId?: string;
+  cameraAnchorShotId?: string;
   optional?: boolean;
 };
 
@@ -263,13 +264,25 @@ function storyboardPlannedShotImageItems(
     return roles.map((role) => {
       const mode = role === "end" ? "last_frame" : "first_frame";
       const sources = storyboardPlannedShotFrameSources(storyboard, shot, index, role, chapterContinues);
+      const cameraAnchorShotId =
+        connection === "cut" && role === "start" ? sources.cameraAnchorShotId || undefined : undefined;
       return {
         ...storyboardFrameSource(shot.id, role),
         visualContext: storyboardVisualContext(storyboard, storyboardShotMaterials(storyboard, shot)),
         title: "镜头 " + (shot.order || index + 1) + " " + STORYBOARD_SHOT_IMAGE_MODE_LABELS[mode],
         prompt: storyboardEditableFramePrompt(shot, role, storyboard.shots[index + 1]?.continue_previous === true),
-        ...sources,
-        ...(previousID && (connection === "cut" && role === "start" || connection === "continue" && role === "end") ? {sharedStartShotId:previousID,dependencyItems:[{type:"shot" as const,id:previousID}]} : {}),
+        dependencyItems: [
+          ...sources.dependencyItems,
+          ...(previousID && (connection === "cut" && role === "start" || connection === "continue" && role === "end")
+            ? [{ type: "shot" as const, id: previousID }]
+            : []),
+        ],
+        referenceItems: sources.referenceItems,
+        externalReferences: sources.externalReferences,
+        ...(previousID && (connection === "cut" && role === "start" || connection === "continue" && role === "end")
+          ? { sharedStartShotId: previousID }
+          : {}),
+        ...(cameraAnchorShotId ? { cameraAnchorShotId } : {}),
         paramValues: { aspectRatio: storyboard.aspect_ratio },
         shotId: shot.id,
         shotImageMode: mode,
@@ -480,6 +493,7 @@ function storyboardPlannedShotFrameSources(
     referenceMaterials,
   );
   return {
+    cameraAnchorShotId: frameRole === "start" && !chapterContinues ? referencePlan.anchorID : "",
     dependencyItems: anchorItem ? [anchorItem] : [],
     referenceItems: [...(anchorItem ? [anchorItem] : []), ...storyboardMaterialSourceItems(referenceMaterials)],
     externalReferences,

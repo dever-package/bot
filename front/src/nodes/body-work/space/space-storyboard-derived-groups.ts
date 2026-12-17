@@ -1631,6 +1631,7 @@ function storyboardItemMetadata(
     continuityAnchor: item.continuityAnchor,
     sharedEndShotId: item.sharedEndShotId,
     sharedStartShotId: item.sharedStartShotId,
+    cameraAnchorShotId: item.cameraAnchorShotId,
     optional: item.optional,
   };
 }
@@ -1672,6 +1673,7 @@ function sameItemMetadata(
     left.continuityAnchor === right.continuityAnchor &&
     left.sharedEndShotId === right.sharedEndShotId &&
     left.sharedStartShotId === right.sharedStartShotId &&
+    left.cameraAnchorShotId === right.cameraAnchorShotId &&
     Boolean(left.optional) === Boolean(right.optional)
   );
 }

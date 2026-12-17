@@ -334,6 +334,7 @@ func storyboardOutputSchema(contract storyboardGenerationContract) map[string]an
 						},
 						"transition_duration_ms": map[string]any{"type": "integer", "enum": []int{0}},
 						"description":            map[string]any{"type": "string", "minLength": 1},
+						"camera_setup_id":        map[string]any{"type": "string", "description": "同场机位标识。同场正反打或切回先前固定机位/构图（如双人中景、过肩近景）时填相同简短英文标识（如 cam_two_shot、cam_ots_a），换新机位填新标识，换场重新命名；系统据此自动锁定同机位透视与布景。"},
 						"camera_instruction":     map[string]any{"type": "string", "description": "从开场位置与景别出发，写清摄影机移动的方向、速度感和最终关注点；稳定取景时写明机位。"},
 						"start_framing":          storyboardFrameSchema(),
 						"end_framing":            storyboardFrameSchema(),
@@ -368,7 +369,7 @@ func storyboardOutputSchema(contract storyboardGenerationContract) map[string]an
 // 最终输出 schema 和只读流式预览共享必填字段；预览不补造缺失内容。
 func storyboardShotRequiredFields() []any {
 	return []any{
-		"id", "order", "duration", "beat", "transition", "transition_type", "transition_duration_ms", "description", "camera_instruction", "start_framing", "end_framing", "spatial_layout", "video_prompt", "material_ids", "reference_keys", "shot_image_mode", "shared_end_shot_id", "match_previous", "continue_previous", "continuity_anchor", "continuity_state", "lyric_line_indexes", "speech", "captions",
+		"id", "order", "duration", "beat", "transition", "transition_type", "transition_duration_ms", "description", "camera_setup_id", "camera_instruction", "start_framing", "end_framing", "spatial_layout", "video_prompt", "material_ids", "reference_keys", "shot_image_mode", "shared_end_shot_id", "match_previous", "continue_previous", "continuity_anchor", "continuity_state", "lyric_line_indexes", "speech", "captions",
 	}
 }
 
@@ -894,6 +895,7 @@ func normalizeStoryboardShots(
 			"transition_type":        botmodel.StoryboardTransitionNone,
 			"transition_duration_ms": 0,
 			"description":            description,
+			"camera_setup_id":        strings.TrimSpace(requiredString(row, "camera_setup_id")),
 			"camera_instruction":     cameraInstruction,
 			"start_framing":          startFraming,
 			"end_framing":            endFraming,

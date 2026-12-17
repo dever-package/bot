@@ -135,7 +135,13 @@ func confirmStoryboardDocument(document map[string]any, plan any) error {
 		if err != nil {
 			return err
 		}
-		shot["frame_plan"] = map[string]any{"connection": frames.Connection, "previous_id": frames.PreviousID, "start_material_ids": frames.StartMaterialIDs, "mode": frames.Mode}
+		shot["frame_plan"] = map[string]any{
+			"connection":            frames.Connection,
+			"previous_id":           frames.PreviousID,
+			"camera_anchor_shot_id": frames.CameraAnchorShotID,
+			"start_material_ids":    frames.StartMaterialIDs,
+			"mode":                  frames.Mode,
+		}
 	}
 	document["workflow"] = map[string]any{
 		"status":       storyboardWorkflowConfirm,

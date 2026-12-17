@@ -697,24 +697,20 @@ func TestStoryboardReferencePromptNormalizedContinuityReachesProduction(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, required := range []string{spatial, "运镜：固定机位", "视觉风格、主体外观、材质与光线承接首帧"} {
+		for _, required := range []string{"运镜：固定机位", "外观光线与物件位置承接首帧"} {
 			if !strings.Contains(video.Prompt, required) {
-				t.Fatalf("video dropped frame/scale/camera input %q", required)
+				t.Fatalf("video dropped frame/camera input %q", required)
 			}
 		}
 		for _, static := range []string{character, prop} {
-			want := 1
-			if shotID == "holding" {
-				want = 0
-			}
-			if strings.Count(video.Prompt, static) != want {
-				t.Fatalf("video must retain each material identity exactly once: %q", static)
+			if strings.Contains(video.Prompt, static) {
+				t.Fatalf("bound frame video should not repeat static appearance prose %q", static)
 			}
 		}
 		if shotID == "opening" && (!strings.Contains(video.Prompt, action) || !strings.Contains(video.Prompt, "firstFrame 是开场，lastFrame 是段末接点")) {
 			t.Fatal("video lost action or ordered endpoint roles")
 		}
-		if shotID == "holding" && (!strings.Contains(video.Prompt, "首帧实际可见的姿态") || !strings.Contains(video.Prompt, "不重复已经完成的操作")) {
+		if shotID == "holding" && (!strings.Contains(video.Prompt, "firstFrame 是上一段视频实际末帧") || !strings.Contains(video.Prompt, "从首帧自然起拍")) {
 			t.Fatal("continuation must follow the supplied opening frame without replaying the action")
 		}
 	}

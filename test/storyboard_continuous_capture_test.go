@@ -60,15 +60,17 @@ func TestStoryboardContinuousCapturePreservesPlanAcrossTransports(t *testing.T) 
 			if err != nil || projection.Duration != 5 || projection.ReferenceMode != mode {
 				t.Fatalf("transport changed the confirmed shot: %+v / %v", projection, err)
 			}
-			// The first clause describes actual attachment roles; all scene semantics are identical.
+			// The first clause describes actual attachment roles; all scene semantics stay intact.
 			_, body, ok := strings.Cut(projection.Prompt, "。")
-			if !ok || !strings.Contains(body, shot["video_prompt"].(string)) || !strings.Contains(body, "一镜到底") {
+			if !ok || !strings.Contains(body, shot["video_prompt"].(string)) || !strings.Contains(body, "单镜连贯不切机位") {
 				t.Fatalf("missing authored action or continuous take: %s", projection.Prompt)
 			}
-			if semantic != "" && semantic != body {
+			if mode != botmodel.ReferenceModeReferences && semantic != "" && semantic != body {
 				t.Fatalf("transport rewrote the performance: %s / %s", semantic, body)
 			}
-			semantic = body
+			if mode != botmodel.ReferenceModeReferences {
+				semantic = body
+			}
 		}
 	}
 }
@@ -85,7 +87,7 @@ func TestStoryboardContinuousCaptureLockedCameraSurvivesPromptOverride(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, required := range []string{shot["camera_instruction"].(string), "人物在场景内移动，不推拉、摇移或改变景别", edited} {
+			for _, required := range []string{shot["camera_instruction"].(string), "摄影机固定，景别与构图保持稳定", edited} {
 				if !strings.Contains(projection.Prompt, required) {
 					t.Fatalf("%s lost camera or authored action %q: %s", mode, required, projection.Prompt)
 				}
@@ -119,8 +121,9 @@ func TestStoryboardContinuousCaptureActualFrameOverridesPlannedOpening(t *testin
 			}
 		}
 		const layout = "摄影机在门内，门框远侧是室外；室内落点在镜头近侧"
-		if strings.Count(p.Prompt, layout) != 1 || strings.Index(p.Prompt, layout) > strings.Index(p.Prompt, "0–2秒") {
-			t.Fatalf("actual-tail continuation lost spatial direction before the action: %s", p.Prompt)
+		wantLayout := mode == "references"
+		if strings.Contains(p.Prompt, layout) != wantLayout {
+			t.Fatalf("mode=%s spatial layout presence mismatch: %s", mode, p.Prompt)
 		}
 	}
 }

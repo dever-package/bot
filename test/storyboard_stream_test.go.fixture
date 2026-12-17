@@ -14,7 +14,8 @@ func storyboardReferenceStreamShot(id string) map[string]any {
 	return map[string]any{
 		"id": id, "order": 1, "duration": 4, "beat": "角色撑开伞", "description": "雪中角色与汽车，画面不出现文字；引用 \\\"order\\\": 和 target_shot_count 不是字段🙂",
 		"transition": "", "transition_type": "none", "transition_duration_ms": 0,
-		"camera_instruction": "全景固定俯拍",
+		"camera_setup_id":        "cam_1",
+		"camera_instruction":     "全景固定俯拍",
 		"start_framing":      map[string]any{"scale": "全景", "visible_layout": "伞收在画面左侧", "coverage": "action", "subject_to_target": "角色贴近车门"},
 		"end_framing":        map[string]any{"scale": "全景", "visible_layout": "伞面遮住画面左侧", "coverage": "action", "subject_to_target": "角色离车门一步"},
 		"spatial_layout":     "伞宽略大于肩宽", "action_cues": []any{map[string]any{"done_at": 1.5, "action": "撑开手中的伞"}},

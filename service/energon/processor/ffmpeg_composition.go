@@ -51,6 +51,9 @@ type ffmpegCompositionClip struct {
 	SpeechHold           float64                     `json:"-"`
 	OriginalVolume       float64                     `json:"original_volume"`
 	ADRAlign             bool                        `json:"adr_align"`
+	HasADRSpeechWindow   bool                        `json:"-"`
+	ADRFirstSpeechStart  float64                     `json:"-"`
+	ADRLastSpeechEnd     float64                     `json:"-"`
 	SpeechTracks         []ffmpegCompositionSpeech   `json:"speech_tracks"`
 	SubtitleTracks       []ffmpegCompositionSubtitle `json:"subtitle_tracks"`
 	TransitionToNext     ffmpegCompositionTransition `json:"transition_to_next"`
@@ -134,6 +137,7 @@ type ffmpegPreparedClip struct {
 	SuppressOriginalVocals  bool
 	HeadAttenuationDB       float64
 	FadeHead, FadeTail      bool
+	AmbientCrossfadeMS      int
 	ReactionHead            float64
 	TailAttenuationDB       float64
 }
@@ -303,6 +307,20 @@ func buildFFmpegLocalCompositionArgs(
 			}
 		}
 	}
+	if composition.StoryboardVoiceTiming {
+		for i := range prepared {
+			c := &prepared[i]
+			outgoing := c.Clip.TransitionToNext
+			locked := outgoing.SeamlessContinuation || outgoing.ReactionCut || outgoing.SoundLeadMS > 0
+			if i > 0 {
+				incoming := prepared[i-1].Clip.TransitionToNext
+				locked = locked || incoming.SeamlessContinuation || incoming.ReactionCut || incoming.SoundLeadMS > 0
+			}
+			if !locked && c.Clip.SourceStart == 0 && c.Duration >= 2.0 {
+				_ = trimFFmpegStoryboardClipPerformance(ctx, c)
+			}
+		}
+	}
 	if err := prepareFFmpegSeparateDubbingAmbience(ctx, composition, prepared); err != nil {
 		return nil, "", err
 	}
@@ -327,6 +345,10 @@ func buildFFmpegLocalCompositionArgs(
 		if tr.SoundLeadMS != 0 && (p.TailRoomTone.duration > 0 || n.RoomTone.duration > 0) {
 			tr.SoundLeadMS = 0
 			tr.MatchAmbientLevel = tr.CarryRoomTone
+		}
+		if shouldCrossfadeFFmpegSameSceneAmbient(composition, *p, *n) {
+			n.AmbientCrossfadeMS = 60
+			continue
 		}
 		if (composition.StoryboardVoiceTiming || tr.MatchAmbientLevel || tr.SeamlessContinuation) && tr.Type == botprotocol.VideoTransitionNone && tr.SoundLeadMS == 0 && n.ReactionHead == 0 && p.HasOriginalAudio && n.HasOriginalAudio && p.Clip.OriginalVolume > 0 && n.Clip.OriginalVolume > 0 && len(p.SpeechTracks)+len(n.SpeechTracks) == 0 {
 			p.FadeTail = true
@@ -1030,8 +1052,10 @@ func buildFFmpegCompositionFilters(
 		filters = appendFFmpegCompositionClipAudioFilters(filters, clips, index)
 	}
 
+	filters, clipAudioLabels := applyFFmpegSameSceneAmbientCrossfades(filters, clips)
+
 	videoLabel := "v0"
-	audioLabel := "a0"
+	audioLabel := clipAudioLabels[0]
 	totalDuration := clips[0].Duration
 	for index := 1; index < len(clips); index++ {
 		previous := clips[index-1]
@@ -1040,11 +1064,11 @@ func buildFFmpegCompositionFilters(
 		nextAudioLabel := fmt.Sprintf("ajoin%d", index)
 		if transitionDuration <= 0 {
 			filters = append(filters, fmt.Sprintf(
-				"[%s][%s][v%d][a%d]concat=n=2:v=1:a=1[%s][%s]",
+				"[%s][%s][v%d][%s]concat=n=2:v=1:a=1[%s][%s]",
 				videoLabel,
 				audioLabel,
 				index,
-				index,
+				clipAudioLabels[index],
 				nextVideoLabel,
 				nextAudioLabel,
 			))
@@ -1065,9 +1089,9 @@ func buildFFmpegCompositionFilters(
 					nextVideoLabel,
 				),
 				fmt.Sprintf(
-					"[%s][a%d]acrossfade=d=%s:c1=tri:c2=tri[%s]",
+					"[%s][%s]acrossfade=d=%s:c1=tri:c2=tri[%s]",
 					audioLabel,
-					index,
+					clipAudioLabels[index],
 					formatFFmpegSeconds(transitionDuration),
 					nextAudioLabel,
 				),
@@ -1275,6 +1299,82 @@ func hasFFmpegOriginalAmbientBed(clips []ffmpegPreparedClip) bool {
 		}
 	}
 	return false
+}
+
+func clipHasAudibleStream(clip ffmpegPreparedClip) bool {
+	return (clip.HasOriginalAudio && clip.Clip.OriginalVolume > 0) || len(clip.SpeechTracks) > 0
+}
+
+func shouldCrossfadeFFmpegSameSceneAmbient(composition ffmpegComposition, prev, next ffmpegPreparedClip) bool {
+	if !composition.StoryboardVoiceTiming {
+		return false
+	}
+	tr := prev.Clip.TransitionToNext
+	if tr.Type != botprotocol.VideoTransitionNone || !tr.MatchColor || tr.SoundLeadMS != 0 || next.ReactionHead > 0 {
+		return false
+	}
+	if prev.TailRoomTone.duration > 0 || next.RoomTone.duration > 0 {
+		return false
+	}
+	if prev.Duration < 0.30 || next.Duration < 0.30 {
+		return false
+	}
+	if !clipHasAudibleStream(prev) || !clipHasAudibleStream(next) {
+		return false
+	}
+	if _, prevLast, ok := clipSpeechWindowBounds(prev); ok && prevLast > prev.Duration-0.08 {
+		return false
+	}
+	if nextFirst, _, ok := clipSpeechWindowBounds(next); ok && nextFirst < 0.08 {
+		return false
+	}
+	return true
+}
+
+// applyFFmpegSameSceneAmbientCrossfades blends a short (60ms) ambient tail from
+// each same-scene preceding clip over the opening of the next clip while preserving
+// exact per-clip durations so hard picture cuts stay frame-locked with zero A/V drift.
+func applyFFmpegSameSceneAmbientCrossfades(filters []string, clips []ffmpegPreparedClip) ([]string, []string) {
+	labels := make([]string, len(clips))
+	for i := range clips {
+		labels[i] = fmt.Sprintf("a%d", i)
+	}
+	for i := 1; i < len(clips); i++ {
+		xfMS := clips[i].AmbientCrossfadeMS
+		if xfMS <= 0 {
+			continue
+		}
+		xf := float64(xfMS) / 1000.0
+		prevDur := clips[i-1].Duration
+		nextDur := clips[i].Duration
+		if prevDur <= xf+0.02 || nextDur <= xf+0.02 {
+			continue
+		}
+		keepPrev := fmt.Sprintf("axfkeep%d", i)
+		tailSrc := fmt.Sprintf("axftailsrc%d", i)
+		tailOut := fmt.Sprintf("axftail%d", i)
+		headSrc := fmt.Sprintf("axfheadsrc%d", i)
+		restSrc := fmt.Sprintf("axfrestsrc%d", i)
+		headOut := fmt.Sprintf("axfhead%d", i)
+		blendOut := fmt.Sprintf("axfblend%d", i)
+		restOut := fmt.Sprintf("axfrest%d", i)
+		nextOut := fmt.Sprintf("axfnext%d", i)
+		xfStr := formatFFmpegSeconds(xf)
+		tailStart := formatFFmpegSeconds(math.Max(0, prevDur-xf))
+		nextDurStr := formatFFmpegSeconds(nextDur)
+		filters = append(filters,
+			fmt.Sprintf("[%s]asplit=2[%s][%s]", labels[i-1], keepPrev, tailSrc),
+			fmt.Sprintf("[%s]atrim=start=%s:duration=%s,areverse,asetpts=PTS-STARTPTS,afade=t=out:st=0:d=%s:curve=tri[%s]", tailSrc, tailStart, xfStr, xfStr, tailOut),
+			fmt.Sprintf("[%s]asplit=2[%s][%s]", labels[i], headSrc, restSrc),
+			fmt.Sprintf("[%s]atrim=start=0:duration=%s,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=%s:curve=tri[%s]", headSrc, xfStr, xfStr, headOut),
+			fmt.Sprintf("[%s][%s]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,atrim=duration=%s,asetpts=PTS-STARTPTS[%s]", tailOut, headOut, xfStr, blendOut),
+			fmt.Sprintf("[%s]atrim=start=%s,asetpts=PTS-STARTPTS[%s]", restSrc, xfStr, restOut),
+			fmt.Sprintf("[%s][%s]concat=n=2:v=0:a=1,atrim=duration=%s,asetpts=PTS-STARTPTS[%s]", blendOut, restOut, nextDurStr, nextOut),
+		)
+		labels[i-1] = keepPrev
+		labels[i] = nextOut
+	}
+	return filters, labels
 }
 
 // buildFFmpegSpeechDuckingFilter keeps continuous ambient/background sound from the video clip
@@ -1602,6 +1702,22 @@ func prepareFFmpegDialogueADR(
 					c.ADRStart = start
 					c.ADREnd = end
 					shiftedClauses = append(shiftedClauses, c)
+				}
+			}
+			if len(shiftedClauses) > 0 {
+				first := shiftedClauses[0].ADRStart
+				last := shiftedClauses[len(shiftedClauses)-1].ADREnd
+				if !clip.HasADRSpeechWindow {
+					clip.HasADRSpeechWindow = true
+					clip.ADRFirstSpeechStart = first
+					clip.ADRLastSpeechEnd = last
+				} else {
+					if first < clip.ADRFirstSpeechStart {
+						clip.ADRFirstSpeechStart = first
+					}
+					if last > clip.ADRLastSpeechEnd {
+						clip.ADRLastSpeechEnd = last
+					}
 				}
 			}
 			clauseMap[track.ID] = shiftedClauses

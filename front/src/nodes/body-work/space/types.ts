@@ -514,6 +514,7 @@ export type CanvasStoryboardItemConfig = {
   continuityAnchor?: string;
   sharedEndShotId?: string;
   sharedStartShotId?: string;
+  cameraAnchorShotId?: string;
   optional?: boolean;
 };
 

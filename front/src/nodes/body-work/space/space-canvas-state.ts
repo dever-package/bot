@@ -120,6 +120,7 @@ type PersistedCanvasNode = {
     required_duration_values?: number[];
     continuity_anchor?: string;
     shared_start_shot_id?: string;
+    camera_anchor_shot_id?: string;
     optional?: boolean;
   };
   storyboard_materialized_signature?: string;
@@ -293,6 +294,7 @@ function persistedCanvasNode(node: SpaceCanvasNode): PersistedCanvasNode {
         : {}),
       ...(item.sharedEndShotId ? { shared_end_shot_id: item.sharedEndShotId } : {}),
       ...(item.sharedStartShotId ? { shared_start_shot_id: item.sharedStartShotId } : {}),
+      ...(item.cameraAnchorShotId ? { camera_anchor_shot_id: item.cameraAnchorShotId } : {}),
       ...(item.continuityAnchor
         ? { continuity_anchor: item.continuityAnchor }
         : {}),

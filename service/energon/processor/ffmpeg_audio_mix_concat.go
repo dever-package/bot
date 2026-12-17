@@ -92,14 +92,15 @@ func buildFFmpegCompositionMixedAudioFilters(
 	for index := range clips {
 		filters = appendFFmpegCompositionClipAudioFilters(filters, clips, index)
 	}
-	audioLabel := "a0"
+	filters, clipAudioLabels := applyFFmpegSameSceneAmbientCrossfades(filters, clips)
+	audioLabel := clipAudioLabels[0]
 	totalDuration := clips[0].Duration
 	for index := 1; index < len(clips); index++ {
 		nextAudioLabel := fmt.Sprintf("amixjoin%d", index)
 		filters = append(filters, fmt.Sprintf(
-			"[%s][a%d]concat=n=2:v=0:a=1[%s]",
+			"[%s][%s]concat=n=2:v=0:a=1[%s]",
 			audioLabel,
-			index,
+			clipAudioLabels[index],
 			nextAudioLabel,
 		))
 		audioLabel = nextAudioLabel

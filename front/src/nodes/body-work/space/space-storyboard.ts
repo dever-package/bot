@@ -278,10 +278,11 @@ export type StoryboardShot = Record<string, unknown> & {
   spatial_layout: string;
   start_framing?: string;
   end_framing?: string;
+  camera_setup_id?: string;
   camera_instruction: string;
   video_prompt: string;
   prompt_overrides?: Partial<Record<StoryboardPromptPart, string>>;
-  frame_plan?: {connection: "new"|"continue"|"cut"; previous_id:string; start_material_ids:string[]; mode:string};
+  frame_plan?: {connection: "new"|"continue"|"cut"; previous_id:string; camera_anchor_shot_id?:string; start_material_ids:string[]; mode:string};
   opening_hidden_props?:string[];
   material_ids: string[];
   reference_keys: string[];
