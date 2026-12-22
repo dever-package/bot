@@ -356,8 +356,8 @@ func TestValidateStoryboardDialogueHardGuards(t *testing.T) {
 		makeShot("s2", 2, 6, true, []any{"c2", "sc1"}, []any{
 			map[string]any{"id": "l2", "kind": "dialogue", "character_id": "c2", "speaker_mode": "visible", "start_time": 0, "text": "你别胡闹", "subtitle_enabled": true, "subtitle_text": "你别胡闹"},
 		}),
-	})); err == nil {
-		t.Fatal("expected continue_previous=true across speaker switch to be rejected")
+	})); err != nil {
+		t.Fatalf("expected continue_previous=true across single-speaker-per-shot switch to be allowed, got: %v", err)
 	}
 }
 
@@ -533,5 +533,20 @@ func TestCanvasShortFilmWatchShop(t *testing.T) {
 	p, err := energonservice.BuildStoryboardProductionPrompt(doc, energonservice.StoryboardProductionPromptRequest{ItemID: "watch", ItemType: "prop"})
 	if err != nil || !strings.Contains(p.Prompt, "纯中性灰") || strings.Contains(p.Prompt, "暖黄台灯") {
 		t.Fatal(p.Prompt, err)
+	}
+}
+
+func TestStoryboardDirectEditAndAppend(t *testing.T) {
+	current := map[string]any{"work_type": "short", "shots": []any{map[string]any{"id": "first", "duration": 5, "scene_index": 1, "end_framing": "旧构图"}}}
+	for i, id := range []string{"first", "new"} {
+		prompt, err := storyboardShotGenerationPrompt(current, id, i, 2, 5, "转身")
+		if err != nil || strings.Contains(prompt, "action_cues") || !strings.Contains(prompt, "image_prompt") {
+			t.Fatal(err, prompt)
+		}
+		generated := map[string]any{"shots": []any{map[string]any{"id": id, "duration": 5, "continue_previous": i == 1, "image_prompt": "逆光", "video_prompt": "转身"}}}
+		shot, _, err := mergeGeneratedStoryboardShot(current, generated, id, i, 5)
+		if err != nil || shot["start_framing"] != "逆光" || shot["video_prompt"] != "转身" || i == 0 && shot["scene_index"] != 1 {
+			t.Fatal(err, shot)
+		}
 	}
 }

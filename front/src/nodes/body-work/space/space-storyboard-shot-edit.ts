@@ -34,6 +34,7 @@ export function storyboardReferenceFieldPatch(
   }
   return {
     [field]: value,
+    ...(field === "start_framing" && shot.image_prompt !== undefined ? { image_prompt: value } : {}),
     reference_contents: referenceContents,
   };
 }
@@ -67,6 +68,7 @@ export function applyStoryboardShotEdit(
   if (index < 0) return storyboard;
   const original = storyboard.shots[index];
   const shots = [...storyboard.shots];
+  if (shot.image_prompt !== undefined) shot = { ...shot, image_prompt: shot.start_framing ?? "" };
   shots[index] = shot;
   const sceneIDs = new Set([...storyboard.materials, ...materials]
     .filter((material) => material.type === "scene").map((material) => material.id));

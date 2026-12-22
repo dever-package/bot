@@ -3,6 +3,7 @@ package energon
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -29,15 +30,18 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 	singleShotEdit := requiredString(contractContext.RequestInput, "_storyboard_shot_edit") != ""
 	isMV := durationContract.WorkType == botmodel.StoryboardWorkTypeMV
 	isPromo := durationContract.WorkType == botmodel.StoryboardWorkTypePromo
-	durationContract.SceneTimeline = storyboardTracksContinuity(durationContract.WorkType) && !singleShotEdit
+	if storyboardTracksContinuity(durationContract.WorkType) {
+		durationContract.DirectShots = true
+		return storyboardDirectContract(durationContract, contractContext.RequestInput, chapter)
+	}
 	durationContract.EditTimelineState = singleShotEdit && contractContext.RequestInput["_storyboard_edit_timeline_state"] == true
-	durationContract.ShotPerformance = !durationContract.SceneTimeline
+	durationContract.ShotPerformance = true
 	prompt, err := storyboardOutputPrompt(durationContract)
 	if err != nil {
 		return powerOutputContract{}, err
 	}
 	if chapter != nil {
-		prompt += "\n本次只按已保存的 storyboard_screenplay.screenplay.parts 逐场生成镜头，description 是已保存的剧本唯一依据。source_passages 只供追溯，不重新改编，不扩拍后章。保留场次、对白及动作顺序。storyboard_previous 仅作第一镜的边界参考：reset 换场；match 继承人物与道具状态但按当前镜头重新构图；continue 沿同一摄影路线，等待上一章视频后取其实际末帧续拍。首镜的内部 match_previous/continue_previous 仍为 false，跨章边界由系统绑定。"
+		prompt += "\n本次只按已保存的 storyboard_screenplay.screenplay.parts 逐场生成镜头，description 是已保存的剧本唯一依据。source_passages 只供追溯，不重新改编，不扩拍后章。锁定原场序、场间连接、动作顺序、说话人、台词原词与停顿。storyboard_previous 仅作第一镜的边界参考：reset 换场；match 继承人物与道具状态但按当前镜头重新构图；continue 沿同一摄影路线，等待上一章视频后取其实际末帧续拍。首镜的内部 match_previous/continue_previous 仍为 false，跨章边界由系统绑定。"
 		prompt += "\n保留 storyboard_screenplay.production_request 中适用于本集的时长、声音和字幕要求。每场的 target_duration 是该场全部镜头的时长预算，不是单镜时长。按对白和事件拆成足够多的镜头，完整覆盖整场的动作、对白和结尾，不要只给开场一个短镜。"
 	}
 	if settingVoiceMode := strings.ToLower(requiredString(contractContext.RequestInput, "storyboard_setting_voice_mode")); !isMV && botmodel.IsStoryboardVoiceMode(settingVoiceMode) {
@@ -49,7 +53,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 	schema := storyboardOutputSchema(durationContract)
 	properties := schema["properties"].(map[string]any)
 	shotSchema := properties["shots"].(map[string]any)["items"].(map[string]any)
-	if !durationContract.SceneTimeline {
+	{
 		mapField(shotSchema, "properties")["camera_locked"] = map[string]any{"type": "boolean", "description": "本段摄影机保持同一机位、视角和焦距时为 true。固定机位从开场容纳整段表演，人物走动不等于运镜。跟拍时为 false，沿同侧路线取景。"}
 		shotSchema["required"] = append(shotSchema["required"].([]any), "camera_locked")
 	}
@@ -62,7 +66,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 		}
 		shotSchema["properties"].(map[string]any)["scene_index"] = map[string]any{"type": "integer", "minimum": 1, "maximum": sceneCount, "description": fmt.Sprintf("对应已保存剧本的场次序号，共 %d 场；按原顺序覆盖，最后一个镜头必须属于第 %d 场。", sceneCount, sceneCount)}
 		shotSchema["required"] = append(shotSchema["required"].([]any), "scene_index")
-		prompt += fmt.Sprintf("\n已保存剧本共 %d 场，镜头填写 scene_index（1 至 %d），按顺序完整覆盖每场，最后一个镜头必须属于第 %d 场。target_shot_count 是拍摄段数，不是场次数。场次 connection=continue 沿原机位或同一路线续拍，不设 reset_state；match 换机位但不换时空；reset 换场或跳时。", sceneCount, sceneCount, sceneCount)
+		prompt += fmt.Sprintf("\n已保存剧本共 %d 场，镜头填写 scene_index（1 至 %d），按顺序完整覆盖每场，最后一个镜头必须属于第 %d 场。target_shot_count 是拍摄段数，不是场次数。场次 connection=continue 沿原机位或同一路线续拍；match 换机位但不换时空；reset 换场或跳时。", sceneCount, sceneCount, sceneCount)
 	}
 	if chapter == nil && contractContext.RequestInput["storyboard_previous"] != nil {
 		properties["previous_connection"] = map[string]any{"type": "string", "enum": []any{"reset", "match", "continue"}}
@@ -94,10 +98,6 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 		prompt += "\nmaterials 由系统绑定，不输出或重写。镜头 material_ids 和非空 character_id 只能用共用设定 ID。只有不入画且没有设定的说话人用 offscreen、空 character_id 和 offscreen_speaker 保留原对白和称呼，不让画内角色代说。"
 	}
 	description := "提交最终分镜脚本。先确定 target_shot_count，并在任何 shots 内容之前输出该字段；必须完整填写系统定义的字段，不得改变字段名或结构。"
-	if durationContract.SceneTimeline {
-		addStoryboardSceneTimelineSchema(schema, shotSchema)
-		description = "先提交 scene_timeline 对象，必须含 initial_props、opening_state 和 beats。开场已在画内的道具须在 initial_props(in_frame) 登记；每拍在 cues 按自然时间列出动作阶段和同时发生的表演，台词留足说完余量。再提交 target_shot_count 与 shots；shots 用全场累计秒数 cut_at_second 取段，不能以逐镜描述代替时间线。"
-	}
 	if durationContract.ShotPerformance {
 		fields := mapField(shotSchema, "properties")
 		delete(fields, "video_prompt")
@@ -155,7 +155,7 @@ func storyboardOutputContract(contractContext powerOutputContractContext) (power
 	return powerOutputContract{
 		Type:        "分镜脚本",
 		Description: description,
-		Strict:      durationContract.SceneTimeline || isMV || isPromo,
+		Strict:      isMV || isPromo,
 		Prompt:      prompt,
 		Schema:      schema,
 		Normalize: func(output map[string]any, requestInput map[string]any) (map[string]any, error) {
@@ -190,17 +190,14 @@ func storyboardFrameSchema() map[string]any {
 func projectStoryboardFramePositions(shot map[string]any) error {
 	for _, key := range []string{"start_framing", "end_framing"} {
 		frame := mapField(shot, key)
-		scale, layout, relation := requiredString(frame, "scale"), requiredString(frame, "visible_layout"), requiredString(frame, "subject_to_target")
-		if scale == "" || layout == "" || relation == "" {
-			return fmt.Errorf("%s 缺少景别、可见位置或主体与落点的关系", key)
+		scale, layout, relation, coverage := requiredString(frame, "scale"), requiredString(frame, "visible_layout"), requiredString(frame, "subject_to_target"), requiredString(frame, "coverage")
+		if scale == "" || layout == "" || relation == "" || coverage == "" {
+			return fmt.Errorf("%s 缺少景别、可见位置、取景目的或主体与落点的关系", key)
 		}
-		framing := strings.Join([]string{scale, layout, relation}, "，")
-		switch requiredString(frame, "coverage") {
-		case "route":
+		const trailing = "。；，;,. "
+		framing := strings.Join([]string{strings.TrimRight(scale, trailing), strings.TrimRight(layout, trailing), strings.TrimRight(relation, trailing)}, "，")
+		if coverage == "route" {
 			framing += "；通路入画：沿既定机位把主体立足处或行进轨迹、前方的路与落点方位拍清，以固定地标显出间隔，不让前景遮住这段路。"
-		case "action":
-		default:
-			return fmt.Errorf("%s 的取景目的必须为 route 或 action", key)
 		}
 		shot[key] = framing
 	}
@@ -418,24 +415,26 @@ func normalizeStoryboardOutput(
 	if err != nil {
 		return nil, err
 	}
-	if durationContract.SceneTimeline && requestInput[botmodel.StoryboardMaterialsInputKey] == nil {
-		if err := validateStoryboardMaterialSeparation(materials); err != nil {
-			return nil, err
-		}
+	var shots []any
+	if durationContract.DirectShots {
+		shots, err = normalizeDirectShots(input, requestInput, durationContract, materialTypes, materialIDLookup)
+	} else {
+		shots, err = normalizeStoryboardShots(input["shots"], materialTypes, materialIDLookup, durationContract)
 	}
-	shots, err := normalizeStoryboardShots(input["shots"], materialTypes, materialIDLookup, durationContract)
 	if err != nil {
 		return nil, err
 	}
 	if durationContract.EditTimelineState {
-		for i, raw := range shots {
-			state := mapField(raw.(map[string]any), "continuity_state")
-			if len(state) != 2 || requiredString(state, "entry") == "" || requiredString(state, "exit") == "" {
-				return nil, fmt.Errorf("镜头 %d 须只填写连续状态 entry 和 exit", i+1)
+		for _, raw := range shots {
+			shot := raw.(map[string]any)
+			state := mapField(shot, "continuity_state")
+			shot["continuity_state"] = map[string]any{
+				"entry": requiredString(state, "entry"),
+				"exit":  requiredString(state, "exit"),
 			}
 		}
 	}
-	if storyboardTracksContinuity(durationContract.WorkType) && !durationContract.SceneTimeline && !durationContract.EditTimelineState {
+	if storyboardTracksContinuity(durationContract.WorkType) && !durationContract.DirectShots && !durationContract.EditTimelineState {
 		for index, value := range shots {
 			shot := value.(map[string]any)
 			if _, exists := mapField(shot, "continuity_state")["facts"]; !exists {
@@ -535,7 +534,7 @@ func normalizeStoryboardOutput(
 	}
 	voiceMode := storyboardRequestedVoiceMode(durationContract, input, requestInput)
 	setting := strings.ToLower(requiredString(requestInput, "storyboard_setting_voice_mode"))
-	if durationContract.VideoAudioMode == botmodel.VideoAudioModeSilent && botmodel.StoryboardUsesSceneTimeline(durationContract.WorkType) && setting == "" && !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, voiceMode, "") {
+	if durationContract.VideoAudioMode == botmodel.VideoAudioModeSilent && botmodel.StoryboardUsesDirectShots(durationContract.WorkType) && setting == "" && !storyboardPromptExplicitlyRequestsVoiceMode(requestInput, voiceMode, "") {
 		voiceMode = "off"
 		for _, raw := range shots {
 			for _, line := range botprotocol.NormalizeAnyList(botprotocol.NormalizeMap(raw)["speech"]) {
@@ -546,6 +545,13 @@ func normalizeStoryboardOutput(
 				}
 			}
 		}
+	}
+	if botmodel.StoryboardUsesDirectShots(durationContract.WorkType) &&
+		voiceMode == botmodel.StoryboardVoiceModeNative &&
+		setting == "" &&
+		!storyboardPromptExplicitlyRequestsVoiceMode(requestInput, botmodel.StoryboardVoiceModeNative, "") &&
+		storyboardNeedsDialogueVoiceLock(shots) {
+		voiceMode = botmodel.StoryboardVoiceModeDialogue
 	}
 	if durationContract.WorkType == botmodel.StoryboardWorkTypeMV {
 		voiceMode = "off"
@@ -790,9 +796,6 @@ func normalizeStoryboardShots(
 			continuesPrevious && cameraPath != "",
 		)
 		if continuesPrevious && cameraPath == "" && storyboardIntroducesScene(previousMaterialIDs, materialIDSet, materialTypes) {
-			if durationContract.SceneTimeline {
-				return nil, fmt.Errorf("镜头 %d 的续拍引入了新的场景素材，须明确连续运镜路径或在时间线上标记换场", index+1)
-			}
 			// 接不上尾帧但仍在同一场戏内时，以尾帧为底改图，不从零重画。
 			continuesPrevious = false
 			matchesPrevious = storyboardShouldMatchPrevious(previousMaterialIDs, materialIDSet, materialTypes)
@@ -1088,13 +1091,10 @@ func normalizeStoryboardLyricLineIndexes(value any, maxLine int, minLine int) []
 func normalizeStoryboardContinuityState(value any, workType string, shotIndex int, materialIDLookup map[string]string) (map[string]any, error) {
 	state, ok := value.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("镜头 %d 的连续状态格式无效", shotIndex+1)
+		return map[string]any{"entry": "", "exit": ""}, nil
 	}
 	result := map[string]any{"entry": requiredString(state, "entry"), "exit": requiredString(state, "exit")}
 	if workType == botmodel.StoryboardWorkTypePromo {
-		if len(state) != 2 || result["entry"] == "" || result["exit"] == "" {
-			return nil, fmt.Errorf("镜头 %d 的广告 continuity_state 只允许 entry、exit，二者均须为非空文本", shotIndex+1)
-		}
 		return result, nil
 	}
 	if facts, exists := state["facts"]; exists {
@@ -1318,65 +1318,6 @@ func normalizeStoryboardMaterials(value any) ([]any, map[string]string, map[stri
 	return result, materialTypes, materialIDLookup, nil
 }
 
-func validateStoryboardMaterialSeparation(materials []any) error {
-	var propNames []string
-	for _, raw := range materials {
-		material, _ := raw.(map[string]any)
-		if requiredString(material, "type") != "prop" {
-			continue
-		}
-		if name := requiredString(material, "name"); len([]rune(name)) >= 2 {
-			propNames = append(propNames, name)
-		}
-	}
-	if len(propNames) == 0 {
-		return nil
-	}
-	for _, raw := range materials {
-		material, _ := raw.(map[string]any)
-		if requiredString(material, "type") != "character" {
-			continue
-		}
-		prompt := requiredString(material, "prompt")
-		for _, propName := range propNames {
-			if characterPromptEmbedsProp(prompt, propName) {
-				return fmt.Errorf("角色「%s」的稳定外观设定中不得写入独立道具「%s」，请将持物与放置关系写进场景时间线和镜头状态", requiredString(material, "name"), propName)
-			}
-		}
-	}
-	return nil
-}
-
-func characterPromptEmbedsProp(prompt, propName string) bool {
-	if prompt == "" || propName == "" {
-		return false
-	}
-	const modifierSuffixes = "色系调棕白黑红蓝绿黄灰紫粉金银纹格风感味香妆发瞳肤"
-	searchFrom := 0
-	for {
-		idx := strings.Index(prompt[searchFrom:], propName)
-		if idx < 0 {
-			return false
-		}
-		after := searchFrom + idx + len(propName)
-		if after >= len(prompt) {
-			return true
-		}
-		nextRune, _ := utf8DecodeFirstRune(prompt[after:])
-		if !strings.ContainsRune(modifierSuffixes, nextRune) {
-			return true
-		}
-		searchFrom = after
-	}
-}
-
-func utf8DecodeFirstRune(s string) (rune, int) {
-	for _, r := range s {
-		return r, len(string(r))
-	}
-	return 0, 0
-}
-
 // StoryboardPreferredVoiceMode reports an explicit request or a shared setting before a video source is chosen.
 func StoryboardPreferredVoiceMode(requestInput map[string]any) string {
 	for _, mode := range []string{botmodel.StoryboardVoiceModeNative, botmodel.StoryboardVoiceModeDialogue, botmodel.StoryboardVoiceModeNarration, botmodel.StoryboardVoiceModeOff} {
@@ -1416,7 +1357,7 @@ func storyboardPromptExplicitlyRequestsVoiceMode(requestInput map[string]any, mo
 	}
 	switch modelVoiceMode {
 	case botmodel.StoryboardVoiceModeDialogue:
-		return strings.Contains(text, "对白配音") || strings.Contains(text, "外配") || strings.Contains(text, "dialogue") || strings.Contains(text, "独立配音") || strings.Contains(text, "另行配音")
+		return strings.Contains(text, "对白配音") || strings.Contains(text, "外配") || strings.Contains(text, "dialogue") || strings.Contains(text, "独立配音") || strings.Contains(text, "另行配音") || strings.Contains(text, "统一音色") || strings.Contains(text, "锁音色") || strings.Contains(text, "锁定音色")
 	case botmodel.StoryboardVoiceModeNarration:
 		return strings.Contains(text, "独白") || strings.Contains(text, "旁白") || strings.Contains(text, "纯解说")
 	case botmodel.StoryboardVoiceModeNative:
@@ -1722,13 +1663,55 @@ func StoryboardReactionCut(previous, next map[string]any) bool {
 	})
 }
 
+// storyboardNeedsDialogueVoiceLock reports whether a recurring speaking character
+// appears across non-consecutive shots or across a cut while every speaking shot stays
+// compatible with single-speaker ADR dubbing (<=10s, 1 visible speaker per shot).
+func storyboardNeedsDialogueVoiceLock(shots []any) bool {
+	if len(shots) < 2 {
+		return false
+	}
+	lastShot := map[string]int{}
+	recurring := false
+	for index, raw := range shots {
+		shot, _ := raw.(map[string]any)
+		speech, _ := storyboardValueItems(shot["speech"])
+		speaker := ""
+		for _, item := range speech {
+			line, _ := item.(map[string]any)
+			if requiredString(line, "kind") != "dialogue" || requiredString(line, "speaker_mode") == "offscreen" || requiredString(line, "text") == "" {
+				continue
+			}
+			id := requiredString(line, "character_id")
+			if id == "" {
+				continue
+			}
+			if speaker != "" && speaker != id {
+				return false
+			}
+			speaker = id
+		}
+		if speaker == "" {
+			continue
+		}
+		if duration, _ := numberValue(shot["duration"]); duration > 10 {
+			return false
+		}
+		if prevIdx, seen := lastShot[speaker]; seen {
+			if index > prevIdx+1 || shot["continue_previous"] != true {
+				recurring = true
+			}
+		}
+		lastShot[speaker] = index
+	}
+	return recurring
+}
+
 // ValidateStoryboardDialogue checks the single audio input used by externally voiced shots.
 func ValidateStoryboardDialogue(document map[string]any) error {
 	if requiredString(mapField(document, "production_plan"), "voice_mode") != botmodel.StoryboardVoiceModeDialogue {
 		return nil
 	}
 	shots, _ := storyboardValueItems(document["shots"])
-	previous := ""
 	for index, raw := range shots {
 		shot, _ := raw.(map[string]any)
 		speech, _ := storyboardValueItems(shot["speech"])
@@ -1747,10 +1730,118 @@ func ValidateStoryboardDialogue(document map[string]any) error {
 		if duration, _ := numberValue(shot["duration"]); speaker != "" && duration > 10 {
 			return fmt.Errorf("镜头 %d 的出镜配音对白不能超过 10 秒", index+1)
 		}
-		if shot["continue_previous"] == true && previous != "" && speaker != "" && previous != speaker {
-			return fmt.Errorf("镜头 %d 的外部对白续拍不能切换出镜说话人", index+1)
-		}
-		previous = speaker
 	}
 	return nil
+}
+
+type storyboardPerformanceCue struct {
+	start, end float64
+	action     string
+}
+
+func storyboardPerformanceSchema(timeField map[string]any, description string) map[string]any {
+	return map[string]any{
+		"type": "array", "minItems": 1,
+		"description": description,
+		"items": map[string]any{
+			"type": "object", "additionalProperties": false, "required": []any{"done_at", "action"},
+			"properties": map[string]any{
+				"done_at": timeField,
+				"action":  map[string]any{"type": "string", "minLength": 1, "description": "用短句写谁对谁或什么做了什么、做到哪。移动写从哪个地标的哪侧、经哪里、到哪里，与开场和上一阶段末位置一致，越过边界后才改变所在侧；不只写进出或向前，分清身体朝向与行进方向。操作写到接触改变和收手；反应另排可见的视线、姿态或手势，保留未改变的持物。这里不重复对白原文或运镜。"},
+			},
+		},
+	}
+}
+
+func readStoryboardPerformance(value any, start float64) ([]storyboardPerformanceCue, error) {
+	stages, _ := storyboardValueItems(value)
+	if len(stages) == 0 {
+		return nil, fmt.Errorf("缺少动作节拍")
+	}
+	cues := make([]storyboardPerformanceCue, 0, len(stages))
+	for index, raw := range stages {
+		stage, _ := raw.(map[string]any)
+		action := requiredString(stage, "action")
+		if action == "" {
+			return nil, fmt.Errorf("第 %d 个动作阶段缺少表演", index+1)
+		}
+		end, valid := numberValue(stage["done_at"])
+		if !valid || end <= start {
+			return nil, fmt.Errorf("第 %d 个动作阶段的完成时刻须晚于 %g 秒", index+1, start)
+		}
+		cues = append(cues, storyboardPerformanceCue{start: start, end: end, action: action})
+		start = end
+	}
+	return cues, nil
+}
+
+func storyboardPerformanceLine(from, to float64, action string) string {
+	return fmt.Sprintf("%g–%g 秒：%s", math.Round(from*1000)/1000, math.Round(to*1000)/1000, action)
+}
+
+func storyboardShotPerformance(value any, seconds float64) (string, bool, error) {
+	cues, err := readStoryboardPerformance(value, 0)
+	if err != nil {
+		return "", false, err
+	}
+	end := cues[len(cues)-1].end
+	if end > seconds {
+		return "", false, fmt.Errorf("动作完成时刻 %g 秒超出本镜 %g 秒", end, seconds)
+	}
+	lines := make([]string, 0, len(cues))
+	for _, cue := range cues {
+		lines = append(lines, storyboardPerformanceLine(cue.start, cue.end, cue.action))
+	}
+	return strings.Join(lines, "\n"), end < seconds, nil
+}
+
+func projectStoryboardPlanningShots(output, request map[string]any, contract storyboardGenerationContract) (map[string]any, error) {
+	shots, ok := storyboardValueItems(output["shots"])
+	if !ok {
+		return nil, fmt.Errorf("镜头列表格式无效")
+	}
+	connections, err := storyboardSavedSceneConnections(shots, request)
+	if err != nil {
+		return nil, err
+	}
+	projected := make([]any, len(shots))
+	for index, item := range shots {
+		shot, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("镜头 %d 格式无效", index+1)
+		}
+		shot = maps.Clone(shot)
+		projected[index] = shot
+		connection := ""
+		if connections != nil {
+			connection = connections[index]
+		}
+		if connection != "" {
+			handoff := maps.Clone(mapField(shot, "handoff"))
+			shot["handoff"] = handoff
+			if index == 0 || connection == "reset" {
+				delete(handoff, "match_action")
+				if index > 0 || connection != "continue" {
+					delete(handoff, "camera_path")
+				}
+			}
+		}
+
+		if connection != "" {
+			shot["match_previous"] = index > 0 && connection == "match"
+			shot["continue_previous"] = index > 0 && connection == "continue"
+			state := mapField(shot, "continuity_state")
+			if _, tracked := state["facts"]; tracked && index > 0 && connection == "reset" && state["time_jump"] == "" {
+				state = maps.Clone(state)
+				state["time_jump"] = fmt.Sprintf("按剧本切到第 %v 场新的时空", shot["scene_index"])
+				shot["continuity_state"] = state
+			}
+		}
+		if err := projectStoryboardFramePositions(shot); err != nil {
+			return nil, fmt.Errorf("镜头 %d：%w", index+1, err)
+		}
+	}
+	result := maps.Clone(output)
+	result["shots"] = projected
+	return result, nil
 }

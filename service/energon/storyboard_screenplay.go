@@ -130,6 +130,9 @@ func applyStoryboardChapterBoundary(result, request map[string]any) error {
 	first, last := botprotocol.NormalizeMap(shots[0]), botprotocol.NormalizeMap(previous["shot"])
 	boundary := map[string]any{"connection": connection, "node_id": previous["node_id"], "asset_id": previous["asset_id"], "version_id": previous["version_id"], "shot_id": last["id"]}
 	result["chapter_boundary"] = boundary
+	if _, direct := first["image_prompt"]; direct {
+		return nil
+	}
 	if connection == "continue" {
 		state := botprotocol.NormalizeMap(first["continuity_state"])
 		oldEntry := state["entry"]

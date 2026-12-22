@@ -29,7 +29,7 @@ func prepareCanvasShortFilmRun(req CanvasRunRequest) (CanvasRunRequest, error) {
 		return req, err
 	}
 	outputType := botmodel.NormalizeOutputType(firstText(source["output_type"], valueAtPath(source, "power", "output_type")))
-	if outputType != botmodel.OutputTypeStoryboard || !botmodel.StoryboardUsesSceneTimeline(workType) {
+	if outputType != botmodel.OutputTypeStoryboard || !botmodel.StoryboardUsesDirectShots(workType) {
 		return req, fmt.Errorf("生成短片需要短片或短剧类型的分镜节点")
 	}
 	startID, productionID := "short-film-start:"+sourceID, "short-film-produce:"+sourceID

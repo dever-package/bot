@@ -261,7 +261,7 @@ function storyboardPlannedShotImageItems(
     const roles:StoryboardFrameRole[]=[];
     if(connection!=="continue" && !chapterContinues)roles.push("start");
     if(shot.shot_image_mode==="first_last" || context?.requiredEndShotIds?.has(shot.id))roles.push("end");
-    return roles.map((role) => {
+    return roles.map((role): StoryboardDerivedItem => {
       const mode = role === "end" ? "last_frame" : "first_frame";
       const sources = storyboardPlannedShotFrameSources(storyboard, shot, index, role, chapterContinues);
       const cameraAnchorShotId =
@@ -533,6 +533,7 @@ function storyboardEditableFramePrompt(
   sharedEnd: boolean,
 ) {
   const framing = storyboardShotPrompt(shot, frameRole);
+  if (shot.image_prompt !== undefined && frameRole === "start") return framing;
   const state =
     frameRole === "end"
       ? shot.continuity_state.exit.trim()
@@ -553,6 +554,7 @@ function storyboardVideoPrompt(
   index: number,
 ) {
   const motion = storyboardShotPrompt(shot, "video");
+  if (shot.image_prompt !== undefined) return motion;
   const incomingLead = storyboardSoundLeadMs(storyboard, index - 1);
   const outgoingLead = storyboardSoundLeadMs(storyboard, index);
   const incomingMotion = (shot.continue_previous || shot.handoff?.match_action)

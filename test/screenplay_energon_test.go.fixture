@@ -100,12 +100,10 @@ func TestScreenplayShotsUseSourceMaterials(t *testing.T) {
 	if botprotocol.NormalizeMap(contract.Schema["properties"])["materials"] != nil {
 		t.Fatal("model is still asked to regenerate shared definitions")
 	}
-	shot := map[string]any{"id": "s1", "scene_index": 1, "start_framing": map[string]any{"scale": "中景", "visible_layout": "窗边", "coverage": "action", "subject_to_target": "旅人在窗前一步"}, "end_framing": map[string]any{"scale": "中景", "visible_layout": "室内", "coverage": "action", "subject_to_target": "旅人仍在窗前一步"}, "cut_at_second": 5, "camera_moves": []any{}, "camera_connection": "cut", "description": "旅人转头", "material_ids": []any{"actor"}}
-	beat := map[string]any{"cues": []any{map[string]any{"done_at": 2, "action": "旅人听到响动，目光离开窗外"}, map[string]any{"done_at": 5, "action": "旅人转头看向室内"}}, "end_state": "面向房间", "reset_state": "", "speech": []any{}}
-	raw := map[string]any{
-		"target_shot_count": 1, "shots": []any{shot}, "visual_mode": "photoreal", "aspect_ratio": "16:9", "style_prompt": "自然光",
-		"scene_timeline": map[string]any{"allow_camera_cuts": false, "staging_check": "人物面向窗外，听见响动才转向室内。", "opening_state": "面向窗外", "beats": []any{beat}},
-	}
+	shot := directTestShot("s1")
+	shot["scene_index"] = 1
+	shot["material_ids"] = []any{"actor"}
+	raw := map[string]any{"shots": []any{shot}}
 	document, err := contract.Normalize(raw, input)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +117,7 @@ func TestScreenplayShotsUseSourceMaterials(t *testing.T) {
 		t.Fatal("unknown shot material silently dropped")
 	}
 	shot["material_ids"] = []any{"actor"}
-	beat["speech"] = []any{map[string]any{"kind": "dialogue", "character_id": "invented", "start_time": 0}}
+	shot["speech"] = []any{map[string]any{"kind": "dialogue", "character_id": "invented", "start_time": 0}}
 	if _, err := contract.Normalize(raw, input); err == nil {
 		t.Fatal("unknown speaker silently dropped")
 	}
@@ -199,32 +197,14 @@ func TestScreenplaySavedSceneConnectionsReachProduction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var shots, beats []any
-			for index, id := range []string{"opening", "turn", "reach", "take"} {
-				end := 5 * (index + 1)
-				camera, reset := "continue", ""
-				if index == 1 || index == 2 {
-					if connection == "continue" {
-						camera = "cut"
-					}
-					reset = "重新摆好的人物姿态"
-				}
-				framing := map[string]any{"scale": "中景", "visible_layout": id, "coverage": "action", "subject_to_target": "旅人在窗前一步"}
-				shots = append(shots, map[string]any{"id": id, "scene_index": min(index+1, 3), "start_framing": framing, "end_framing": framing,
-					"cut_at_second": end, "camera_moves": []any{}, "camera_connection": camera, "description": "窗前的人物动作", "shot_image_mode": "first_frame"})
-				beats = append(beats, map[string]any{"cues": []any{map[string]any{"done_at": end - 2, "action": "伸手"}, map[string]any{"done_at": end, "action": "接信"}},
-					"end_state": id + "动作结束", "reset_state": reset, "speech": []any{}})
+			var shots []any
+			for i, id := range []string{"opening", "turn", "reach", "take"} {
+				row := directTestShot(id)
+				row["scene_index"] = min(i+1, 3)
+				row["continue_previous"] = i == 3 || connection != "continue"
+				shots = append(shots, row)
 			}
-			raw := map[string]any{"target_shot_count": 4, "shots": shots, "materials": []any{},
-				"scene_timeline": map[string]any{"allow_camera_cuts": connection == "continue", "staging_check": "人物先伸手，再接住来信。", "opening_state": "面向窗外", "beats": beats}}
-			if connection == "continue" {
-				if _, err := contract.Normalize(raw, input); err == nil || !strings.Contains(err.Error(), "同场未获切镜授权") {
-					t.Fatalf("the confirmed continuous route must reject a conflicting camera cut: %v", err)
-				}
-				for _, rawShot := range shots {
-					rawShot.(map[string]any)["camera_connection"] = "continue"
-				}
-			}
+			raw := map[string]any{"shots": shots, "materials": []any{}}
 			doc, err := contract.Normalize(raw, input)
 			if err != nil {
 				t.Fatal(err)
@@ -240,15 +220,15 @@ func TestScreenplaySavedSceneConnectionsReachProduction(t *testing.T) {
 				if shot["continue_previous"] != continues || shot["match_previous"] != matches {
 					t.Fatalf("shot %d has the wrong connection: %+v", index+1, shot)
 				}
-				if continues && (shot["start_framing"] != previous["end_framing"] || mapField(shot, "continuity_state")["entry"] != mapField(previous, "continuity_state")["exit"]) {
+				if continues && (shot["start_framing"] != shot["image_prompt"] || mapField(shot, "continuity_state")["entry"] != mapField(previous, "continuity_state")["exit"]) {
 					t.Fatalf("shot %d did not inherit the previous end state and framing", index+1)
 				}
 				if !continues && shot["start_framing"] == previous["end_framing"] {
 					t.Fatalf("shot %d lost its independent framing", index+1)
 				}
-				production, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: requiredString(shot, "id")})
-				if err != nil || strings.Contains(production.Prompt, "上一段视频实际末帧") != continues {
-					t.Fatalf("shot %d has the wrong production reference: %v, %s", index+1, err, production.Prompt)
+				production, err := PlanStoryboardVideoFrames(doc, requiredString(shot, "id"))
+				if err != nil || (production.Connection == "continue") != continues {
+					t.Fatalf("shot %d has the wrong production reference: %v, %s", index+1, err, production.Connection)
 				}
 			}
 		})

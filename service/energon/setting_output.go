@@ -28,7 +28,7 @@ func settingOutputContract(_ powerOutputContractContext) (powerOutputContract, e
 	return powerOutputContract{
 		Type:        "设定",
 		Description: "提交角色、场景和道具设定，供多个分镜共用。",
-		Prompt:      "根据用户内容提取需要的角色、场景和道具，提交 submit_output。输入中的 " + botmodel.SettingSourceInputKey + " 是用户引用的上游故事或资料原文，素材必须来自其中出场的实体，保留原有名称与身份。只生成素材设定，不生成镜头。每个素材提供唯一且稳定的 id、名称及完整的视觉描述；同一实体只出现一次，类型为 character、scene 或 prop。prompt 描述该素材自身的外观、服装、环境或造型，供单独生成参考图，不加入剧情动作和镜头切换。没有出场的类别可以为空，不为凑数量添加素材。画风、画幅遵循用户需求。",
+		Prompt:      "根据用户内容提取需要的角色、场景和道具，提交 submit_output。输入中的 " + botmodel.SettingSourceInputKey + " 是用户引用的上游故事或资料原文，素材必须来自其中出场的实体，保留原有名称与身份。只生成素材设定，不生成镜头。每个素材提供唯一且稳定的 id、名称及完整的视觉描述；同一实体只出现一次，类型为 character、scene 或 prop。prompt 描述该素材自身的外观、服装、环境或造型，场景按生活常理给足可供人物停留与行动的实体空间和清晰内外边界，供单独生成参考图，不加入剧情动作和镜头切换。没有出场的类别可以为空，不为凑数量添加素材。画风、画幅遵循用户需求。",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

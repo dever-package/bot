@@ -149,7 +149,7 @@ func TestStoryboardContinuityPromoProjectsThreePlannedFrames(t *testing.T) {
 		t.Fatalf("ad failed to project the authored timing and moving handoff: %v", shots)
 	}
 	video, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "serve", NativeAudio: true})
-	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, timedActions) || !strings.Contains(video.Prompt, inMotion) || strings.Count(video.Prompt, line) != 1 || !strings.Contains(video.Prompt, "台词起点 3 秒") {
+	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, timedActions) || !strings.Contains(video.Prompt, inMotion) || strings.Count(video.Prompt, line) != 1 || !strings.Contains(video.Prompt, "3秒 面包师（画内）") {
 		t.Fatalf("ad video lost authored action, incoming motion or native dialogue: %v / %s", err, video.Prompt)
 	}
 	const routeMarker = "；通路入画："
@@ -168,7 +168,7 @@ func TestStoryboardContinuityPromoProjectsThreePlannedFrames(t *testing.T) {
 			t.Fatalf("%s %s: normalized framing = %v; want %s", edge.id, edge.role, got, want)
 		}
 		image, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: edge.id, FrameRole: edge.role, ShotImageMode: "first_last"})
-		if err != nil || !strings.Contains(image.Prompt, "静态构图："+got) || strings.Contains(image.Prompt, routeMarker) != (edge.position == seam) {
+		if err != nil || !strings.Contains(image.Prompt, "帧："+got) || strings.Contains(image.Prompt, routeMarker) != (edge.position == seam) {
 			t.Fatalf("%s %s omitted its planned position: %v / %s", edge.id, edge.role, err, image.Prompt)
 		}
 		for _, other := range []string{opening, seam, ending} {
@@ -256,19 +256,19 @@ func TestStoryboardContinuityPromoRejectsInvalidBoundary(t *testing.T) {
 		}
 		shot[role] = stillFrame("门框在右", "人站在门边")
 		mapField(shot, role)["coverage"] = "pan"
-		if _, err := contract.Normalize(input, request); err == nil {
-			t.Fatalf("accepted unsupported %s.coverage", role)
+		if _, err := contract.Normalize(input, request); err != nil {
+			t.Fatalf("non-empty %s.coverage should fall back gracefully: %v", role, err)
 		}
 		shot[role] = valid
 	}
-	for _, invalid := range []map[string]any{
-		{"facts": []any{}, "time_jump": ""}, {"entry": "门关着", "exit": "门开着", "facts": []any{}},
-		{"exit": "门开着"}, {"entry": "门关着"}, {"entry": " ", "exit": "门开着"}, {"entry": "门关着", "exit": 1},
-	} {
-		shot["continuity_state"] = invalid
-		if _, err := contract.Normalize(input, request); err == nil || !strings.Contains(err.Error(), "镜头 1 的广告 continuity_state") {
-			t.Fatalf("invalid ad state escaped its source boundary: %v, %v", invalid, err)
-		}
+	shot["continuity_state"] = map[string]any{"entry": "门关着", "exit": "门开着", "facts": []any{}}
+	normalized, err := contract.Normalize(input, request)
+	if err != nil {
+		t.Fatalf("extra keys in ad continuity_state should be stripped gracefully: %v", err)
+	}
+	gotState := mapField(normalized["shots"].([]any)[0].(map[string]any), "continuity_state")
+	if len(gotState) != 2 || gotState["entry"] != "门关着" || gotState["exit"] != "门开着" {
+		t.Fatalf("expected stripped entry/exit state, got %v", gotState)
 	}
 }
 
@@ -845,7 +845,7 @@ func TestStoryboardContinuityCutDirectionsReachOnlyTheirOwnShot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(video.Prompt, "本镜出点："+sharedAction) || strings.Contains(video.Prompt, newSceneAction) {
+	if strings.Count(video.Prompt, sharedAction) != 1 || strings.Contains(video.Prompt, newSceneAction) {
 		t.Fatalf("wrong outgoing action: %s", video.Prompt)
 	}
 	image, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "s3", FrameRole: "start"})

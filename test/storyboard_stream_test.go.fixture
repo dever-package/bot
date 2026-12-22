@@ -14,8 +14,8 @@ func storyboardReferenceStreamShot(id string) map[string]any {
 	return map[string]any{
 		"id": id, "order": 1, "duration": 4, "beat": "角色撑开伞", "description": "雪中角色与汽车，画面不出现文字；引用 \\\"order\\\": 和 target_shot_count 不是字段🙂",
 		"transition": "", "transition_type": "none", "transition_duration_ms": 0,
-		"camera_setup_id":        "cam_1",
-		"camera_instruction":     "全景固定俯拍",
+		"camera_setup_id":    "cam_1",
+		"camera_instruction": "全景固定俯拍",
 		"start_framing":      map[string]any{"scale": "全景", "visible_layout": "伞收在画面左侧", "coverage": "action", "subject_to_target": "角色贴近车门"},
 		"end_framing":        map[string]any{"scale": "全景", "visible_layout": "伞面遮住画面左侧", "coverage": "action", "subject_to_target": "角色离车门一步"},
 		"spatial_layout":     "伞宽略大于肩宽", "action_cues": []any{map[string]any{"done_at": 1.5, "action": "撑开手中的伞"}},
@@ -237,38 +237,25 @@ func TestStoryboardReferencePromptStreamRejectsInvalidCueEnds(t *testing.T) {
 	}
 }
 
-func TestStoryboardReferencePromptStreamCommitsOnlyCompleteUniqueTimelineShots(t *testing.T) {
-	shot := func(id string, cut int, connection, framing string) map[string]any {
-		row := storyboardReferenceStreamShot(id)
-		delete(row, "action_cues")
-		row["cut_at_second"], row["camera_connection"], row["camera_moves"] = cut, connection, []any{}
-		row["end_framing"].(map[string]any)["subject_to_target"] = framing
-		return row
-	}
-	incomplete := shot("incomplete", 4, "continue", "不应承接")
-	delete(incomplete, "beat")
-	root := map[string]any{
-		"scene_timeline": map[string]any{"allow_camera_cuts": true, "opening_state": "人在柜台旁", "staging_check": "在柜台顺势抬手",
-			"beats": []any{map[string]any{"cues": []any{
-				map[string]any{"done_at": 2, "action": "抬手"},
-				map[string]any{"done_at": 4, "action": "望向柜台"},
-				map[string]any{"done_at": 7, "action": "沿柜台向右走"},
-			}, "end_state": "身在柜台右侧"}}},
-		"shots": []any{shot("first", 2, "cut", "还在柜台左侧"), shot("first", 3, "continue", "重复构图"), incomplete, shot("unapproved", 5, "cut", "非法切镜"), shot("last", 7, "continue", "身在柜台右侧")},
-	}
-	data, err := json.Marshal(root)
+func TestStoryboardStreamDirect(t *testing.T) {
+	a, b := directTestShot("a"), directTestShot("b")
+	b["continue_previous"] = true
+	b["image_prompt"] = ""
+	bad := directTestShot("bad")
+	delete(bad, "video_prompt")
+	data, err := json.Marshal(map[string]any{"shots": []any{a, a, bad, b}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, request := range []map[string]any{nil, {"storyboard_work_type": "SHORT"}} {
-		preview, observed, _ := storyboardPartialPreview(string(data), request)
-		shots, _ := storyboardValueItems(preview["shots"])
-		if observed != 5 || len(shots) != 2 {
-			t.Fatalf("preview accepted a duplicate, incomplete or unauthorized cut: %v", shots)
+	for n, fragment := range map[int][]byte{2: data, 1: data[:len(data)-3]} {
+		preview, observed, _ := storyboardPartialPreview(string(fragment), map[string]any{"storyboard_work_type": "short"})
+		shots := preview["shots"].([]any)
+		if observed != 4 || len(shots) != n {
+			t.Fatalf("%d %v", observed, shots)
 		}
-		first, last := shots[0].(map[string]any), shots[1].(map[string]any)
-		if last["id"] != "last" || last["start_framing"] != first["end_framing"] || last["duration"] != 5 {
-			t.Fatalf("rejected shot contaminated preview state: %v", last)
+		first := shots[0].(map[string]any)
+		if first["start_framing"] != a["image_prompt"] || first["video_prompt"] != a["video_prompt"] || first["transition_type"] != "none" || first["captions"] == nil {
+			t.Fatal(first)
 		}
 	}
 }

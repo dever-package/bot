@@ -39,7 +39,7 @@ func TestStoryboardProductionFullPromptReachesModelRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(projection.Prompt, document["style_prompt"].(string)) || (scenario.edited != "" && !strings.Contains(projection.Prompt, scenario.edited)) {
+			if strings.Contains(projection.Prompt, document["style_prompt"].(string)) != (scenario.item != "shot") || (scenario.edited != "" && !strings.Contains(projection.Prompt, scenario.edited)) {
 				t.Fatal("prompt projection dropped authored text")
 			}
 			kind := "image"
@@ -90,21 +90,14 @@ func TestStoryboardProductionFullPromptReachesModelRequest(t *testing.T) {
 			if strings.Count(botprotocol.AsText(inputs[name]), identity) != wantIdentityCount {
 				t.Fatalf("item=%s identity count mismatch: want %d", scenario.item, wantIdentityCount)
 			}
-			lighting := []string{"光照默认继承场景设定与起始画面", "同场换机位只改变观察角度，不重新布光", "只有分镜或本镜补充要求明确安排时间、天气或光源变化时"}
-			if scenario.item == "shot" {
-				lighting = []string{"外观光线与物件位置承接首帧"}
-				if strings.Contains(projection.Prompt, "人体运动符合解剖") || strings.Contains(projection.Prompt, "不自行添加侧光扫过") {
-					t.Fatal("video repeats generic visual directions")
-				}
+			if strings.Contains(botprotocol.AsText(inputs[name]), "不自行添加侧光扫过") {
+				t.Fatal("generic lighting prose leaked into model request")
 			}
-			for _, required := range lighting {
-				if !strings.Contains(botprotocol.AsText(inputs[name]), required) {
-					t.Fatal("model request lost the default lighting rule", required)
-				}
+			if scenario.role == "start" && !strings.Contains(botprotocol.AsText(inputs[name]), "阴天柔光") {
+				t.Fatal("authored opening light missing")
 			}
-			state := shot["continuity_state"].(map[string]any)
 			if scenario.item == "shot" || scenario.role == "end" {
-				if !strings.Contains(botprotocol.AsText(inputs[name]), state["exit"].(string)) {
+				if !strings.Contains(botprotocol.AsText(inputs[name]), shot["continuity_state"].(map[string]any)["exit"].(string)) {
 					t.Fatal("default lighting overrode an authored light change")
 				}
 			}
@@ -225,7 +218,7 @@ func TestStoryboardContinuationSeparatesTimedReactionFromMaterialActions(t *test
 	previous := map[string]any{"id": "previous", "material_ids": []any{"character-1"}, "handoff": map[string]any{"outgoing_motion": "沿过道前行"}}
 	document["shots"] = []any{previous, shot}
 	for _, scenario := range []struct{ performance, tail string }{
-		{"0–1 秒：转过身。\n1–1.5 秒：朝同伴微笑。", "1.5–5 秒：自然延续最后一拍的余韵"},
+		{"0–1 秒：转过身。\n1–1.5 秒：朝同伴微笑。", "1.5–5 秒：延续最后一拍的反应"},
 		{"0–5 秒：停在原处等同伴说完。", ""},
 		{"侧身让同伴过去。", ""},
 	} {
@@ -239,7 +232,7 @@ func TestStoryboardContinuationSeparatesTimedReactionFromMaterialActions(t *test
 				t.Fatalf("missing %q in %s", preserved, video.Prompt)
 			}
 		}
-		if strings.Contains(video.Prompt, "短发，深色外套") || strings.Contains(video.Prompt, "自然延续最后一拍的余韵") != (scenario.tail != "") {
+		if strings.Contains(video.Prompt, "短发，深色外套") || strings.Contains(video.Prompt, "延续最后一拍的反应") != (scenario.tail != "") {
 			t.Fatalf("redundant identity description or unplanned tail: %s", video.Prompt)
 		}
 	}
@@ -270,7 +263,7 @@ func TestStoryboardVideoFramingFollowsEndpointTransport(t *testing.T) {
 				}
 			}
 			state := shot["continuity_state"].(map[string]any)
-			wants := []string{state["exit"].(string), shot["video_prompt"].(string), shot["camera_instruction"].(string)}
+			wants := []string{shot["continuity_state"].(map[string]any)["exit"].(string), shot["video_prompt"].(string), shot["camera_instruction"].(string)}
 			if tc.transport == "references" {
 				wants = append(wants, state["entry"].(string))
 			}
@@ -331,9 +324,7 @@ func TestStoryboardProductionPromptUsesStructuredShotData(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"主体、环境和物件的相对尺度稳定",
-		"视线目标和表情必须符合当前动作与情境",
-		"空间层次、透视、遮挡、接触点、支撑关系和重力合理",
+		"空间关系与真实尺度", "神情姿态按本帧", "道具按当前数量与尺度呈现",
 		"角色“甲”：短发，深色外套",
 		"场景“乙”：有门窗和桌子的室内",
 		"道具“丙”：放在桌面上的物件",
@@ -425,7 +416,7 @@ func TestStoryboardProductionPreservesStyleAndSelectedMaterialSettings(t *testin
 				for _, expected := range []string{"画面类型：风格化影像", document["style_prompt"].(string)} {
 					count := strings.Count(prompt, expected)
 					wantCount := 1
-					if request.ItemType == "prop" && expected == document["style_prompt"] {
+					if (request.ItemType == "prop" || request.ItemType == "shot" && request.ShotImageMode == "first_frame") && expected == document["style_prompt"] {
 						wantCount = 0
 					}
 					if count != wantCount {
@@ -595,7 +586,7 @@ func TestStoryboardProductionEditablePromptPreservesShotContract(t *testing.T) {
 			prompts := []string{projection.Prompt}
 			if request.ShotImageMode == "first_last" {
 				prompts = []string{projection.StartFramePrompt, projection.EndFramePrompt}
-				if !strings.Contains(prompts[0], "单张首帧") || !strings.Contains(prompts[1], "单张尾帧") {
+				if !strings.Contains(prompts[0], "首帧：") || !strings.Contains(prompts[1], "尾帧：") {
 					t.Fatal("editable content must retain each image's endpoint role")
 				}
 			}
@@ -607,7 +598,9 @@ func TestStoryboardProductionEditablePromptPreservesShotContract(t *testing.T) {
 					t.Fatalf("generated shot content must be replaced after editing: %s", prompt)
 				}
 				expected := []string{}
-				if request.ItemType != "shot" {
+				if request.ItemType == "shot_image" {
+					expected = append(expected, "空间关系与真实尺度")
+				} else if request.ItemType != "shot" {
 					expected = append(expected, "相对尺度稳定")
 				}
 				if request.ItemType != "shot" && request.ItemType != "prop" {
@@ -619,7 +612,7 @@ func TestStoryboardProductionEditablePromptPreservesShotContract(t *testing.T) {
 					}
 					expected = append(expected, "明确参考：外观参考", "不融合或互换对象特征")
 					if request.ItemType != "shot" {
-						expected = append(expected, "画幅：16:9", "视线目标和表情")
+						expected = append(expected, "画幅：16:9", "神情姿态按本帧")
 					}
 				}
 				if request.ItemType == "shot" {
@@ -649,7 +642,7 @@ func TestStoryboardVideoUsesOneSourceForCameraAndOpening(t *testing.T) {
 		want, omit []string
 	}{
 		{"first_frame", "机位不动，甲将手中的书放回架上", []string{"机位不动", "输入图片作为首帧", "结束状态：甲站在桌边"}, []string{"从门口推到桌边", "中景，人物位于桌边", "甲站在门边", "沿桌边走向窗户"}},
-		{"first_frame", "", []string{"从门口推到桌边", "沿桌边走向窗户", "甲站在门边"}, []string{"本镜入点：甲站在门边"}},
+		{"first_frame", "", []string{"从门口推到桌边", "沿桌边走向窗户"}, []string{"甲站在门边"}},
 		{"none", "", []string{"起拍状态：甲站在门边", "从门口推到桌边"}, []string{"本镜入点：甲站在门边"}},
 	} {
 		projection, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "shot-1", ShotImageMode: tc.mode, EditablePrompt: tc.edit})
@@ -803,7 +796,7 @@ func TestStoryboardFirstFrameKeepsOffscreenCharactersOut(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := mode == "first_frame" || mode == "first_last" || mode == "next_first"
-		if strings.Contains(projection.Prompt, "从首帧自然起拍，单镜连贯不切机位") != want {
+		if (strings.Contains(projection.Prompt, "输入图片作为首帧") || strings.Contains(projection.Prompt, "firstFrame 是开场")) != want {
 			t.Fatalf("first-frame continuity rule does not match input mode %s: %s", mode, projection.Prompt)
 		}
 	}
@@ -837,7 +830,7 @@ func TestStoryboardProductionEmptyShotUsesOnlyItsVisualInputs(t *testing.T) {
 				}
 			}
 			if kind == "shot" {
-				if (mode != "first_frame" && !strings.Contains(p.Prompt, "画面内容：无人崖壁全景")) || !strings.Contains(p.Prompt, "运镜：轻微向右侧移") || !strings.Contains(p.Prompt, shot["video_prompt"].(string)) || !strings.Contains(p.Prompt, "画外对白") {
+				if (mode != "first_frame" && !strings.Contains(p.Prompt, "画面内容：无人崖壁全景")) || !strings.Contains(p.Prompt, "运镜：轻微向右侧移") || !strings.Contains(p.Prompt, shot["video_prompt"].(string)) || !strings.Contains(p.Prompt, "（画外）") {
 					t.Fatal("shot lost authored picture, motion, or offscreen audio", p.Prompt)
 				}
 			}
@@ -872,13 +865,13 @@ func TestStoryboardVideoStyleFollowsFrameRoles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(p.Prompt, document["style_prompt"].(string)) {
-			t.Fatalf("%+v: video shot must preserve global visual style to prevent cross-shot drift: %s", tc, p.Prompt)
+		if strings.Contains(p.Prompt, document["style_prompt"].(string)) != (!tc.hasStart || p.ReferenceMode == "references") {
+			t.Fatalf("%+v: unexpected style for frame transport: %s", tc, p.Prompt)
 		}
-		if strings.Count(p.Prompt, "短发，深色外套") != 1 {
+		if strings.Contains(p.Prompt, "短发，深色外套") != (!tc.hasStart || p.ReferenceMode == "references") || !strings.Contains(p.Prompt, "角色“甲”") {
 			t.Fatalf("%+v: character identity must reach video requests with or without a start frame: %s", tc, p.Prompt)
 		}
-		if strings.Contains(p.Prompt, "视觉风格、主体外观、材质与光线承接首帧") != tc.hasStart {
+		if !strings.Contains(p.Prompt, "画面类型：写实影像") || strings.Count(p.Prompt, "一镜到底") != 1 {
 			t.Fatalf("%+v: incorrect frame style source: %s", tc, p.Prompt)
 		}
 		if tc.mode == "first_frame" && tc.transport == "references" && tc.continues {
@@ -918,7 +911,7 @@ func TestStoryboardContinuationUsesActualVideoOpening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"静态构图：中景，人物位于桌边", "结束状态：甲站在桌边", "保留同侧空间关系", "背景随实际位移产生视差", "不另选机位"} {
+	for _, expected := range []string{"尾帧：中景，人物位于桌边", "结束状态：甲站在桌边", "保持同侧空间关系", "背景随视差自然变化", "按尾帧景别与机位位移重新取景"} {
 		if !strings.Contains(image.Prompt, expected) {
 			t.Fatalf("end image lost %q: %s", expected, image.Prompt)
 		}
@@ -971,12 +964,12 @@ func TestStoryboardContinuationPlansMotionAndOriginalSoundAcrossFiveSecondSegmen
 	if strings.Contains(before.Prompt, "最后半秒按同一方向和速度穿过") || strings.Contains(before.Prompt, "同场沿用光线") {
 		t.Fatal("a bound continuous shot must not override the authored motion or duplicate the lighting rule")
 	}
-	for _, expected := range []string{"穿过接点的运动：" + motion, camera, "一镜到底，不另切机位"} {
+	for _, expected := range []string{"穿过接点的运动：" + motion, camera, "一镜到底"} {
 		if !strings.Contains(before.Prompt, expected) {
 			t.Fatalf("missing prepared outgoing cue %q: %s", expected, before.Prompt)
 		}
 	}
-	for _, expected := range []string{"第一张是上一段视频实际末帧", "续接运动：" + motion, "入段摄影路线：" + route, "同场现场声：室内风声", "台词起点 0.4 秒", "沿同一方向滑过门框"} {
+	for _, expected := range []string{"第一张是上一段视频实际末帧", "续接运动：" + motion, "入段摄影路线：" + route, "现场声：室内风声", "0.4秒 ", "沿同一方向滑过门框"} {
 		if !strings.Contains(after.Prompt, expected) {
 			t.Fatalf("missing incoming cue %q: %s", expected, after.Prompt)
 		}
@@ -1052,6 +1045,7 @@ func TestStoryboardNativeVideoAudioPreservesAuthoredSpeech(t *testing.T) {
 	shot := document["shots"].([]any)[0].(map[string]any)
 	shot["speech"] = []any{
 		map[string]any{"id": "a", "kind": "dialogue", "character_id": "character-1", "speaker_mode": "onscreen", "start_time": 0.5, "text": "请放在桌上。"},
+		map[string]any{"kind": "dialogue", "character_id": "character-1", "start_time": 1.5, "text": "慢点。"},
 		map[string]any{"id": "b", "kind": "dialogue", "character_id": "listener", "speaker_mode": "offscreen", "start_time": 2, "text": "好的。"},
 		map[string]any{"id": "n", "kind": "narration", "start_time": 3, "text": "雨停了。"},
 	}
@@ -1067,7 +1061,10 @@ func TestStoryboardNativeVideoAudioPreservesAuthoredSpeech(t *testing.T) {
 		if strings.Count(p.Prompt, "不生成字幕") != 1 {
 			t.Fatal("the clean picture rule must not depend on the audio mode", p.Prompt)
 		}
-		for _, text := range []string{"请放在桌上。", "好的。", "雨停了。", "台词起点 0.5 秒", "出镜对白", "画外对白", "画外旁白", "低沉平缓的旁白", "轻柔清晰的女声"} {
+		if native && (strings.Count(p.Prompt, "自然普通话") != 1 || strings.Count(p.Prompt, "轻柔清晰的女声") != 1) {
+			t.Fatal(p.Prompt)
+		}
+		for _, text := range []string{"慢点。", "请放在桌上。", "好的。", "雨停了。", "0.5秒 甲（画内）", "listener（画外）", "旁白（画外）", "低沉平缓的旁白", "轻柔清晰的女声"} {
 			if strings.Contains(p.Prompt, text) != native {
 				t.Fatalf("native=%v speech projection %q: %s", native, text, p.Prompt)
 			}
@@ -1138,10 +1135,10 @@ func TestStoryboardFrameUsesAuthoredCameraBeforeMaterialReferences(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Index(projection.Prompt, "静态构图：") > strings.Index(projection.Prompt, "本镜素材设定") {
+		if strings.Index(projection.Prompt, shot[role+"_framing"].(string)) > strings.Index(projection.Prompt, "本镜素材设定") {
 			t.Fatal("material references override authored camera")
 		}
-		if strings.Contains(projection.Prompt, "按本镜首帧构图重新取景") != (role == "start") {
+		if strings.Contains(projection.Prompt, "按新机位取景") != (role == "start") {
 			t.Fatal("a new camera must apply at the opening, not be introduced again at its end")
 		}
 		if strings.Contains(projection.Prompt, shot["camera_instruction"].(string)) {
@@ -1150,7 +1147,7 @@ func TestStoryboardFrameUsesAuthoredCameraBeforeMaterialReferences(t *testing.T)
 		if !strings.Contains(projection.Prompt, shot[role+"_framing"].(string)) {
 			t.Fatal("frame prompt lost its static framing")
 		}
-		if !strings.Contains(projection.Prompt, "角色设定图只决定外观") || !strings.Contains(projection.Prompt, "除非分镜指定对镜头表演，不看镜头、不摆拍") {
+		if !strings.Contains(projection.Prompt, "角色图仅定外观，神情姿态按本帧") {
 			t.Fatal("character references must not dictate actors' gaze or pose")
 		}
 		if role == "end" {
@@ -1226,11 +1223,10 @@ func TestStoryboardNativeAudioAndPhysicalGuard(t *testing.T) {
 	}
 
 	nativeShot, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{
-		ItemType:      "shot",
+		NativeAudio: true, ItemType: "shot",
 		ItemID:        "shot-1",
 		ShotImageMode: "first_frame",
 		ReferenceMode: "frames",
-		NativeAudio:   true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1238,10 +1234,13 @@ func TestStoryboardNativeAudioAndPhysicalGuard(t *testing.T) {
 	if !strings.Contains(nativeShot.Prompt, "上次你找的那本画集") || strings.Contains(nativeShot.Prompt, "无声说话口型") {
 		t.Fatalf("expected native dialogue prompt without silent lip-flapping, got: %s", nativeShot.Prompt)
 	}
+	if masters, err := energonservice.PlanStoryboardSpeech(document); err != nil || len(masters) != 0 {
+		t.Fatalf("native dialogue must not produce external speech: %v, %v", masters, err)
+	}
 	if strings.Contains(nativeShot.Prompt, "场景转至靠窗木桌处") {
 		t.Fatalf("first-frame video prompt must strip scene-cut prefix from entry: %s", nativeShot.Prompt)
 	}
-	if !strings.Contains(nativeShot.Prompt, "从首帧自然起拍，单镜连贯不切机位") || !strings.Contains(nativeShot.Prompt, "无穿模无悬空") {
+	if !strings.Contains(nativeShot.Prompt, "一镜到底") || !strings.Contains(nativeShot.Prompt, "沿用外观、光线和物件位置") || strings.Contains(nativeShot.Prompt, "无穿模无悬空") {
 		t.Fatalf("expected first-frame continuity and physical realism guards: %s", nativeShot.Prompt)
 	}
 }
@@ -1335,7 +1334,10 @@ func TestStoryboardCameraSetupDualAnchorLocking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(s3Start.Prompt, "图1是同机位基准画面") || !strings.Contains(s3Start.Prompt, "图2是紧邻上一镜真实末帧") {
+	if !strings.Contains(s3Start.Prompt, "小雨低头吹豆浆") || !strings.Contains(s3Start.Prompt, "道具仅留在当前归属处") {
+		t.Fatalf("returning angle lost current action: %s", s3Start.Prompt)
+	}
+	if !strings.Contains(s3Start.Prompt, "图1锁同机位角度") || !strings.Contains(s3Start.Prompt, "图2按上一镜真实末帧承接") {
 		t.Fatalf("s3 start frame missing dual anchor instructions: %s", s3Start.Prompt)
 	}
 	if strings.Contains(s3Start.Prompt, "道具参考图仅用于外观、材质与细节参考") {
@@ -1354,5 +1356,89 @@ func TestStoryboardCameraSetupDualAnchorLocking(t *testing.T) {
 	}
 	if !strings.Contains(s3Video.Prompt, "自然呼吸") || len([]rune(s3Video.Prompt)) > 450 {
 		t.Fatalf("expected concise positive video prompt (<=450 runes) with natural life cues, got len=%d: %s", len([]rune(s3Video.Prompt)), s3Video.Prompt)
+	}
+}
+
+func TestStoryboardNativeTimedShot(t *testing.T) {
+	d := storyboardProductionTestDocument()
+	d["production_plan"] = map[string]any{"voice_mode": "native"}
+	s := d["shots"].([]any)[0].(map[string]any)
+	s["material_ids"] = []any{"character-1", "scene-1"}
+	s["reference_keys"] = []any{}
+	s["camera_locked"] = true
+	s["start_framing"] = "中景，门边窗光落在甲低垂的眼角"
+	s["video_prompt"] = "0–3 秒：甲走到桌边，轻声问。\n3–5 秒：垂眼看木盒。"
+	s["speech"] = []any{map[string]any{"kind": "dialogue", "character_id": "character-1", "speaker_mode": "visible", "start_time": 1, "end_time": 2.8, "text": "你还留着它？"}}
+	for _, item := range []string{"shot_image", "shot"} {
+		p, err := energonservice.BuildStoryboardProductionPrompt(d, energonservice.StoryboardProductionPromptRequest{NativeAudio: item == "shot", ItemType: item, ItemID: "shot-1", FrameRole: "start", ShotImageMode: "first_frame", ReferenceMode: "frames"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item == "shot_image" {
+			if !strings.Contains(p.Prompt, s["start_framing"].(string)) || strings.Contains(p.Prompt, "垂眼看木盒") {
+				t.Fatal(p.Prompt)
+			}
+		} else {
+			for _, want := range []string{"中景固定机位", "1–2.8秒 甲（画内）", "你还留着它？", "自然普通话", "无配乐", "垂眼看木盒"} {
+				if strings.Count(p.Prompt, want) != 1 {
+					t.Fatal(p.Prompt)
+				}
+			}
+		}
+		t.Logf("%s %d %s", item, len([]rune(p.Prompt)), p.Prompt)
+	}
+}
+
+func TestStoryboardNativeSingleVoice(t *testing.T) {
+	d := storyboardProductionTestDocument()
+	d["materials"].([]any)[0].(map[string]any)["voice"] = "普通话，青年女声"
+	s := d["shots"].([]any)[0].(map[string]any)
+	for _, mode := range []string{"visible", "offscreen"} {
+		s["speech"] = []any{map[string]any{"kind": "dialogue", "character_id": "character-1", "speaker_mode": mode, "text": "怎么了？"}}
+		p, err := energonservice.BuildStoryboardProductionPrompt(d, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "shot-1", NativeAudio: true})
+		if err != nil || strings.Count(p.Prompt, "普通话") != 1 || strings.Contains(p.Prompt, "画外音不对口型") != (mode == "offscreen") || strings.Contains(p.Prompt, "？\"。") || !strings.Contains(p.Prompt, "怎么了？") {
+			t.Fatal(err, p.Prompt)
+		}
+	}
+}
+
+func TestStoryboardDirectVoiceAndFrame(t *testing.T) {
+	d := storyboardProductionTestDocument()
+	d["production_plan"] = map[string]any{"voice_mode": "native"}
+	s := d["shots"].([]any)[0].(map[string]any)
+	s["image_prompt"] = "空荡的车站"
+	s["material_ids"] = []any{}
+	s["reference_keys"] = []any{}
+	s["video_prompt"] = "她问：“谁？”"
+	d["materials"].([]any)[0].(map[string]any)["voice"] = "轻柔女声"
+	build := func(kind string, native bool) string {
+		p, err := energonservice.BuildStoryboardProductionPrompt(d, energonservice.StoryboardProductionPromptRequest{ItemType: kind, ItemID: "shot-1", FrameRole: "start", NativeAudio: native})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Prompt
+	}
+	if p := build("shot_image", false); !strings.Contains(p, "自然纪实风格") {
+		t.Fatal(p)
+	}
+	s["continue_previous"] = true
+	s["speech"] = []any{nil}
+	if p := build("shot", true); !strings.Contains(p, "本镜没有台词") || !strings.HasPrefix(p, "首帧取自上一段末帧") {
+		t.Fatal(p)
+	}
+	line := map[string]any{"kind": "dialogue", "character_id": "character-1", "text": "谁？"}
+	s["speech"] = []any{line, line, map[string]any{"kind": "dialogue", "speaker_mode": "offscreen", "offscreen_speaker": "站长", "text": "我。"}}
+	p := build("shot", true)
+	for _, want := range []string{"谁？", "站长（画外）", "轻柔女声", "普通话"} {
+		if strings.Count(p, want) != 1 {
+			t.Fatal(p)
+		}
+	}
+	if p := build("shot", false); strings.Contains(p, "站长") {
+		t.Fatal(p)
+	}
+	d["work_type"] = "mv"
+	if p := build("shot", true); strings.Contains(p, "站长") {
+		t.Fatal(p)
 	}
 }

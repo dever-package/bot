@@ -357,9 +357,13 @@ func storyboardShotGenerationPrompt(
 			contextDuration,
 		)
 	}
+	if botmodel.StoryboardUsesDirectShots(storyboardText(document["work_type"])) {
+		outputWindow = strings.Replace(outputWindow, "speech 与 captions 使用空数组", "speech 保留原词和说话人", 1)
+		return fmt.Sprintf("%s%s。按导演直出结构填写 image_prompt 和 video_prompt，沿用素材 ID 和前后镜的动作与机位关系。以下分镜仅作上下文：%s%s", task, outputWindow, contextJSON, instructionBlock), nil
+	}
 	if storyboardUsesEntryExit(document) {
 		outputWindow += "。连续状态只填写 entry 和 exit，续拍或动作匹配时保留两侧镜头已建立的接点。"
-	} else if workType := storyboardText(document["work_type"]); workType == "" || botmodel.StoryboardUsesSceneTimeline(workType) {
+	} else if workType := storyboardText(document["work_type"]); workType == "" || botmodel.StoryboardUsesDirectShots(workType) {
 		outputWindow += "。连续状态按输出合同填写 facts 与 time_jump，不照抄旧的 entry/exit 文本字段；上一镜镜像必须保留该镜的状态变化，可补上前文已建立的必要入点事实。修改目标镜头时继承已有状态，保留后续镜头需要的动作结果，不用跳时绕过接点"
 	}
 	return fmt.Sprintf(`当前任务：%s
@@ -450,7 +454,16 @@ func mergeGeneratedStoryboardShot(
 	}
 	shot["shot_image_mode"] = botmodel.NormalizeStoryboardVideoFrameMode(storyboardText(shot["shot_image_mode"]))
 	shot["shared_end_shot_id"] = ""
-	normalizeGeneratedStoryboardContinuity(currentShots, shot, shotIndex)
+	if image, direct := shot["image_prompt"].(string); direct {
+		shot["start_framing"] = image
+		if shotIndex < len(currentShots) {
+			if scene, ok := mapValue(currentShots[shotIndex])["scene_index"]; ok {
+				shot["scene_index"] = scene
+			}
+		}
+	} else {
+		normalizeGeneratedStoryboardContinuity(currentShots, shot, shotIndex)
+	}
 	normalizeGeneratedStoryboardChildIDs(currentShots, shot, shotIndex)
 	return shot, materials, nil
 }

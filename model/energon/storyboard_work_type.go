@@ -44,7 +44,7 @@ var storyboardWorkTypeSpecs = []StoryboardWorkTypeSpec{
 	{Key: StoryboardWorkTypeReading, Name: "阅读", Sort: 60},
 }
 
-func StoryboardUsesSceneTimeline(workType string) bool {
+func StoryboardUsesDirectShots(workType string) bool {
 	return workType == StoryboardWorkTypeShort || workType == StoryboardWorkTypeDrama
 }
 

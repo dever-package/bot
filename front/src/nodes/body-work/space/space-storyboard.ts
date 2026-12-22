@@ -276,6 +276,7 @@ export type StoryboardShot = Record<string, unknown> & {
   duration_sec?:number;
   description: string;
   spatial_layout: string;
+  image_prompt?: string;
   start_framing?: string;
   end_framing?: string;
   camera_setup_id?: string;
@@ -1330,6 +1331,7 @@ function decodeStoryboardShot(
     typeof value.description !== "string" ||
     (value.spatial_layout != null &&
       typeof value.spatial_layout !== "string") ||
+    (value.image_prompt != null && typeof value.image_prompt !== "string") ||
     (value.start_framing != null && typeof value.start_framing !== "string") ||
     (value.end_framing != null && typeof value.end_framing !== "string") ||
     typeof value.camera_instruction !== "string" ||
@@ -1403,7 +1405,8 @@ function decodeStoryboardShot(
     transition_duration_ms: Number(value.transition_duration_ms ?? 0),
     description: value.description,
     spatial_layout: stringValue(value.spatial_layout),
-    start_framing: stringValue(value.start_framing),
+    ...(typeof value.image_prompt === "string" ? { image_prompt: value.image_prompt } : {}),
+    start_framing: stringValue(value.image_prompt ?? value.start_framing),
     end_framing: stringValue(value.end_framing),
     camera_instruction: value.camera_instruction,
     video_prompt: value.video_prompt,

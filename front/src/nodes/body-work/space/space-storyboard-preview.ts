@@ -8,9 +8,10 @@ export type StoryboardReadableShot = Pick<
   | "beat"
   | "description"
   | "camera_instruction"
+  | "image_prompt"
   | "start_framing"
   | "shared_end_shot_id"
-> & Partial<Pick<StoryboardShot,"keyframe_mode"|"first_frame"|"reference_image"|"continue_previous"|"edit">> & {
+> & Partial<Pick<StoryboardShot,"video_prompt"|"keyframe_mode"|"first_frame"|"reference_image"|"continue_previous"|"edit">> & {
   speech: Pick<
     StoryboardShot["speech"][number],
     "id" | "kind" | "text" | "character_id"
@@ -75,6 +76,9 @@ export function storyboardStreamPreview(
       beat: shot.beat,
       description: shot.description,
       camera_instruction: shot.camera_instruction,
+      ...(typeof shot.continue_previous === "boolean" ? { continue_previous: shot.continue_previous } : {}),
+      ...(typeof shot.image_prompt === "string" ? { image_prompt: shot.image_prompt } : {}),
+      ...(typeof shot.video_prompt === "string" ? { video_prompt: shot.video_prompt } : {}),
       ...(typeof shot.start_framing === "string"
         ? { start_framing: shot.start_framing }
         : {}),

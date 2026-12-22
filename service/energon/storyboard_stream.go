@@ -2,7 +2,7 @@ package energon
 
 import (
 	"encoding/json"
-	"maps"
+
 	"strings"
 
 	botmodel "github.com/dever-package/bot/model/energon"
@@ -21,7 +21,7 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 	}
 	observedCount, targetCount := 0, 0
 	shotIDs := make(map[string]struct{})
-	var timeline storyboardSceneTimeline
+	lines := map[string]struct{}{}
 	var planningOutput = map[string]any{}
 	contract, _ := storyboardGenerationContractForRequest(request, 0)
 	screenplay := mapField(mapField(request, storyboardScreenplayInputKey), "screenplay")
@@ -56,12 +56,13 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 				if _, duplicate := shotIDs[id]; duplicate || id == "" {
 					continue
 				}
-				trial, trialScene := timeline, sceneIndex
-				priorHandoff := maps.Clone(timeline.previousHandoff)
-				trial.previousHandoff = priorHandoff
-				if _, planned := shot["cut_at_second"]; planned {
-					configureStoryboardSceneTimeline(&trial, contract, planningOutput, request)
+				_, direct := shot["image_prompt"]
+				if direct {
+					trialScene := sceneIndex
 					connection := ""
+					if len(shots) == 0 {
+						connection = requiredString(planningOutput, "previous_connection")
+					}
 					if screenplay != nil {
 						part, valid := integerValue(shot["scene_index"])
 						if !valid || part < 1 {
@@ -76,9 +77,18 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 							trialScene = part
 						}
 					}
-					if trial.projectShot(shot, connection) != nil {
+					materials := planningOutput["materials"]
+					if defs, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey]); len(defs) > 0 {
+						materials = defs
+					}
+					_, types, lookup, _ := normalizeStoryboardMaterials(materials)
+					mirror := len(shots) == 0 && requiredString(request, "_storyboard_shot_edit") != ""
+					normalized, err := directStoryboardShot(shot, shots, connection, mirror, contract, storyboardAllowsCuts(contract, request), storyboardRequestedVoiceMode(contract, planningOutput, request), types, lookup, lines)
+					if err != nil {
 						continue
 					}
+					shot = normalized
+					sceneIndex = trialScene
 				} else if projectStoryboardFramePositions(shot) != nil {
 					continue
 				}
@@ -95,17 +105,9 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 					shot["shot_image_mode"] = storyboardPerformanceFrameMode(shot, index > 0 && shot["continue_previous"] == true, holdsResult)
 					delete(shot, "action_cues")
 				}
-				if !storyboardPreviewShotComplete(shot) {
+				if !direct && !storyboardPreviewShotComplete(shot) {
 					continue
 				}
-				// Commit the accepted previous handoff back to its published shot.
-				if len(shots) > 0 && trial.next != timeline.next {
-					previous := shots[len(shots)-1].(map[string]any)
-					if requiredString(priorHandoff, "camera_through") == "" {
-						delete(mapField(previous, "handoff"), "camera_through")
-					}
-				}
-				timeline, sceneIndex = trial, trialScene
 				shotIDs[id] = struct{}{}
 				shots = append(shots, shot)
 				preview["shots"] = shots
@@ -120,10 +122,14 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 			break
 		}
 		switch key {
-		case "scene_timeline":
-			timeline, _ = readStoryboardSceneTimeline(value)
+		case "previous_connection":
+			planningOutput[key] = value
 		case "production_plan":
 			planningOutput[key] = value
+			if plan, ok := value.(map[string]any); ok {
+				plan["subtitle_mode"] = "off"
+				preview[key] = plan
+			}
 		case "target_shot_count":
 			// 数字可能停在 2|0 这类分片边界，等待根字段分隔符后才确认总数。
 			tail := strings.TrimLeft(arguments[decoder.InputOffset():], " \t\r\n")

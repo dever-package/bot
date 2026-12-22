@@ -1384,7 +1384,7 @@ func TestStoryboardReferencePromptProductionAudioRouting(t *testing.T) {
 			if prompt != prepared.ComposerPrompt || prepared.ParamValues["duration"] != 5 {
 				t.Fatal("audio routing changed the request projection")
 			}
-			for _, text := range []string{"台词起点 1 秒", "旅人（出镜对白", "轻柔女声"} {
+			for _, text := range []string{"1秒 旅人（画内）", "轻柔女声"} {
 				if strings.Contains(prompt, text) != scenario.native {
 					t.Fatalf("native=%v: speech detail %q: %s", scenario.native, text, prompt)
 				}

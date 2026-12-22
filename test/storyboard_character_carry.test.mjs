@@ -398,7 +398,7 @@ test("旁白单次整段生成母带并按各自入点映射，原视频静音�
   const spec = STORYBOARD_DERIVED_GROUP_SPECS.find((item) => item.key === "speech");
   const speech = spec.items(document);
   assert.deepEqual(plain(speech.map((item) => [item.id, item.prompt, item.paramValues.voice])), [
-    ["master:narration", "第1句。\n第2句。\n第3句。", "固定女声"],
+    ["master:narration", "第1句。\n\n第2句。\n\n第3句。", "固定女声"],
   ]);
   const nodes = speech.map((item, index) => ({ id: item.id, storyboardItem: { sourceNodeId: "board", itemType: "speech", itemId: item.id }, resultRef: { asset_id: 30 + index, version_id: 31 } }));
   const input = { storyboard: document, sourceNodeId: "board", nodes };
@@ -594,7 +594,7 @@ test("外部配音限制随可见发言人校验，原声长镜头可换人", ()
   doc.production_plan.voice_mode = "dialogue";
   assert.match(issues(), /超过 10 秒/);
   assert.match(issues(), /只能绑定一名/);
-  assert.match(issues(), /续拍不能切换/);
+  assert.doesNotMatch(issues(), /续拍不能切换/);
   doc.production_plan.voice_mode = "native";
   assert.doesNotMatch(issues(), /超过 10 秒|只能绑定一名|续拍不能切换/);
 });
@@ -656,7 +656,7 @@ test("同场原声对白默认带反应切，保留下一镜的起音空间", ()
 test("短片和短剧按类型解码配音，旧短片保留显式对白", () => {
   const base = storyboard([{ material_ids: ["owner"], speech: [{ id: "line", kind: "dialogue", character_id: "owner", speaker_mode: "visible", text: "请进", start_time: 0, subtitle_enabled: false, subtitle_text: "" }] }]);
   const { storyboardConfirmationProductionPlan } = load(path.join(root, "space-storyboard.ts"));
-  for (const [work_type, expected] of [["short", "native"], ["drama", "dialogue"], ["ad", "narration"], ["mv", "off"]]) {
+  for (const [work_type, expected] of [["short", "native"], ["drama", "native"], ["promo", "narration"], ["short_video","narration"], ["reading","narration"], ["mashup","narration"], ["mv", "off"]]) {
     const decoded = parseStoryboardOutput({ ...base, work_type, production_plan: {} });
     assert.equal(decoded.work_type, work_type);
     assert.equal(decoded.production_plan.voice_mode, expected);
@@ -776,4 +776,11 @@ test("无配音短片合成默认保留原片环境音与无缝环境声过渡�
   doc.work_type = "mv";
   const mvComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes });
   assert.ok(mvComp.clips.every((clip) => clip.originalVolume === 0));
+});
+
+test("导演词原样进入首帧与视频节点", () => {
+  const doc = storyboard([{ id: "first", material_ids: ["owner", "shop"], image_prompt: "窗边逆光", video_prompt: "转身望向门口", shot_image_mode: "first_frame" }]);
+  assert.equal(doc.shots[0].start_framing, "窗边逆光");
+  assert.equal(shotImages(doc)[0].prompt, "窗边逆光");
+  assert.equal(STORYBOARD_DERIVED_GROUP_SPECS.find(spec => spec.key === "shots").items(doc)[0].prompt, "转身望向门口");
 });

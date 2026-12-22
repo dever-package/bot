@@ -19,7 +19,7 @@ func storyboardRequiresIndependentShots(workType string) bool {
 }
 
 func storyboardTracksContinuity(workType string) bool {
-	return botmodel.StoryboardUsesSceneTimeline(workType)
+	return botmodel.StoryboardUsesDirectShots(workType)
 }
 
 func normalizeContinuityStateKey(text string) string {
@@ -66,7 +66,7 @@ func ResolveStoryboardContinuity(document map[string]any) error {
 		shot, _ := value.(map[string]any)
 		state := mapField(shot, "continuity_state")
 		if _, exists := state["facts"]; !exists {
-			// 未填写 facts 的镜头（例如空镜/反应镜或已由 scene_timeline 投影的镜头）不清空既有世界状态，
+			// 未填写 facts 的镜头（例如空镜/反应镜或导演直出镜头）不清空既有世界状态，
 			// 仅在显式换场/跳时（time_jump 非空）时重置。
 			if strings.TrimSpace(requiredString(state, "time_jump")) != "" {
 				clear(world)

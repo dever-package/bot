@@ -642,7 +642,7 @@ func applyCanvasStoryboardVideoDurationOptions(ctx context.Context, input map[st
 	}
 	frames := energonservice.StoryboardVideoFramePlan{Mode: botmodel.StoryboardShotImageFirstFrame, Continuous: board.StoryboardWorkType == botmodel.StoryboardWorkTypeShort}
 	voice := energonservice.StoryboardPreferredVoiceMode(input)
-	if voice == "" && botmodel.StoryboardUsesSceneTimeline(board.StoryboardWorkType) {
+	if voice == "" && botmodel.StoryboardUsesDirectShots(board.StoryboardWorkType) {
 		initial, _ := base.withCompatibleSources(candidates, frames, false)
 		if len(initial.targets) != 0 {
 			switch audioByTarget[initial.targets[0]] {
@@ -918,8 +918,7 @@ func prepareCanvasStoryboardProductionNodeFromDocument(
 			ReferenceMode:  referenceMode,
 			FrameRole:      firstText(node.StoryboardItem["frame_role"], node.StoryboardItem["frameRole"]),
 			EditablePrompt: editablePrompt,
-			NativeAudio: document["work_type"] != botmodel.StoryboardWorkTypeMV &&
-				textValue(mapValue(document["production_plan"])["voice_mode"]) == storyboardProductionNative,
+			NativeAudio:    textValue(valueAtPath(document, "production_plan", "voice_mode")) == botmodel.StoryboardVoiceModeNative && textValue(document["work_type"]) != botmodel.StoryboardWorkTypeMV,
 			PreviousSceneFrame: itemType == "shot_image" && firstText(
 				node.StoryboardItem["continuity_anchor"],
 				node.StoryboardItem["continuityAnchor"],
