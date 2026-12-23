@@ -460,7 +460,7 @@ func storyboardMaterialProductionPrompt(
 		style,
 		storyboardProductionClause("视觉描述", firstStoryboardText(editablePrompt, requiredString(material, "prompt"))),
 		storyboardProductionReferenceClause(context, storyboardStringItems(material["reference_keys"])),
-		storyboardMaterialProductionRule(materialType),
+		storyboardMaterialProductionRule(materialType, context.visualMode),
 		storyboardProductionPhysicalRule(),
 		"只表现当前素材，不添加无关主体、文字、水印或界面元素",
 	}
@@ -480,12 +480,19 @@ func storyboardPreviousSceneFrameRule(context storyboardProductionContext, shot 
 	return fmt.Sprintf("本镜换场，从上一场规划画面改出：所附参考图是%[1]s上一次出镜的规划尾帧。以它为底图编辑，画面中必须出现%[1]s，与参考画面是同一个人：脸型、五官、发型、体型和服装保持一致，同一人物必须是同一个人。环境、时间、天气与光照按本镜场景设定和场景参考建立，不继承人物参考画面的环境光；按本镜静态构图重新取景并摆放人物姿态，不保留参考画面的背景和机位；分镜明确写了换装时才改变服装。参考画面里人物手中的伞、书等物件不带入本镜，本镜只出现本镜素材列出的道具。人物的正脸或侧脸清晰可见，不要只拍背影", people)
 }
 
-func storyboardMaterialProductionRule(materialType string) string {
+func storyboardMaterialProductionRule(materialType, visualMode string) string {
 	switch materialType {
 	case "character":
+		if visualMode == botmodel.StoryboardVisualModePhotoreal {
+			return "像在符合设定的环境中随手拍到的一帧实拍视频，背景可辨但不抢主体。优先保持指定造型和参考身份，非人角色按原有形态。真人默认近正面或四分之三侧面半身，五官、发型和服装清楚可辨，肩颈放松，自然平和的中性表情或眉眼嘴角细微的不对称变化。保留年龄感、皮肤纹理、零散发丝和衣料自然褶皱，脸侧受现场光和环境反光影响。避免美颜磨皮和证件照式摆拍，不加剧情动作或额外道具"
+		}
 		return "保持同一主体的身份、解剖结构、外观特征和各视角比例一致；采用便于后续镜头复用的人物设定构图：简洁背景，正面或四分之三侧面全身或半身，脸部五官、发型和服装清楚可见；面部保持自然平和的中性表情，不带焦急、惊恐、大笑或哭泣等单镜剧情情绪；不放进剧情场景，不撑伞、不戴遮脸的帽子或口罩，手中不拿剧情道具"
 	case "scene":
-		return "清楚呈现环境边界、空间层次、固定结构、通行关系和主要光线；只按当前场景描述建立固定结构与陈设，不自行增加装饰性物件；地面与固定结构使用一致的透视和空间尺度，物件有明确承载面与相符的接触阴影；不加入无关主体"
+		rule := "清楚呈现环境边界、空间层次、固定结构、通行关系和主要光线；只按当前场景描述建立固定结构与陈设，不自行增加装饰性物件；地面与固定结构使用一致的透视和空间尺度，物件有明确承载面与相符的接触阴影；不加入无关主体"
+		if visualMode == botmodel.StoryboardVisualModePhotoreal {
+			rule += "。按现场光源保留明暗差和材质反光，在已有表面呈现符合用途与新旧程度的使用痕迹"
+		}
+		return rule
 	case "prop":
 		return "纯中性灰或浅灰棚拍背景，均匀中性布光，单件物品独立展示；排除剧情环境与家具，遵循现实尺寸、相对手掌或人体比例，保留材质、轮廓和各部件比例"
 	default:
@@ -516,7 +523,11 @@ func storyboardShotImageProductionPrompt(
 			overrideKey = "end"
 			authored = requiredString(shot, "end_framing")
 		}
-		if prompt := firstStoryboardText(editablePrompt, requiredString(mapField(shot, "prompt_overrides"), overrideKey), authored); prompt != "" || !isEnd {
+		override := firstStoryboardText(editablePrompt, requiredString(mapField(shot, "prompt_overrides"), overrideKey))
+		if prompt := firstStoryboardText(override, authored); prompt != "" || !isEnd {
+			if !isEnd && override == "" && context.visualMode == botmodel.StoryboardVisualModePhotoreal && shot["continue_previous"] != true && storyboardProductionHasMaterial(context, shot, "character") {
+				prompt = storyboardProductionJoin(prompt, "角色图仅定外观，神情姿态按本帧。视线、受光和接触阴影融入当前场景，像现场连续拍摄中的一帧")
+			}
 			if !isEnd && !hasCameraAnchor && shot["match_previous"] != true && shot["continue_previous"] != true && len(storyboardStringItems(shot["material_ids"])) == 0 && len(storyboardStringItems(shot["reference_keys"])) == 0 && context.stylePrompt != "" && !strings.Contains(prompt, context.stylePrompt) {
 				prompt = storyboardProductionJoin(prompt, context.stylePrompt)
 			}

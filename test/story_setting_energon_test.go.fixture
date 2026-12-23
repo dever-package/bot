@@ -138,6 +138,11 @@ func TestStorySettingCapabilityContract(t *testing.T) {
 	if properties["materials"] == nil || properties["shots"] != nil {
 		t.Fatal("setting must define materials without shots")
 	}
+	for _, want := range []string{"可复用的稳定特征", "符合年龄和身份", "非人角色按自身形态", "光源方向", "使用痕迹", "前置自拍时手机就是机位", "对镜自拍或他拍看得到设备时才列入"} {
+		if !strings.Contains(contract.Prompt, want) {
+			t.Errorf("setting missing %q", want)
+		}
+	}
 	doc := func() map[string]any {
 		return map[string]any{
 			"type": "setting", "version": 1, "title": "素材", "visual_mode": "photoreal", "style_prompt": "写实", "aspect_ratio": "16:9",

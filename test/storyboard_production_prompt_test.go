@@ -1264,6 +1264,49 @@ func TestStoryboardLockedDialogueUsesCaptureAndVisibleCast(t *testing.T) {
 	}
 }
 
+func TestStoryboardProductionPhotorealReferencesAndOpening(t *testing.T) {
+	doc := storyboardProductionTestDocument()
+	shot := doc["shots"].([]any)[0].(map[string]any)
+	shot["image_prompt"] = "她偏头看向门边，手搭在门把上"
+	project := func(kind, id, role, edit string) string {
+		t.Helper()
+		got, err := energonservice.BuildStoryboardProductionPrompt(doc, energonservice.StoryboardProductionPromptRequest{
+			ItemType: kind, ItemID: id, FrameRole: role, EditablePrompt: edit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Prompt
+	}
+	for _, mode := range []string{"photoreal", "stylized"} {
+		doc["visual_mode"] = mode
+		real := mode == "photoreal"
+		actor := project("character", "character-1", "", "")
+		scene := project("scene", "scene-1", "", "")
+		start := project("shot_image", "shot-1", "start", "")
+		if strings.Contains(actor, "皮肤纹理") != real || !strings.Contains(actor, "外观参考") || strings.Contains(actor, "自拍") || strings.Contains(scene, "现场光源") != real {
+			t.Fatal(actor, scene)
+		}
+		if strings.Contains(start, "现场连续拍摄") != real || !strings.Contains(start, shot["image_prompt"].(string)) || strings.Contains(start, "前摄") {
+			t.Fatal(start)
+		}
+	}
+	doc["visual_mode"] = "photoreal"
+	shot["prompt_overrides"] = map[string]any{"start": "正面摆拍"}
+	for _, edit := range []string{"", "逆光定妆照"} {
+		start := project("shot_image", "shot-1", "start", edit)
+		if strings.Contains(start, "现场连续拍摄") || !strings.Contains(start, edit) || strings.Contains(start, "正面摆拍") != (edit == "") {
+			t.Fatal(start)
+		}
+	}
+	delete(shot, "prompt_overrides")
+	shot["material_ids"] = []any{"scene-1"}
+	shot["image_prompt"] = "空房间"
+	if start := project("shot_image", "shot-1", "start", ""); strings.Contains(start, "角色图") {
+		t.Fatal(start)
+	}
+}
+
 func TestStoryboardProductionCharacterExpressionMatchesFrameRole(t *testing.T) {
 	document := storyboardProductionTestDocument()
 	character, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "character", ItemID: "character-1"})

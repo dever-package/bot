@@ -7,7 +7,9 @@ import (
 	botmodel "github.com/dever-package/bot/model/energon"
 )
 
-// Setting and storyboard share material identities and the image production contract.
+// Shared by the setting node and storyboards that create their own materials.
+const storyboardMaterialDirection = "先按成片视角筛选素材。前置自拍时手机就是机位，即使提到手持也不列为 prop。对镜自拍或他拍看得到设备时才列入。素材 prompt 只写可复用的稳定特征，不写剧情动作、表情变化或机位。以原文、用户指定和参考图为准。photoreal 真人用符合年龄和身份的少数辨识点区分角色，如脸型眉眼、发际碎发、衣料质地与穿着痕迹，保留自然肤色差异，不套精修模板脸。非人角色按自身形态，stylized 沿用指定画风。场景写清内外边界、可供人物行动的实体空间、光源方向和材质，按实际用途保留使用痕迹。道具写清材质与尺度。"
+
 func storyboardMaterialSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
@@ -28,7 +30,7 @@ func settingOutputContract(_ powerOutputContractContext) (powerOutputContract, e
 	return powerOutputContract{
 		Type:        "设定",
 		Description: "提交角色、场景和道具设定，供多个分镜共用。",
-		Prompt:      "根据用户内容提取需要的角色、场景和道具，提交 submit_output。输入中的 " + botmodel.SettingSourceInputKey + " 是用户引用的上游故事或资料原文，素材必须来自其中出场的实体，保留原有名称与身份。只生成素材设定，不生成镜头。每个素材提供唯一且稳定的 id、名称及完整的视觉描述；同一实体只出现一次，类型为 character、scene 或 prop。prompt 描述该素材自身的外观、服装、环境或造型，场景按生活常理给足可供人物停留与行动的实体空间和清晰内外边界，供单独生成参考图，不加入剧情动作和镜头切换。没有出场的类别可以为空，不为凑数量添加素材。画风、画幅遵循用户需求。",
+		Prompt:      "根据用户内容提取需要的角色、场景和道具，提交 submit_output。输入中的 " + botmodel.SettingSourceInputKey + " 是用户引用的上游故事或资料原文，素材必须来自其中出场的实体，保留原有名称与身份。只生成素材设定，不生成镜头。每个素材提供唯一且稳定的 id、名称及完整的视觉描述。同一实体只出现一次，类型为 character、scene 或 prop。没有出场的类别可以为空，不为凑数量添加素材。画风、画幅遵循用户需求。" + storyboardMaterialDirection,
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

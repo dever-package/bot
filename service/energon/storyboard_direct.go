@@ -99,7 +99,7 @@ func storyboardDirectPrompt(c storyboardGenerationContract, request map[string]a
 	prompt := "你是导演。忠实保留输入中的事实、人物、原文、台词与停顿。一句话创意自行补足可拍的情境与必要细节。" + profile
 	prompt += `
 先按整场戏安排人物动机、动作和回应，再按实际进度分镜。一个动作可以跨镜延续，不为凑时长重复起手、停住摆拍或每镜都加转折。保留有剧情作用的停顿和速度变化。
-按用户意图、共用设定和参考素材统一画风。日常写实用自然环境光与真实皮肤质感，避免棚拍精修、过度磨皮和虚假HDR。纪实可轻微手持，电影实拍注重景深与光影，漫画保留原画风。
+按用户意图、共用设定和参考素材统一画风。先确定谁从哪里拍，首帧和视频视角一致。仅明确手持自拍时用一臂距离的手机前摄视角，持机侧前臂自然出画，手机本身不入画，机位随持机人运动。material_ids 不引用本镜仅用于拍摄的画外设备，镜中反射或他拍可见时才作为道具引用。旁观机位按人物关系安排视线，不让演员无故看镜头。
 image_prompt 只写首帧可见的构图、光色、站位、朝向和姿态。新起动作优先选重心自然、能顺势发力的前一刻，避免悬空定格在动作顶点。指定姿态照原意。沿用原图或真实末帧时可留空，从已有姿态和动作进度接演。
 景别以拍清关键动作和接触部位为准，跑动留出前方空间，脚部动作须看得见脚。对坐交谈写清面对面或斜对坐的方位和视线，并行、追逐按实际动线。交代必要的遮挡、道具尺度与归属，交接后保持一致。
 video_prompt 从首帧之后的变化写起。互动写清谁先做什么、对方受到什么影响后如何回应，表情随事件变化。日常动作默认自然实时速度，保留惯性和重心转移。运镜速度与人物速度分开，慢推不等于慢动作。明确指定的慢动作、卡点或静止按要求拍。构图够用就保持机位。两段按需简写，直接供模型生成，不重复外貌设定，不生成画面文字、字幕或水印。
@@ -205,6 +205,7 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 		fields["previous_connection"] = enum("reset", "match", "continue")
 		prompt += "previous_connection 按前章末镜选换场 reset、换机位 match 或续拍 continue。"
 	}
+	stylized := false
 	if defs, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey]); len(defs) > 0 {
 		ids, actors := []string{}, []string{""}
 		for _, raw := range defs {
@@ -214,6 +215,9 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 			}
 			id := requiredString(m, "id")
 			ids = append(ids, id)
+			if m["visual_mode"] == botmodel.StoryboardVisualModeStylized {
+				stylized = true
+			}
 			if m["type"] == "character" {
 				actors = append(actors, id)
 			}
@@ -235,7 +239,10 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 			material["reference_keys"] = array(text)
 		}
 		fields["materials"] = array(object(material))
-		prompt += "materials 只写稳定外观、够站人行动的实体空间结构与声线，跨镜复用 ID。"
+		prompt += "materials 跨镜复用 ID。" + storyboardMaterialDirection
+	}
+	if !stylized {
+		prompt += "仅 photoreal 按实拍视频截帧设计首帧。日常真人用自然环境光与真实皮肤质感，保留现场明暗差和可辨的环境，避免棚拍磨皮。按景别选一两处当下可见的细节，如视线刚转回、嘴角不对称的浅笑、重心偏移带动衣褶或侧光落在发梢。视频让这些变化随动作自然延续，不逐项摆拍。电影按指定光影和景深，风格化作品保留原画风。"
 	}
 	if isMV {
 		shot["speech"] = map[string]any{"type": "array", "maxItems": 0, "items": text}
