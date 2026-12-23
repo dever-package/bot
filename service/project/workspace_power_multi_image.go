@@ -501,7 +501,7 @@ func (s WorkspaceService) inspectCanvasStoryboardShotVideo(
 		return nil, fmt.Errorf("镜头没有可用视频")
 	}
 	workType := strings.ToLower(strings.TrimSpace(firstText(node.StoryboardItem["work_type"], node.StoryboardWorkType)))
-	if workType == energonmodel.StoryboardWorkTypeMashup {
+	if workType == energonmodel.StoryboardWorkTypeMashup || valueAtPath(node.StoryboardItem, canvasStoryboardProductionPreparedKey, "internal_cut") == true {
 		return annotateCanvasVideoReviewMeta(result, canvasVideoReviewMeta("skipped", nil, nil)), nil
 	}
 	cuts, err := botprocessor.InspectStoryboardVideoHardCuts(ctx, videoURLs[0])

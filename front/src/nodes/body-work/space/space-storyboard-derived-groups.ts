@@ -458,8 +458,7 @@ function refreshStoryboardDerivedGroups(input: {
     changed = changed || Boolean(composition?.changed);
   }
   if (!changed) return input.canvas;
-  const edges = ensureStoryboardItemEdges(input.canvas.edges, nodes, input.storyboardNode.id, settingNodes);
-  return { ...input.canvas, nodes, edges };
+  return { ...input.canvas, nodes };
 }
 
 export function syncStoryboardDerivedGroups(input: {

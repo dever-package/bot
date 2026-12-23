@@ -2,7 +2,6 @@ package energon
 
 import (
 	"encoding/json"
-
 	"strings"
 
 	botmodel "github.com/dever-package/bot/model/energon"
@@ -22,7 +21,7 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 	observedCount, targetCount := 0, 0
 	shotIDs := make(map[string]struct{})
 	lines := map[string]struct{}{}
-	var planningOutput = map[string]any{}
+	planningOutput := map[string]any{}
 	contract, _ := storyboardGenerationContractForRequest(request, 0)
 	screenplay := mapField(mapField(request, storyboardScreenplayInputKey), "screenplay")
 	sceneIndex := 0
@@ -56,60 +55,38 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 				if _, duplicate := shotIDs[id]; duplicate || id == "" {
 					continue
 				}
-				_, direct := shot["image_prompt"]
-				if direct {
-					trialScene := sceneIndex
-					connection := ""
-					if len(shots) == 0 {
-						connection = requiredString(planningOutput, "previous_connection")
+				trialScene := sceneIndex
+				connection := ""
+				if len(shots) == 0 {
+					connection = requiredString(planningOutput, "previous_connection")
+				}
+				if screenplay != nil {
+					part, valid := integerValue(shot["scene_index"])
+					if !valid || part < 1 {
+						return preview, observedCount, targetCount
 					}
-					if screenplay != nil {
-						part, valid := integerValue(shot["scene_index"])
-						if !valid || part < 1 {
+					if part != sceneIndex {
+						connections, err := storyboardSavedSceneConnections([]any{shot}, request)
+						if err != nil {
 							return preview, observedCount, targetCount
 						}
-						if part != sceneIndex {
-							connections, err := storyboardSavedSceneConnections([]any{shot}, request)
-							if err != nil {
-								return preview, observedCount, targetCount
-							}
-							connection = connections[0]
-							trialScene = part
-						}
+						connection = connections[0]
+						trialScene = part
 					}
-					materials := planningOutput["materials"]
-					if defs, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey]); len(defs) > 0 {
-						materials = defs
-					}
-					_, types, lookup, _ := normalizeStoryboardMaterials(materials)
-					mirror := len(shots) == 0 && requiredString(request, "_storyboard_shot_edit") != ""
-					normalized, err := directStoryboardShot(shot, shots, connection, mirror, contract, storyboardAllowsCuts(contract, request), storyboardRequestedVoiceMode(contract, planningOutput, request), types, lookup, lines)
-					if err != nil {
-						continue
-					}
-					shot = normalized
-					sceneIndex = trialScene
-				} else if projectStoryboardFramePositions(shot) != nil {
+				}
+				materials := planningOutput["materials"]
+				if defs, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey]); len(defs) > 0 {
+					materials = defs
+				}
+				_, types, lookup, _ := normalizeStoryboardMaterials(materials)
+				mirror := len(shots) == 0 && requiredString(request, "_storyboard_shot_edit") != ""
+				normalized, err := directStoryboardShot(shot, shots, connection, mirror, contract, storyboardCutPolicy(contract, request), storyboardRequestedVoiceMode(contract, planningOutput, request), types, lookup, lines)
+				if err != nil {
 					continue
 				}
-				if cues, planned := shot["action_cues"]; planned {
-					seconds, ok := numberValue(shot["duration"])
-					if !ok || requiredString(shot, "shot_image_mode") == "" {
-						continue
-					}
-					performance, holdsResult, err := storyboardShotPerformance(cues, seconds)
-					if err != nil {
-						continue
-					}
-					shot["video_prompt"] = performance
-					shot["shot_image_mode"] = storyboardPerformanceFrameMode(shot, index > 0 && shot["continue_previous"] == true, holdsResult)
-					delete(shot, "action_cues")
-				}
-				if !direct && !storyboardPreviewShotComplete(shot) {
-					continue
-				}
+				sceneIndex = trialScene
 				shotIDs[id] = struct{}{}
-				shots = append(shots, shot)
+				shots = append(shots, normalized)
 				preview["shots"] = shots
 			}
 			if _, err := decoder.Token(); err != nil {
@@ -155,48 +132,6 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 		}
 	}
 	return preview, observedCount, targetCount
-}
-
-func storyboardPreviewShotComplete(shot map[string]any) bool {
-	for _, field := range storyboardShotRequiredFields() {
-		if _, exists := shot[field.(string)]; !exists {
-			return false
-		}
-	}
-	for _, field := range []string{"id", "beat", "description", "video_prompt"} {
-		if requiredString(shot, field) == "" {
-			return false
-		}
-	}
-	for _, field := range []string{"transition", "transition_type", "camera_setup_id", "camera_instruction", "start_framing", "end_framing", "spatial_layout", "shot_image_mode", "shared_end_shot_id", "continuity_anchor"} {
-		if _, ok := shot[field].(string); !ok {
-			return false
-		}
-	}
-	for _, field := range []string{"match_previous", "continue_previous"} {
-		if _, ok := shot[field].(bool); !ok {
-			return false
-		}
-	}
-	if _, ok := integerValue(shot["transition_duration_ms"]); !ok {
-		return false
-	}
-	order, orderOK := integerValue(shot["order"])
-	duration, durationOK := numberValue(shot["duration"])
-	if !orderOK || order <= 0 || !durationOK || !botmodel.IsStoryboardShotDurationValid(duration) {
-		return false
-	}
-	for _, field := range []string{"material_ids", "reference_keys", "lyric_line_indexes", "speech", "captions"} {
-		if _, ok := shot[field].([]any); !ok {
-			return false
-		}
-	}
-	state := mapField(shot, "continuity_state")
-	if _, tracked := state["facts"].([]any); tracked {
-		_, validJump := state["time_jump"].(string)
-		return validJump
-	}
-	return requiredString(state, "entry") != "" && requiredString(state, "exit") != ""
 }
 
 func (progress *powerOutputStreamProgress) storyboardPreview(force bool) (botprotocol.Output, bool) {

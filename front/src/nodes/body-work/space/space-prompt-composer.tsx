@@ -2,11 +2,14 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowUp,
   ArrowDown,
@@ -1354,7 +1357,10 @@ export function ComposerMenu({
         ? "is-parameter-group"
         : "";
   const wrapperRef = useRef<HTMLSpanElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
+  const [portalStyle, setPortalStyle] = useState<CSSProperties | null>(null);
   const cancelClose = useCallback(() => {
     if (closeTimerRef.current == null) {
       return;
@@ -1377,12 +1383,59 @@ export function ComposerMenu({
     return cancelClose;
   }, [cancelClose, open]);
 
+  useLayoutEffect(() => {
+    if (!open) {
+      setPortalTarget(null);
+      setPortalStyle(null);
+      return;
+    }
+    const anchor = wrapperRef.current?.closest(
+      ".ws-storyboard-workspace-editor-anchor",
+    ) as HTMLElement | null;
+    if (!anchor) {
+      setPortalTarget(null);
+      setPortalStyle(null);
+      return;
+    }
+    setPortalTarget(anchor);
+    const updatePosition = () => {
+      const rect = wrapperRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const margin = 16;
+      const estimatedWidth =
+        variant === "group" ? 374 : variant === "attachments" ? 176 : 238;
+      const left = Math.max(
+        margin,
+        Math.min(rect.left, window.innerWidth - margin - estimatedWidth),
+      );
+      const bottom = Math.max(margin, window.innerHeight - rect.top + 8);
+      const maxHeight = Math.max(120, Math.min(360, rect.top - margin - 8));
+      setPortalStyle({
+        position: "fixed",
+        left,
+        bottom,
+        top: "auto",
+        zIndex: 1200,
+        maxHeight,
+        overflowY: "auto",
+      });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open, variant]);
+
   useEffect(() => {
     if (!open || variant !== "group") return;
     const closeOutside = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
-        !wrapperRef.current?.contains(event.target)
+        !wrapperRef.current?.contains(event.target) &&
+        !popoverRef.current?.contains(event.target)
       )
         onToggle("");
     };
@@ -1396,6 +1449,20 @@ export function ComposerMenu({
       document.removeEventListener("keydown", closeEscape);
     };
   }, [onToggle, open, variant]);
+
+  const popoverNode = open ? (
+    <div
+      ref={popoverRef}
+      className={`ws-prompt-popover ${variantClass}`}
+      style={portalTarget ? portalStyle || undefined : undefined}
+      onMouseEnter={cancelClose}
+      onMouseLeave={
+        portalTarget && variant !== "group" ? scheduleClose : undefined
+      }
+    >
+      {children}
+    </div>
+  ) : null;
 
   return (
     <span
@@ -1431,14 +1498,11 @@ export function ComposerMenu({
         {!iconOnly ? <span>{label}</span> : null}
         {!iconOnly ? <ChevronDown size={14} /> : null}
       </button>
-      {open ? (
-        <div
-          className={`ws-prompt-popover ${variantClass}`}
-          onMouseEnter={cancelClose}
-        >
-          {children}
-        </div>
-      ) : null}
+      {popoverNode
+        ? portalTarget
+          ? createPortal(popoverNode, portalTarget)
+          : popoverNode
+        : null}
     </span>
   );
 }

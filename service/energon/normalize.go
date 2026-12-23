@@ -87,10 +87,56 @@ type normalizePlan struct {
 	targets []botmodel.PowerTarget
 }
 
+func (s GatewayService) storyboardSpeechVoiceOptions(ctx context.Context) []string {
+	rows := botmodel.NewPowerModel().Select(ctx, map[string]any{
+		"kind":        "audio",
+		"output_type": botmodel.OutputTypeSpeech,
+	}, map[string]any{"order": "main.id asc"})
+	for _, row := range rows {
+		if row == nil || !isActive(row.Status) || strings.TrimSpace(row.Key) == "" {
+			continue
+		}
+		form, err := s.PowerParamConfig(ctx, row.Key, 0)
+		if err != nil {
+			continue
+		}
+		var voices []string
+		seen := map[string]struct{}{}
+		for _, param := range form.Params {
+			if param.Key != "voice" {
+				continue
+			}
+			for _, option := range param.Options {
+				val := strings.TrimSpace(option.Value)
+				if val == "" {
+					continue
+				}
+				if _, exists := seen[val]; !exists {
+					seen[val] = struct{}{}
+					voices = append(voices, val)
+				}
+			}
+		}
+		if len(voices) > 0 {
+			return voices
+		}
+	}
+	return nil
+}
+
 func (s GatewayService) resolveNormalizePlan(ctx context.Context, req *botprotocol.ShemicRequest) (normalizePlan, error) {
 	power, ok := s.repo.PowerByName(ctx, req.Name)
 	if !ok || !isActive(power.Status) {
 		return normalizePlan{}, fmt.Errorf("未匹配到 Energon 能力: %s", req.Name)
+	}
+	if botmodel.NormalizeOutputType(power.OutputType) == botmodel.OutputTypeStoryboard &&
+		len(storyboardStringItems(req.Input[botmodel.StoryboardVoiceOptionsInputKey])) == 0 {
+		if voices := s.storyboardSpeechVoiceOptions(ctx); len(voices) > 0 {
+			if req.Input == nil {
+				req.Input = map[string]any{}
+			}
+			req.Input[botmodel.StoryboardVoiceOptionsInputKey] = voices
+		}
 	}
 	if err := preparePowerRequest(req, power); err != nil {
 		return normalizePlan{}, err

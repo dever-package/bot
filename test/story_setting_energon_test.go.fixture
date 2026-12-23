@@ -48,8 +48,7 @@ func TestStorySettingOutputIdentityAndStyle(t *testing.T) {
 				"storyline": map[string]any{"setup": "旅人站在椅旁", "development": "拉开椅子", "payoff": "坐下"}, "production_plan": map[string]any{"voice_mode": "off", "subtitle_mode": "off"},
 				"materials": []any{actor, map[string]any{"id": "cup", "type": "prop", "name": "杯子", "prompt": "白色瓷杯"}},
 			}
-			shot := directTestShot("shot-1")
-			shot["material_ids"] = []any{actor["id"], "cup"}
+			shot := map[string]any{"id": "shot-1", "duration": 5, "beat": "旅人进屋坐下", "image_prompt": "窗光落在旅人的肩上", "video_prompt": "旅人拉开椅子坐下。", "camera_setup_id": "A", "match_previous": false, "continue_previous": false, "material_ids": []any{actor["id"], "cup"}, "speech": []any{}}
 			raw["shots"] = []any{shot}
 			_, err := normalizeStoryboardSettingMaterials(raw["materials"].([]any), shared)
 			if wantError != "" {

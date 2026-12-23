@@ -80,8 +80,8 @@ func prepareCanvasStoryboardSourceParams(ctx context.Context, node canvasRunNode
 	}
 	if len(node.StoryboardVideoPlan.targets) == 0 {
 		voiceMode := strings.ToLower(textValue(valueAtPath(document, "production_plan", "voice_mode")))
-		hasNativeDialogue := voiceMode == storyboardProductionNative && canvasStoryboardDocumentShotHasVisibleDialogue(document, shotID)
-		plan, err := planCanvasStoryboardVideoSource(ctx, node, frames, hasNativeDialogue)
+		needsNativeAudio := voiceMode == storyboardProductionNative && (canvasStoryboardDocumentShotHasVisibleDialogue(document, shotID) || energonservice.StoryboardUsesNativeMusic(document))
+		plan, err := planCanvasStoryboardVideoSource(ctx, node, frames, needsNativeAudio)
 		if err != nil {
 			return node, err
 		}
@@ -105,6 +105,7 @@ func prepareCanvasStoryboardSourceParams(ctx context.Context, node canvasRunNode
 	for _, raw := range sliceValue(document["shots"]) {
 		if shot := mapValue(raw); textValue(shot["id"]) == shotID {
 			snapshot["planned_duration"] = shot["duration"]
+			snapshot["internal_cut"] = energonservice.StoryboardHasInternalCut(shot)
 			snapshot["preserve_native_speech"] = canvasStoryboardShotHasNativeSpeech(document, shot)
 			break
 		}
@@ -642,7 +643,7 @@ func applyCanvasStoryboardVideoDurationOptions(ctx context.Context, input map[st
 	}
 	frames := energonservice.StoryboardVideoFramePlan{Mode: botmodel.StoryboardShotImageFirstFrame, Continuous: board.StoryboardWorkType == botmodel.StoryboardWorkTypeShort}
 	voice := energonservice.StoryboardPreferredVoiceMode(input)
-	if voice == "" && botmodel.StoryboardUsesDirectShots(board.StoryboardWorkType) {
+	if voice == "" && !botmodel.StoryboardUsesAudioFirst(board.StoryboardWorkType) {
 		initial, _ := base.withCompatibleSources(candidates, frames, false)
 		if len(initial.targets) != 0 {
 			switch audioByTarget[initial.targets[0]] {

@@ -8,18 +8,8 @@ import (
 	botmodel "github.com/dever-package/bot/model/energon"
 )
 
-const storyboardActionContinuityPrompt = `
-连续叙事先排完整一场戏的触发、反应、可见行动及结果，再定摄影路线和切点。beat 写这一拍因什么而发生、观众要看懂什么；用停顿、视线、呼吸和回应表现情绪，不只写情绪标签。不为镜头数或时长跳过因果，不强行让人物在同一秒同时做动作、转头和说话。换机位只改视角，不重置人物、道具或动作阶段；同一次拍摄拆段才共用规划接点图。确有时空省略才写 continuity_state.time_jump，说明省略了什么或到达何处，并关闭 match_previous 和 continue_previous。否则 time_jump 留空。
-- 每镜用 continuity_state.facts 记录对剧情有用的物理状态，material_id 引用本镜的角色、道具或场景 ID。同一素材每镜最多一条：角色的所在位置、身体姿态和与物件的接触合写成一份状态，不得拆开。道具的开合、所在位置和形态也合写；若道具已有独立素材 ID，不在场景状态里再写同一事实。暂时出画不清空状态。
-- before 是完整起拍状态，普通切镜必须原文承接该素材上一次的结果。未变化可整条省略并继承；首次建立状态且没有动作时 after 与 action 同时留空。有变化时 after 必须是完整结果，保留未变的部分，不只写变化项；action 写实际可见的动作。有多段动作就按发生顺序写；一次动作影响多项素材时复用同一句 action。真正跳时须重新建立当时状态，不用跳时省略观众必须看到的行动。
-- 构图只写机位、景别、焦点与遮挡，不另设人物或物件状态。涉及位置、接触、持物或道具形态的动作只在 facts 安排一次。action_cues 写这些动作的速度、收势、先后，以及不改变既定状态的可见表演和现场声，不另编一套物理动作；已经完成的动作只保留结果。素材只描述稳定外观，不预设镜头某一刻的开合、站位或动作。`
-
 func storyboardRequiresIndependentShots(workType string) bool {
 	return workType == botmodel.StoryboardWorkTypeMashup
-}
-
-func storyboardTracksContinuity(workType string) bool {
-	return botmodel.StoryboardUsesDirectShots(workType)
 }
 
 func normalizeContinuityStateKey(text string) string {
@@ -28,28 +18,6 @@ func normalizeContinuityStateKey(text string) string {
 		"，", "", "。", "", "；", "", "、", "", ",", "", ".", "", ";", "",
 	)
 	return replacer.Replace(strings.TrimSpace(text))
-}
-
-func storyboardContinuitySchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"time_jump": map[string]any{"type": "string"},
-			"facts": map[string]any{"type": "array", "items": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"material_id": map[string]any{"type": "string", "minLength": 1},
-					"before":      map[string]any{"type": "string", "minLength": 1},
-					"after":       map[string]any{"type": "string"},
-					"action":      map[string]any{"type": "string"},
-				},
-				"required":             []string{"material_id", "before", "after", "action"},
-				"additionalProperties": false,
-			}},
-		},
-		"required":             []string{"time_jump", "facts"},
-		"additionalProperties": false,
-	}
 }
 
 func ResolveStoryboardContinuity(document map[string]any) error {

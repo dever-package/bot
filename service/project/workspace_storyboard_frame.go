@@ -679,9 +679,13 @@ func canvasStoryboardPreflightReferenceCount(sourceMetadata map[string]any) int 
 
 func selectCanvasStoryboardFrameNodes(nodes []canvasRunNode, currentResults map[string]bool) map[string]bool {
 	selected := make(map[string]bool, len(nodes))
+	missingImages := map[string]bool{}
 	for _, node := range nodes {
 		if !currentResults[node.ID] {
 			selected[node.ID] = true
+			if canvasStoryboardItemType(node) == "shot_image" {
+				missingImages[node.ID] = true
+			}
 		}
 	}
 	// If an upstream node (e.g., a shot video) is scheduled to run in this frame execution,
@@ -697,6 +701,10 @@ func selectCanvasStoryboardFrameNodes(nodes []canvasRunNode, currentResults map[
 			}
 			for _, srcID := range canvasStoryboardSourceIDs(node) {
 				if selected[srcID] {
+					// 补齐规划图不替换已完成的镜头。主动换图时画布会解除对应视频的绑定。
+					if canvasStoryboardItemType(node) == "shot" && missingImages[srcID] {
+						continue
+					}
 					selected[node.ID] = true
 					changed = true
 					break

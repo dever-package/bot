@@ -537,16 +537,121 @@ func TestCanvasShortFilmWatchShop(t *testing.T) {
 }
 
 func TestStoryboardDirectEditAndAppend(t *testing.T) {
-	current := map[string]any{"work_type": "short", "shots": []any{map[string]any{"id": "first", "duration": 5, "scene_index": 1, "end_framing": "旧构图"}}}
-	for i, id := range []string{"first", "new"} {
-		prompt, err := storyboardShotGenerationPrompt(current, id, i, 2, 5, "转身")
-		if err != nil || strings.Contains(prompt, "action_cues") || !strings.Contains(prompt, "image_prompt") {
-			t.Fatal(err, prompt)
+	for _, spec := range botmodel.StoryboardWorkTypeSpecs() {
+		t.Run(spec.Key, func(t *testing.T) {
+			current := map[string]any{"work_type": spec.Key, "shots": []any{map[string]any{"id": "first", "duration": 5, "scene_index": 1, "end_framing": "旧构图"}}}
+			for i, id := range []string{"first", "new"} {
+				prompt, err := storyboardShotGenerationPrompt(current, id, i, 2, 5, "慢动作转身")
+				if err != nil || strings.Contains(prompt, "action_cues") || !strings.Contains(prompt, "image_prompt") || !strings.Contains(prompt, "慢动作转身") {
+					t.Fatal(err, prompt)
+				}
+				if i == 0 && !strings.Contains(prompt, "接上下镜") || i == 1 && !strings.Contains(prompt, "不重演上一镜") {
+					t.Fatal(err, prompt)
+				}
+				if i == 1 {
+					if spec.Key == botmodel.StoryboardWorkTypeMV && !strings.Contains(prompt, "speech 使用空数组") {
+						t.Fatalf("MV mirror shot must keep empty speech: %s", prompt)
+					}
+					if spec.Key != botmodel.StoryboardWorkTypeMV && !strings.Contains(prompt, "speech 保留原词和说话人") {
+						t.Fatalf("%s mirror shot should preserve speech: %s", spec.Key, prompt)
+					}
+				}
+				generated := map[string]any{"shots": []any{map[string]any{"id": id, "duration": 5, "continue_previous": i == 1, "image_prompt": "逆光", "video_prompt": "转身"}}}
+				shot, _, err := mergeGeneratedStoryboardShot(current, generated, id, i, 5)
+				if err != nil || shot["start_framing"] != "逆光" || shot["video_prompt"] != "转身" || i == 0 && shot["scene_index"] != 1 {
+					t.Fatal(err, shot)
+				}
+			}
+		})
+	}
+}
+
+func TestCanvasStoryboardTransformFirstLast(t *testing.T) {
+	doc := map[string]any{
+		"work_type":    botmodel.StoryboardWorkTypeShort,
+		"aspect_ratio": "9:16",
+		"production_plan": map[string]any{
+			"output_target": "final_video",
+			"voice_mode":    "native",
+		},
+		"materials": []any{},
+		"shots": []any{
+			map[string]any{
+				"id":              "s1",
+				"order":           1,
+				"duration":        10,
+				"beat":            "手掌遮镜覆面变装",
+				"internal_cut":    "transform",
+				"image_prompt":    "室内白墙黑T恤自拍",
+				"end_framing":     "地下通道白礼帽无相黑西装",
+				"video_prompt":    "抬手遮镜隐藏硬切变装大步走来",
+				"shot_image_mode": botmodel.StoryboardShotImageFirstLast,
+				"material_ids":    []any{},
+				"reference_keys":  []any{},
+				"speech":          []any{},
+			},
+		},
+	}
+	source := map[string]any{"id": "story", "composer_draft": map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeShort}}
+	powers := []teamservice.PowerOption{{ID: 1, Kind: "image", OutputType: "general"}, {ID: 2, Kind: "video", OutputType: "general"}, {ID: 3, Kind: "video", OutputType: botmodel.OutputTypeVideoCompose}}
+	prod, err := canvasShortFilmProduction(source, doc, powers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawStart, sawEnd, sawVideo bool
+	for _, raw := range sliceValue(prod["nodes"]) {
+		m := mapValue(mapValue(raw)["storyboard_item"])
+		switch m["item_type"] {
+		case "shot_image":
+			if m["item_id"] == "start:s1" {
+				sawStart = true
+			}
+			if m["item_id"] == "end:s1" {
+				sawEnd = true
+			}
+		case "shot":
+			if m["item_id"] == "s1" {
+				sawVideo = true
+				if m["shot_image_mode"] != botmodel.StoryboardShotImageFirstLast {
+					t.Fatalf("expected first_last mode on shot video metadata, got %v", m)
+				}
+				if len(canvasStringList(m["reference_node_ids"])) != 2 {
+					t.Fatalf("expected both start and end frame refs, got %v", m["reference_node_ids"])
+				}
+			}
 		}
-		generated := map[string]any{"shots": []any{map[string]any{"id": id, "duration": 5, "continue_previous": i == 1, "image_prompt": "逆光", "video_prompt": "转身"}}}
-		shot, _, err := mergeGeneratedStoryboardShot(current, generated, id, i, 5)
-		if err != nil || shot["start_framing"] != "逆光" || shot["video_prompt"] != "转身" || i == 0 && shot["scene_index"] != 1 {
-			t.Fatal(err, shot)
+	}
+	if !sawStart || !sawEnd || !sawVideo {
+		t.Fatalf("expected start, end, and video nodes, got start=%v end=%v video=%v", sawStart, sawEnd, sawVideo)
+	}
+
+	shot := mapValue(sliceValue(doc["shots"])[0])
+	shot["keyframe_mode"], shot["reference_keys"] = "ref_image", []any{"portrait"}
+	doc["references"] = []any{map[string]any{"kind": "image", "key": "portrait", "asset_id": uint64(12)}}
+	for _, role := range []string{"start", "end"} {
+		frame, err := prepareCanvasStoryboardProductionNodeFromDocument(canvasRunNode{StoryboardItem: map[string]any{"item_type": "shot_image", "shot_id": "s1", "frame_role": role}}, doc)
+		if err != nil || (valueAtPath(frame.StoryboardItem, "bound_first_frame", "asset_id") == uint64(12)) != (role == "start") || role == "end" && !strings.Contains(frame.ComposerPrompt, "白礼帽") {
+			t.Fatal(role, err, frame.StoryboardItem, frame.ComposerPrompt)
 		}
+	}
+	node, err := prepareCanvasStoryboardSourceParams(t.Context(), canvasRunNode{
+		StoryboardItem:      map[string]any{"item_type": "shot", "item_id": "s1"},
+		StoryboardVideoPlan: canvasStoryboardVideoPlan{targets: []uint64{2}},
+	}, doc)
+	if err != nil || valueAtPath(node.StoryboardItem, canvasStoryboardProductionPreparedKey, "internal_cut") != true {
+		t.Fatal(err, node.StoryboardItem)
+	}
+	reviewRes, err := (WorkspaceService{}).inspectCanvasStoryboardShotVideo(t.Context(), node,
+		map[string]any{
+			"status": "success",
+			"output": map[string]any{"videos": []any{"https://example.com/v.mp4"}},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := mapValue(mapValue(reviewRes["output"])["meta"])
+	if meta["video_review_status"] != "skipped" {
+		t.Fatalf("expected transform hard-cut review skipped, got %v", meta)
 	}
 }

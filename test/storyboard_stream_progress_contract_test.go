@@ -9,13 +9,13 @@ import (
 )
 
 func TestStoryboardStreamProgressReportsCurrentShotBeforeModelShotCount(t *testing.T) {
-	promptSource := readStoryboardProgressSource(t, "service/energon/storyboard_prompt.go")
+	directSource := readStoryboardProgressSource(t, "service/energon/storyboard_direct.go")
 	for _, contract := range []string{
-		"调用 submit_output 前先在内部完成整段分镜规划并确定最终镜头总数",
-		"必须先输出 target_shot_count，再输出任何 shots 内容",
+		"先输出 target_shot_count，再按拍摄顺序输出 shots。",
+		`required = append(required, "target_shot_count", "shots")`,
 	} {
-		if !strings.Contains(promptSource, contract) {
-			t.Fatalf("storyboard prompt is missing planning contract %q", contract)
+		if !strings.Contains(directSource, contract) {
+			t.Fatalf("storyboard direct contract is missing %q", contract)
 		}
 	}
 

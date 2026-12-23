@@ -44,10 +44,6 @@ var storyboardWorkTypeSpecs = []StoryboardWorkTypeSpec{
 	{Key: StoryboardWorkTypeReading, Name: "阅读", Sort: 60},
 }
 
-func StoryboardUsesDirectShots(workType string) bool {
-	return workType == StoryboardWorkTypeShort || workType == StoryboardWorkTypeDrama
-}
-
 func IsStoryboardVoiceMode(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case StoryboardVoiceModeDialogue, StoryboardVoiceModeNarration, StoryboardVoiceModeNative, StoryboardVoiceModeOff:

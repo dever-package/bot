@@ -49,6 +49,8 @@ export function storyboardMaterializationIdentity(
     storyboard.shots.map((item) => [
       item.id,
       item.shot_image_mode,
+      item.internal_cut,
+      item.keyframe_mode,
       item.shared_end_shot_id,
       item.material_ids,
       item.continue_previous,

@@ -268,6 +268,7 @@ export type StoryboardShot = Record<string, unknown> & {
   transition_type: VideoComposeTransitionType;
   transition_duration_ms: number;
   edit?: {color_grade?:ColorGrade;flash_in?:boolean;transition_type?:VideoComposeTransitionType;transition_duration_ms?:number;ambience_gain?:number};
+  internal_cut?: "transform" | "beat_cut";
   keyframe_mode?:"ai_image"|"ref_image"|"continue_last_frame";
   first_frame?:string;
   reference_image?:string;

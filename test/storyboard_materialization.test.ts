@@ -49,6 +49,13 @@ test("loading the same asset detail only refreshes existing storyboard nodes", (
   assert.equal(canvasStoryboardUpdateMode(sourceChanged, true), "refresh");
 });
 
+test("changed cut or reference use rebuilds the relevant storyboard plan", () => {
+  for (const change of [{ internal_cut: "beat_cut" }, { keyframe_mode: "ref_image" }]) {
+    const next = { ...currentStoryboard, shots: [{ ...currentStoryboard.shots[0], ...change }] };
+    assert.equal(storyboardMaterializationSourceChanged(currentNode, currentStoryboard, currentNode, next), true);
+  }
+});
+
 test("a real storyboard version change materializes when powers are ready", () => {
   const nextNode = {
     ...currentNode,

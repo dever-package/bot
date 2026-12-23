@@ -19,6 +19,65 @@ import (
 	"testing"
 )
 
+func TestStoryboardContinuityADRPauses(t *testing.T) {
+	chars := adrExpandWhisperChars(WhisperTranscript{Words: []WhisperWord{
+		{Word: "先走", Start: 0.1, End: 0.5}, {Word: "再说", Start: 0.5, End: 1.3},
+	}})
+	continuous := [][2]float64{{0.08, 1.33}}
+	paused := [][2]float64{{0.08, 0.53}, {0.88, 1.33}}
+	for _, tc := range []struct {
+		name, text string
+		muse       [][2]float64
+		ttsPause   bool
+		want       int
+	}{
+		{"fluent", "先走再说", continuous, false, 1},
+		{"muse only", "先走，再说", paused, false, 1},
+		{"tts only", "先走，再说", continuous, true, 1},
+		{"no authored break", "先走再说", paused, true, 1},
+		{"no script", "", paused, true, 1},
+		{"different words", "先走，再看", paused, true, 1},
+		{"within word", "先，走再说", paused, true, 1},
+		{"shared pause", "先走，再说。", paused, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var env []adrEnvelopeFrame
+			for ms := 0; ms < 1400; ms += adrEnvelopeStepMS {
+				db := -18.0
+				if ms < 100 || ms >= 1300 || tc.ttsPause && ms >= 500 && ms < 800 {
+					db = -70
+				}
+				env = append(env, adrEnvelopeFrame{Time: float64(ms) / 1000, DB: db})
+			}
+			clauses := adrDialogueClauses(tc.text, chars, chars, tc.muse, env, 1.4)
+			if len(clauses) != tc.want || clauses[0].TTSStart > 0.1 || clauses[len(clauses)-1].TTSEnd < 1.3 {
+				t.Fatalf("lost speech or incorrect split: %+v", clauses)
+			}
+			if err := fitADRClauseTiming(clauses, 2); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == 2 && (clauses[0].WhisperTTS != "先走" || clauses[1].WhisperTTS != "再说" || clauses[1].ADRStart != 0.88 || clauses[0].TTSEnd < 0.5 || clauses[1].TTSStart > 0.8) {
+				t.Fatalf("lost shared pause: %+v", clauses)
+			}
+		})
+	}
+}
+
+func TestStoryboardContinuityADRLaughterAfterDialogue(t *testing.T) {
+	muse := adrExpandWhisperChars(WhisperTranscript{Words: []WhisperWord{
+		{Word: "下班", Start: 0.2, End: 0.7}, {Word: "了", Start: 0.7, End: 0.9}, {Word: "嘿嘿", Start: 1.6, End: 2},
+	}})
+	line := adrDialogueSpan(muse, adrStripPunctRunes("下班了！"))
+	if len(line) != 3 || line[2].Char != '了' || line[2].End != 0.9 {
+		t.Fatalf("dialogue should end before the laugh: %+v", line)
+	}
+	for _, text := range []string{"下班了嘿嘿", "下班了嘿", "回家了", ""} {
+		if got := adrDialogueSpan(muse, adrStripPunctRunes(text)); len(got) != len(muse) {
+			t.Fatalf("unexpected trim for %q: %+v", text, got)
+		}
+	}
+}
+
 func TestStoryboardContinuityReviewSheetShowsMidShotChange(t *testing.T) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {

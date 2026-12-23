@@ -3,7 +3,6 @@ package energon
 import (
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 
@@ -12,13 +11,15 @@ import (
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
 )
 
-func assertStoryboardCueTimingSchema(t *testing.T, array map[string]any, clock string) {
-	t.Helper()
-	cue := mapField(array, "items")
-	fields := mapField(cue, "properties")
-	required := storyboardStringItems(cue["required"])
-	if cue["additionalProperties"] != false || len(fields) != 2 || len(required) != 2 || !slices.Contains(required, clock) || !slices.Contains(required, "action") || mapField(fields, clock)["type"] != "number" || mapField(fields, "action")["type"] != "string" {
-		t.Fatalf("cue must require only %s and action: %v", clock, cue)
+func continuityDirectShot(id string, materials ...any) map[string]any {
+	if materials == nil {
+		materials = []any{}
+	}
+	return map[string]any{
+		"id": id, "duration": 4, "beat": "动作",
+		"image_prompt": "室内自然光中景，人物站在柜台前。", "video_prompt": "人物自然表演，镜头保持连贯不切镜。",
+		"camera_setup_id": "A", "match_previous": false, "continue_previous": false,
+		"material_ids": materials, "speech": []any{},
 	}
 }
 
@@ -44,12 +45,11 @@ func TestStoryboardContinuityMVPlanningTool(t *testing.T) {
 	shots := mapField(mapField(schema, "properties"), "shots")
 	item := mapField(shots, "items")
 	fields := mapField(item, "properties")
-	assertStoryboardCueTimingSchema(t, mapField(fields, "action_cues"), "done_at")
 	if function["strict"] != true || shots["minItems"] != 6.0 || shots["maxItems"] != 6.0 || item["type"] != "object" {
 		t.Fatal("MV request must constrain every shot and use the soundtrack shot count range")
 	}
-	if mapField(mapField(mapField(fields, "handoff"), "properties"), "match_action")["type"] != "boolean" || mapField(fields, "speech")["maxItems"] != 0.0 || mapField(fields, "captions")["maxItems"] != 0.0 {
-		t.Fatal("wire schema lost the action handoff or allowed clip audio or captions")
+	if fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["lyric_line_indexes"] == nil || fields["action_cues"] != nil || mapField(fields, "speech")["maxItems"] != 0.0 {
+		t.Fatalf("MV direct wire schema invalid: %v", fields)
 	}
 }
 
@@ -73,111 +73,64 @@ func TestStoryboardContinuityPromoPlanningTool(t *testing.T) {
 			t.Fatal(err)
 		}
 		if function["strict"] != true || strings.Contains(string(wire), "uniqueItems") || strings.Contains(string(wire)+contract.Prompt, "facts") {
-			t.Fatalf("invalid or conflicting ad tool contract (edit=%q)", edit)
+			t.Fatalf("invalid or conflicting promo tool contract (edit=%q)", edit)
 		}
 		shot := mapField(mapField(mapField(schema, "properties"), "shots"), "items")
 		fields := mapField(shot, "properties")
-		state := mapField(fields, "continuity_state")
-		stateFields := mapField(state, "properties")
-		if len(stateFields) != 2 || len(state["required"].([]any)) != 2 || state["additionalProperties"] != false || mapField(stateFields, "entry")["minLength"] != 1.0 || mapField(stateFields, "exit")["minLength"] != 1.0 {
-			t.Fatal("strict ad tool must require exactly two nonempty boundary states")
-		}
-		handoff := mapField(mapField(fields, "handoff"), "properties")
-		assertStoryboardCueTimingSchema(t, mapField(fields, "action_cues"), "done_at")
 		speech := mapField(mapField(mapField(fields, "speech"), "items"), "properties")
-		if mapField(fields, "action_cues")["minItems"] != 1.0 || fields["video_prompt"] != nil {
-			t.Fatalf("strict ad tool must require timed action_cues rather than video_prompt (edit=%q)", edit)
+		if fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["action_cues"] != nil || fields["keyframe_mode"] == nil || fields["reference_keys"] == nil {
+			t.Fatalf("promo must use unified direct schema (edit=%q): %v", edit, fields)
 		}
-		if handoff["outgoing_motion"] == nil || handoff["outgoing"] != nil || handoff["match_action"] == nil || handoff["camera_path"] == nil || speech["character_id"] == nil || speech["speaker_mode"] == nil || speech["start_time"] == nil || mapField(mapField(fields, "captions"), "items")["type"] != "object" {
-			t.Fatalf("strict serialization changed ad handoff, speech or captions (edit=%q)", edit)
+		if speech["character_id"] == nil || speech["speaker_mode"] == nil || speech["start_time"] == nil {
+			t.Fatalf("strict serialization changed promo speech fields (edit=%q)", edit)
 		}
 	}
 }
 
-func TestStoryboardContinuityPromoProjectsThreePlannedFrames(t *testing.T) {
+func TestStoryboardContinuityPromoAndMashupDirectShots(t *testing.T) {
 	request := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypePromo}
 	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const layout = "面包师在左，窗下柜台在右"
-	const opening = "离柜台三步"
-	const seam = "距柜台一步，烤盘悬空"
-	const ending = "贴近柜台，烤盘落在台面"
-	shot := func(id string, order int, entry, exit, action string) map[string]any {
-		return map[string]any{
-			"id": id, "order": order, "duration": 5, "beat": action, "description": "面包师与烤盘",
-			"action_cues":   []any{map[string]any{"done_at": 5, "action": action}},
-			"camera_locked": true, "camera_instruction": "固定机位", "spatial_layout": "窗下柜台在画面右侧",
-			"start_framing": stillFrame(layout, entry), "end_framing": stillFrame(layout, exit),
-			"continuity_state": map[string]any{"entry": entry, "exit": exit}, "continue_previous": order == 2, "match_previous": false,
-			"handoff":    map[string]any{"outgoing_motion": "", "incoming": "", "camera_path": "", "match_action": false, "sound_cue": "", "sound_lead_ms": 0},
-			"transition": "", "transition_type": "none", "transition_duration_ms": 0, "continuity_anchor": "", "shared_end_shot_id": "",
-			"shot_image_mode": "first_last", "material_ids": []any{"baker"}, "reference_keys": []any{}, "lyric_line_indexes": []any{}, "speech": []any{}, "captions": []any{},
-		}
-	}
-	first := shot("walk", 1, opening, seam, "面包师托盘走向柜台")
-	const inMotion = "托盘向右移，右脚还未落地"
-	mapField(first, "handoff")["outgoing_motion"] = inMotion
-	mapField(first, "end_framing")["coverage"] = "route"
-	second := shot("serve", 2, seam, ending, "面包师迈完最后一步，把盘放在台上")
-	second["shot_image_mode"] = "first_frame"
-	second["action_cues"] = []any{
-		map[string]any{"done_at": 1, "action": "面包师迈完最后一步"},
-		map[string]any{"done_at": 2.5, "action": "把盘放在台上"},
-	}
+	first := continuityDirectShot("walk", "baker", "bakery")
+	first["duration"] = 5
+	first["beat"] = "面包师托盘走向柜台"
+	first["image_prompt"] = "面包房自然光中景，面包师在左侧托烤盘离柜台三步。"
+	first["video_prompt"] = "面包师端着热烤盘平稳走向右侧柜台，热气升腾。"
+	second := continuityDirectShot("serve", "baker", "bakery")
+	second["duration"] = 5
+	second["beat"] = "面包师把烤盘放在台上"
+	second["image_prompt"] = ""
+	second["continue_previous"] = true
+	second["video_prompt"] = "面包师迈完最后一步，把烤盘稳稳放在台面上，微笑开口：“第一炉出炉了。”"
 	const line = "第一炉出炉了。"
-	second["speech"] = []any{map[string]any{"id": "line", "kind": "dialogue", "character_id": "baker", "speaker_mode": "visible", "start_time": 3, "text": line, "subtitle_enabled": false, "subtitle_text": ""}}
-	second["start_framing"] = stillFrame(layout, "托盘正越过桌沿")
-	mapField(second, "continuity_state")["entry"] = "托盘正越过桌沿"
+	second["speech"] = []any{map[string]any{"id": "line", "kind": "dialogue", "character_id": "baker", "speaker_mode": "visible", "offscreen_speaker": "", "start_time": 3, "end_time": 4.5, "text": line}}
 	raw := map[string]any{
-		"type": botmodel.OutputTypeStoryboard, "version": botmodel.StoryboardVersion, "title": "第一炉", "summary": "面包师送上第一盘面包",
-		"target_duration": 10, "target_shot_count": 2, "aspect_ratio": "9:16", "visual_mode": botmodel.StoryboardVisualModePhotoreal, "style_prompt": "面包房实拍", "narrator_voice": "",
-		"storyline": map[string]any{"setup": opening, "development": seam, "payoff": ending}, "production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
-		"materials": []any{map[string]any{"id": "baker", "type": "character", "name": "面包师", "prompt": "短发、蓝衬衫", "voice": "", "reference_keys": []any{}}}, "shots": []any{first, second},
+		"title": "第一炉", "summary": "面包师送上第一盘面包",
+		"target_shot_count": 2, "aspect_ratio": "9:16", "visual_mode": botmodel.StoryboardVisualModePhotoreal, "style_prompt": "面包房实拍", "narrator_voice": "",
+		"storyline":       map[string]any{"setup": "起", "development": "承", "payoff": "合"},
+		"production_plan": map[string]any{"voice_mode": "native"},
+		"materials": []any{
+			map[string]any{"id": "baker", "type": "character", "name": "面包师", "prompt": "短发、蓝衬衫", "voice": "", "reference_keys": []any{}},
+			map[string]any{"id": "bakery", "type": "scene", "name": "面包房", "prompt": "木柜台与暖光窗", "voice": "", "reference_keys": []any{}},
+		},
+		"shots": []any{first, second},
 	}
 	document, err := contract.Normalize(raw, request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	shots := document["shots"].([]any)
-	if len(shots) != 2 || shots[1].(map[string]any)["continue_previous"] != true || shots[1].(map[string]any)["shot_image_mode"] != "first_last" {
-		t.Fatalf("promo must preserve authored same-scene continuation: %v", shots)
-	}
-	const timedActions = "0–1 秒：面包师迈完最后一步\n1–2.5 秒：把盘放在台上"
-	if shots[1].(map[string]any)["video_prompt"] != timedActions || mapField(shots[0].(map[string]any), "handoff")["outgoing_motion"] != inMotion {
-		t.Fatalf("ad failed to project the authored timing and moving handoff: %v", shots)
+	if len(shots) != 2 || shots[1].(map[string]any)["continue_previous"] != true || shots[1].(map[string]any)["keyframe_mode"] != "continue_last_frame" {
+		t.Fatalf("promo must preserve same-scene continuation: %v", shots)
 	}
 	video, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "serve", NativeAudio: true})
-	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, timedActions) || !strings.Contains(video.Prompt, inMotion) || strings.Count(video.Prompt, line) != 1 || !strings.Contains(video.Prompt, "3秒 面包师（画内）") {
-		t.Fatalf("ad video lost authored action, incoming motion or native dialogue: %v / %s", err, video.Prompt)
-	}
-	const routeMarker = "；通路入画："
-	for _, edge := range []struct {
-		index              int
-		id, role, position string
-	}{{0, "walk", "start", opening}, {0, "walk", "end", seam}, {1, "serve", "start", seam}, {1, "serve", "end", ending}} {
-		want := "中景，" + layout + "，" + edge.position
-		got := requiredString(shots[edge.index].(map[string]any), edge.role+"_framing")
-		if edge.position == seam {
-			direction, ok := strings.CutPrefix(got, want+routeMarker)
-			if !ok || !strings.Contains(direction, "落点方位") || !strings.Contains(direction, "固定地标") || strings.Count(got, routeMarker) != 1 {
-				t.Fatalf("%s %s: expected one route instruction after the original framing: %s", edge.id, edge.role, got)
-			}
-		} else if got != want {
-			t.Fatalf("%s %s: normalized framing = %v; want %s", edge.id, edge.role, got, want)
-		}
-		image, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: edge.id, FrameRole: edge.role, ShotImageMode: "first_last"})
-		if err != nil || !strings.Contains(image.Prompt, "帧："+got) || strings.Contains(image.Prompt, routeMarker) != (edge.position == seam) {
-			t.Fatalf("%s %s omitted its planned position: %v / %s", edge.id, edge.role, err, image.Prompt)
-		}
-		for _, other := range []string{opening, seam, ending} {
-			if other != edge.position && strings.Contains(image.Prompt, other) {
-				t.Fatalf("%s %s leaked another frame's position %q", edge.id, edge.role, other)
-			}
-		}
+	if err != nil || video.Duration != 5 || !strings.Contains(video.Prompt, "把烤盘稳稳放在台面上") || strings.Count(video.Prompt, line) != 1 {
+		t.Fatalf("promo direct video prompt lost action or native dialogue: %v / %s", err, video.Prompt)
 	}
 
+	second["image_prompt"] = "柜台特写，烤盘刚放到木台面上。"
 	mashupReq := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeMashup}
 	mashupContract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: mashupReq})
 	if err != nil {
@@ -189,86 +142,6 @@ func TestStoryboardContinuityPromoProjectsThreePlannedFrames(t *testing.T) {
 	}
 	if mashupDoc["shots"].([]any)[1].(map[string]any)["continue_previous"] != false {
 		t.Fatalf("mashup must keep independent shots: %v", mashupDoc["shots"])
-	}
-}
-
-func TestStoryboardContinuityPromoRejectsInvalidBoundary(t *testing.T) {
-	request := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypePromo}
-	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: request})
-	if err != nil {
-		t.Fatal(err)
-	}
-	shot := map[string]any{"id": "s1", "duration": 5, "action_cues": []any{map[string]any{"done_at": 1, "action": "她推开门"}}, "start_framing": stillFrame("门扇在右", "她在门外"), "end_framing": stillFrame("门框在右", "她跨过门槛"), "continuity_state": map[string]any{"entry": "门关着", "exit": "门开着"}}
-	input := map[string]any{"shots": []any{shot}}
-	doc, err := contract.Normalize(input, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := mapField(doc["shots"].([]any)[0].(map[string]any), "continuity_state")
-	if len(state) != 2 || state["entry"] != "门关着" || state["exit"] != "门开着" {
-		t.Fatal("valid ad state was rewritten", state)
-	}
-	validCues := shot["action_cues"]
-	for _, example := range []struct {
-		name string
-		cues []any
-	}{
-		{"legacy video_prompt only", nil},
-		{"missing done_at", []any{map[string]any{"action": "她推开门"}}},
-		{"zero first end", []any{map[string]any{"done_at": 0, "action": "她推开门"}}},
-		{"past shot end", []any{map[string]any{"done_at": 5.5, "action": "她推开门"}}},
-		{"equal ends", []any{map[string]any{"done_at": 2, "action": "她推开门"}, map[string]any{"done_at": 2, "action": "她跨过门槛"}}},
-		{"decreasing ends", []any{map[string]any{"done_at": 2, "action": "她推开门"}, map[string]any{"done_at": 1, "action": "她跨过门槛"}}},
-	} {
-		t.Run(example.name, func(t *testing.T) {
-			if example.cues == nil {
-				delete(shot, "action_cues")
-				shot["video_prompt"] = "她推开门"
-			} else {
-				shot["action_cues"] = example.cues
-			}
-			if _, err := contract.Normalize(input, request); err == nil || !strings.Contains(err.Error(), "镜头 1") {
-				t.Fatalf("invalid ad cues must fail at shot 1: %v", err)
-			}
-		})
-		delete(shot, "video_prompt")
-	}
-	shot["action_cues"] = validCues
-	for _, role := range []string{"start_framing", "end_framing"} {
-		valid := shot[role]
-		for _, key := range []string{"scale", "visible_layout", "subject_to_target", "coverage"} {
-			for _, invalid := range []any{nil, " ", 1} {
-				frame := stillFrame("门框在右", "人站在门边")
-				if invalid == nil {
-					delete(frame, key)
-				} else {
-					frame[key] = invalid
-				}
-				shot[role] = frame
-				if _, err := contract.Normalize(input, request); err == nil {
-					t.Fatalf("accepted %s.%s = %v", role, key, invalid)
-				}
-			}
-		}
-		shot[role] = "已归一化的字符串不是模型输入"
-		if _, err := contract.Normalize(input, request); err == nil {
-			t.Fatalf("accepted string input for %s", role)
-		}
-		shot[role] = stillFrame("门框在右", "人站在门边")
-		mapField(shot, role)["coverage"] = "pan"
-		if _, err := contract.Normalize(input, request); err != nil {
-			t.Fatalf("non-empty %s.coverage should fall back gracefully: %v", role, err)
-		}
-		shot[role] = valid
-	}
-	shot["continuity_state"] = map[string]any{"entry": "门关着", "exit": "门开着", "facts": []any{}}
-	normalized, err := contract.Normalize(input, request)
-	if err != nil {
-		t.Fatalf("extra keys in ad continuity_state should be stripped gracefully: %v", err)
-	}
-	gotState := mapField(normalized["shots"].([]any)[0].(map[string]any), "continuity_state")
-	if len(gotState) != 2 || gotState["entry"] != "门关着" || gotState["exit"] != "门开着" {
-		t.Fatalf("expected stripped entry/exit state, got %v", gotState)
 	}
 }
 
@@ -302,61 +175,39 @@ func TestStoryboardContinuityTimedMVRendersOneEnding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shot := map[string]any{
-		"id": "s1", "duration": 5, "beat": "关灯离开", "description": "雨后摊位，侧后方全景",
-		"camera_instruction": "1.5–5 秒侧后方跟拍", "shot_image_mode": "first_frame",
-		"start_framing": stillFrame("摊灯位于左侧", "两人在摊口内"), "end_framing": stillFrame("摊口留在后方", "两人已经走出摊口"),
-		"continuity_state": map[string]any{"entry": "摊灯亮着，两人在摊内", "exit": "摊灯已灭，两人在街面继续走"},
-		"handoff":          map[string]any{"outgoing_motion": "手指仍靠近开关"},
-		"action_cues": []any{
-			map[string]any{"done_at": 0.25, "action": "女摊主按下开关，摊灯立即熄灭"},
-			map[string]any{"done_at": 0.5, "action": "两人在熄灯的摊口静候"},
-			map[string]any{"done_at": 1.5, "action": "女摊主收手，两人转身迈步"},
-			map[string]any{"done_at": 5, "action": "两人按日常步频走出摊口"},
-		},
-	}
+	shot := continuityDirectShot("s1")
+	shot["duration"] = 5
+	shot["beat"] = "关灯离开"
+	shot["image_prompt"] = "雨后街角摊位侧后方全景，暖黄摊灯亮着，两人站在摊口内。"
+	shot["video_prompt"] = "女摊主按下开关熄灭摊灯，收手后两人转身按日常步频走出摊口，侧后方平稳跟拍。"
+	shot["lyric_line_indexes"] = []any{1}
 	input := map[string]any{
+		"materials":       []any{},
 		"shots":           []any{shot},
-		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "auto"},
+		"production_plan": map[string]any{"voice_mode": "native"},
 	}
 	document, err := contract.Normalize(input, request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	document["work_type"] = botmodel.StoryboardWorkTypeMV
-	prompt, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s1"})
+	prompt, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s1", NativeAudio: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"0–0.25 秒：女摊主按下开关", "0.25–0.5 秒：两人在熄灯的摊口静候", "0.5–1.5 秒：女摊主收手", "1.5–5 秒：两人按日常步频", "结束状态：摊灯已灭，两人在街面继续走"} {
-		if !strings.Contains(prompt.Prompt, value) {
-			t.Fatalf("timing or end state lost: %q", prompt.Prompt)
-		}
+	if !strings.Contains(prompt.Prompt, "女摊主按下开关熄灭摊灯") || !strings.Contains(prompt.Prompt, "无对白、旁白与配乐") {
+		t.Fatalf("MV direct prompt invalid: %q", prompt.Prompt)
 	}
-	if strings.Contains(prompt.Prompt, "手指仍靠近开关") ||
-		mapField(document, "production_plan")["voice_mode"] != "off" || mapField(document, "production_plan")["subtitle_mode"] != "off" {
-		t.Fatalf("terminal handoff or separate audio leaked into the MV: %s", prompt.Prompt)
-	}
-	shot["action_cues"].([]any)[3].(map[string]any)["done_at"] = 6
-	if _, err := contract.Normalize(input, request); err == nil {
-		t.Fatal("cue beyond shot runtime must be rejected")
+	if mapField(document, "production_plan")["voice_mode"] != "off" || mapField(document, "production_plan")["subtitle_mode"] != "off" {
+		t.Fatalf("separate audio or subtitles leaked into the MV: %v", document["production_plan"])
 	}
 }
 
 func storyboardContinuityTestShots(modify func(shots []any)) []any {
-	shot := func(id string, materials ...any) map[string]any {
-		return map[string]any{
-			"id": id, "duration": 4, "beat": "动作", "description": "画面", "video_prompt": "表演",
-			"camera_instruction": "固定机位", "start_framing": "中景", "end_framing": "中景",
-			"material_ids": materials, "transition_type": "none",
-			"continuity_state": map[string]any{"entry": "站在柜台前", "exit": "站在柜台前"},
-		}
-	}
 	shots := []any{
-		shot("s1", "owner", "shop"),
-		shot("s2", "owner", "shop"),
-		shot("s3", "owner", "guest", "shop"),
-		shot("s4", "owner", "street"),
+		continuityDirectShot("s1", "owner", "shop"),
+		continuityDirectShot("s2", "owner", "shop"),
+		continuityDirectShot("s3", "owner", "guest", "shop"),
+		continuityDirectShot("s4", "owner", "street"),
 	}
 	shots[1].(map[string]any)["continue_previous"] = true
 	shots[2].(map[string]any)["continue_previous"] = true
@@ -369,9 +220,9 @@ func TestStoryboardContinuityNormalization(t *testing.T) {
 		t.Run(spec.Key, func(t *testing.T) {
 			materialTypes := map[string]string{"owner": "character", "guest": "character", "shop": "scene", "street": "scene", "umbrella": "prop"}
 			lookup := map[string]string{"owner": "owner", "guest": "guest", "shop": "shop", "street": "street", "umbrella": "umbrella"}
-			normalize := func(modify func([]any)) []map[string]any {
+			normalize := func(req map[string]any, modify func([]any)) []map[string]any {
 				contract := storyboardGenerationContract{WorkType: spec.Key, MinShotDuration: 2, MaxShotDuration: 15}
-				shots, err := normalizeStoryboardShots(storyboardContinuityTestShots(modify), materialTypes, lookup, contract)
+				shots, err := normalizeDirectShots(map[string]any{"shots": storyboardContinuityTestShots(modify)}, req, contract, materialTypes, lookup)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -382,7 +233,7 @@ func TestStoryboardContinuityNormalization(t *testing.T) {
 				return rows
 			}
 
-			shots := normalize(func([]any) {})
+			shots := normalize(nil, func([]any) {})
 			if storyboardRequiresIndependentShots(spec.Key) {
 				for _, shot := range shots {
 					if shot["continue_previous"] != false || shot["match_previous"] != false {
@@ -391,201 +242,82 @@ func TestStoryboardContinuityNormalization(t *testing.T) {
 				}
 				return
 			}
-			if botmodel.StoryboardUsesAudioFirst(spec.Key) {
-				for _, connection := range []string{"continue", "cut", "new"} {
-					rows := normalize(func(raw []any) {
-						shot := raw[1].(map[string]any)
-						shot["continue_previous"] = connection == "continue"
-						shot["match_previous"] = connection == "cut"
-						if connection == "new" {
-							shot["material_ids"] = []any{"owner", "street"}
-						}
-					})
-					document := map[string]any{"work_type": spec.Key, "shots": []any{rows[0], rows[1]}}
-					plan, err := PlanStoryboardVideoFrames(document, "s2")
-					if err != nil || plan.Connection != connection || (plan.PreviousID == "s1") != (connection != "new") {
-						t.Fatalf("%s %s lost its frame dependency: %+v / %v", spec.Key, connection, plan, err)
-					}
-				}
-			}
 			if shots[1]["continue_previous"] != true || shots[1]["shot_image_mode"] != botmodel.StoryboardShotImageFirstFrame {
-				t.Fatalf("same-camera continuation must not lock an ending by default: %+v", shots[1])
+				t.Fatalf("same-scene continuation must not lock an ending by default: %+v", shots[1])
 			}
-			// 接尾帧的接缝不叠加转场，即使脚本写了也去掉。
-			faded := normalize(func(shots []any) {
-				shots[1].(map[string]any)["transition_type"] = "fade"
-				shots[1].(map[string]any)["transition_duration_ms"] = 500
-			})
-			if faded[1]["continue_previous"] != true || faded[1]["transition_type"] != botmodel.StoryboardTransitionNone || faded[1]["transition_duration_ms"] != 0 {
-				t.Fatalf("a tail-frame seam must not carry a transition: %+v", faded[1])
-			}
-			// 新人物可随动作入场，起点仍使用上段规划尾图。
 			if shots[2]["continue_previous"] != true || shots[2]["match_previous"] != false {
-				t.Fatalf("planned entry should retain the shared opening and new ending: %+v", shots[2])
+				t.Fatalf("new character entering same scene stays continuous: %+v", shots[2])
 			}
-			// 换场生成新首帧，保留脚本的硬切，不强制淡化。
 			if shots[3]["continue_previous"] != false || shots[3]["match_previous"] != false ||
 				shots[3]["transition_type"] != botmodel.StoryboardTransitionNone || shots[3]["transition_duration_ms"] != 0 {
 				t.Fatalf("a scene change must get a new frame and retain the authored cut: %+v", shots[3])
 			}
-
-			// 人物离开画面仍可按脚本续拍。
-			leaving := normalize(func(shots []any) {
-				shots[0].(map[string]any)["material_ids"] = []any{"owner", "guest", "shop"}
-			})
-			if leaving[1]["continue_previous"] != true {
-				t.Fatalf("a character leaving the frame keeps the continuation: %+v", leaving[1])
-			}
-			// 不以画面特效处理跨时空的接点，保留具体的构图和视线承接。
-			authored := normalize(func(shots []any) {
-				shot := shots[3].(map[string]any)
-				shot["transition_type"], shot["transition_duration_ms"] = "fadeblack", 800
-				shot["handoff"] = map[string]any{"incoming": "同向追随从左到右的车灯"}
-			})
-			if authored[3]["transition_type"] != botmodel.StoryboardTransitionNone || authored[3]["transition_duration_ms"] != 0 ||
-				mapField(authored[3], "handoff")["incoming"] != "同向追随从左到右的车灯" {
-				t.Fatalf("a spatial cut keeps its visual match, not a transition effect: %+v", authored[3])
-			}
-
-			// 同样的角色、场景素材可以换机位，不强制续拍。
-			matched := normalize(func(shots []any) {
-				shot := shots[1].(map[string]any)
-				shot["continue_previous"], shot["match_previous"] = false, true
-				shot["start_framing"], shot["end_framing"] = "手部特写", "手部特写"
-				shot["continuity_state"] = map[string]any{"entry": "手指压住书页，手部特写可见", "exit": "书页翻开"}
-			})
-			if matched[1]["continue_previous"] != false || matched[1]["match_previous"] != true || matched[1]["start_framing"] != "手部特写" {
-				t.Fatalf("camera change lost its new framing: %+v", matched[1])
-			}
-			if matched[1]["continuity_state"].(map[string]any)["entry"] != "手指压住书页，手部特写可见" {
-				t.Fatal("camera change overwrote the authored close-up state")
-			}
-			// 独立空镜只用当前场景，不被同场素材推断为续拍。
-			independent := normalize(func(shots []any) {
-				shot := shots[1].(map[string]any)
-				shot["material_ids"] = []any{"shop"}
-				shot["continue_previous"], shot["match_previous"] = false, false
-			})
-			if independent[1]["continue_previous"] != false || independent[1]["match_previous"] != false {
-				t.Fatalf("an independent insert must keep its own opening: %+v", independent[1])
-			}
-			removedProp := normalize(func(shots []any) {
-				shots[0].(map[string]any)["material_ids"] = []any{"owner", "shop", "umbrella"}
-				shot := shots[1].(map[string]any)
-				shot["continue_previous"], shot["match_previous"] = false, false
-				shot["continuity_state"] = map[string]any{"entry": "次日老周空手站立", "exit": "老周空手站立"}
-			})
-			for _, material := range removedProp[1]["material_ids"].([]any) {
-				if material == "umbrella" {
-					t.Fatal("explicitly absent prop was restored")
+			if botmodel.StoryboardUsesAudioFirst(spec.Key) {
+				for _, tc := range []struct {
+					name, connection string
+					req              map[string]any
+					modify           func([]any)
+				}{
+					{"continue", "continue", nil, func(raw []any) {
+						raw[1].(map[string]any)["continue_previous"] = true
+						raw[1].(map[string]any)["match_previous"] = false
+					}},
+					{"cut", "cut", map[string]any{"prompt": "第2镜切换机位"}, func(raw []any) {
+						raw[1].(map[string]any)["continue_previous"] = false
+						raw[1].(map[string]any)["match_previous"] = true
+					}},
+					{"new", "new", nil, func(raw []any) {
+						raw[1].(map[string]any)["continue_previous"] = false
+						raw[1].(map[string]any)["match_previous"] = false
+						raw[1].(map[string]any)["material_ids"] = []any{"owner", "street"}
+					}},
+				} {
+					rows := normalize(tc.req, tc.modify)
+					document := map[string]any{"work_type": spec.Key, "shots": []any{rows[0], rows[1]}}
+					plan, err := PlanStoryboardVideoFrames(document, "s2")
+					if err != nil || plan.Connection != tc.connection || (plan.PreviousID == "s1") != (tc.connection != "new") {
+						t.Fatalf("%s %s lost its frame dependency: %+v / %v", spec.Key, tc.name, plan, err)
+					}
 				}
 			}
-			if removedProp[1]["continuity_state"].(map[string]any)["entry"] != "次日老周空手站立" {
-				t.Fatal("reset state was overwritten by the previous shot")
+			// 明确要求换机位时保留新首帧提示词。
+			matched := normalize(map[string]any{"prompt": "第2镜切到特写"}, func(shots []any) {
+				shot := shots[1].(map[string]any)
+				shot["continue_previous"], shot["match_previous"] = false, true
+				shot["image_prompt"] = "手部特写，手指压住书页。"
+			})
+			if matched[1]["continue_previous"] != false || matched[1]["match_previous"] != true || matched[1]["start_framing"] != "手部特写，手指压住书页。" {
+				t.Fatalf("camera change lost its new framing: %+v", matched[1])
 			}
 		})
 	}
 }
 
-func TestStoryboardContinuityCameraRouteUsesSharedImageAcrossSpaces(t *testing.T) {
-	const path = "沿柜台右侧前移，跟着人物跨过打开的门，街景从门框之间逐步显露"
-	const motion = "沿前推的方向与速度继续跟随人物走出门"
-	const endpoint = "街边侧后中景，人物向右继续走"
-	const opening = "中景，人物从柜台右侧走向门口"
-	const staleOpening = "人物已经站在街上"
-	const previousMotion = "摄影机正在向门口匀速前推，人物右脚刚抬起"
-	const independentMotion = "街边机位向左拉开，人物已站稳"
-	items := storyboardContinuityTestShots(func(shots []any) {
-		prior := shots[2].(map[string]any)
-		prior["end_framing"] = opening
-		prior["handoff"] = map[string]any{"outgoing": previousMotion, "outgoing_motion": previousMotion}
-		shot := shots[3].(map[string]any)
-		shot["continue_previous"] = true
-		shot["start_framing"], shot["end_framing"] = staleOpening, endpoint
-		shot["handoff"] = map[string]any{"camera_path": path, "incoming": independentMotion}
-		shot["camera_instruction"], shot["video_prompt"] = motion, "人物走过门槛"
-		shot["shot_image_mode"] = botmodel.StoryboardShotImageFirstLast
-	})
-	types := map[string]string{"owner": "character", "guest": "character", "shop": "scene", "street": "scene"}
-	shots, err := normalizeStoryboardShots(items, types, nil, storyboardGenerationContract{
-		WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 15,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	arrival := shots[3].(map[string]any)
-	if arrival["continue_previous"] != true || arrival["start_framing"] != opening || arrival["end_framing"] != endpoint {
-		t.Fatalf("the route lost its actual opening or target framing: %+v", arrival)
-	}
-	if materials := arrival["material_ids"].([]any); len(materials) != 2 || materials[0] != "owner" || materials[1] != "street" {
-		t.Fatalf("continuation must not carry unrelated props, locations or people: %+v", materials)
-	}
-	document := map[string]any{"shots": shots}
-	video, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s4"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"firstFrame 是上一段视频实际末帧", previousMotion, motion, path} {
-		if !strings.Contains(video.Prompt, want) {
-			t.Fatalf("video model request lost %q: %s", want, video.Prompt)
-		}
-	}
-	if video.ReferenceMode != "frames" || strings.Contains(video.Prompt, endpoint) || strings.Contains(video.Prompt, staleOpening) || strings.Contains(video.Prompt, independentMotion) {
-		t.Fatalf("continued video must open with the prior segment’s framing and motion, not an independent opening: %s", video.Prompt)
-	}
-	end, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "s4", FrameRole: "end"})
-	if err != nil || !strings.Contains(end.Prompt, endpoint) || strings.Contains(end.Prompt, path) {
-		t.Fatalf("the end image should describe the destination without the camera path: %v %s", err, end.Prompt)
-	}
-
-	delete(mapField(items[3].(map[string]any), "handoff"), "camera_path")
-	shots, err = normalizeStoryboardShots(items, types, nil, storyboardGenerationContract{
-		WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 15,
-	})
-	if err != nil || shots[3].(map[string]any)["continue_previous"] != false {
-		t.Fatalf("different unconnected environments must get their own opening: %v %+v", err, shots)
-	}
-	if incoming := mapField(shots[3].(map[string]any), "handoff")["incoming"]; incoming != independentMotion {
-		t.Fatalf("an actual cut should keep its planned opening motion: %v", incoming)
-	}
-}
-
-func TestStoryboardContinuityAllWorkTypesUseShotPlanning(t *testing.T) {
+func TestStoryboardContinuityAllWorkTypesUseDirectContract(t *testing.T) {
 	for _, spec := range botmodel.StoryboardWorkTypeSpecs() {
-		input := map[string]any{"storyboard_work_type": spec.Key, botmodel.StoryboardMinShotDurationKey: botmodel.StoryboardDefaultMinShotDuration}
-		contract, err := storyboardGenerationContractForRequest(input, 0)
+		contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{
+			"storyboard_work_type": spec.Key, botmodel.StoryboardMinShotDurationKey: botmodel.StoryboardDefaultMinShotDuration,
+		}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		prompt, err := storyboardOutputPrompt(contract)
-		if err != nil {
-			t.Fatal(err)
+		if !contract.Strict || !strings.Contains(contract.Prompt, storyboardProfiles[spec.Key]) {
+			t.Fatalf("%s lost strict direct contract or profile", spec.Key)
 		}
-		for _, retired := range []string{"本次镜头衔接方式：接力", "之后每一段都设 continue_previous=true", "每场戏的第一段必须让这场戏里会出现的所有人物都在画内", "稍后才行动的人物先放在", "让主要人物的脸始终留在画内"} {
-			if strings.Contains(prompt, retired) {
-				t.Fatal("planning forced a global continuity mode or premature character appearance", spec.Key, retired)
-			}
+		if strings.Contains(contract.Prompt, "action_cues") || strings.Contains(contract.Prompt, "continuity_state") {
+			t.Fatalf("%s prompt leaked retired planning fields", spec.Key)
 		}
-		for _, required := range []string{"一条摄影路线", "handoff.camera_path", "每个接点只选一种", "人物按剧情时机入场", "视频末帧交接", "后段等待前段视频", "反打、跳时或独立空镜使用自己的首帧", "光照默认继承", "只有用户或剧情明确安排时间、天气、光源变化时才改变"} {
-			if !strings.Contains(prompt, required) {
-				t.Fatal("planning lost a shared continuity rule", spec.Key, required)
-			}
-		}
-		for _, retired := range []string{"不超过总镜头数的六分之一", "不超过约 90 度", "系统会自动把后一镜首帧接为前一镜尾帧", "换地点必须有人物的移动过程"} {
-			if strings.Contains(prompt, retired) {
-				t.Fatal("planning retained a forced creative rule", retired)
-			}
+		if !strings.Contains(contract.Prompt, "image_prompt") || !strings.Contains(contract.Prompt, "video_prompt") {
+			t.Fatalf("%s prompt missing direct shot instructions", spec.Key)
 		}
 	}
 }
 
 func TestStoryboardContinuityPreservesLongSpeechAndActualShotTotals(t *testing.T) {
 	text := "嘿，地球朋友！这里是山西大同的云冈石窟，一千五百多年前，人们就开始在山崖上雕刻佛像。"
-	shot := map[string]any{
-		"id": "s1", "duration": 5, "description": "展示石窟全景", "video_prompt": "镜头缓慢推进",
-		"material_ids": []any{}, "continuity_state": map[string]any{"facts": []any{}, "time_jump": ""},
-		"speech": []any{map[string]any{"id": "voice", "kind": "narration", "text": text, "start_time": 0.2}},
-	}
+	shot := continuityDirectShot("s1")
+	shot["duration"] = 5
+	shot["speech"] = []any{map[string]any{"id": "voice", "kind": "narration", "text": text, "start_time": 0.2, "end_time": 4.8}}
 	output, err := normalizeStoryboardOutput(map[string]any{"target_shot_count": 12, "target_duration": 60, "materials": []any{}, "shots": []any{shot}}, nil,
 		storyboardGenerationContract{WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 5, TargetDuration: 60, MinShotCount: 12, MaxShotCount: 30})
 	if err != nil {
@@ -622,7 +354,7 @@ func TestStoryboardContinuityTracksActionsAcrossCameraCuts(t *testing.T) {
 		}
 	}
 	trainCast := []any{"train", "actor"}
-	input := map[string]any{
+	output := map[string]any{
 		"aspect_ratio":    "9:16",
 		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
 		"materials": []any{
@@ -638,39 +370,8 @@ func TestStoryboardContinuityTracksActionsAcrossCameraCuts(t *testing.T) {
 			shot("settle", "站台中景", trainCast, fact("train", "滑门开启", "滑门关闭", "主角已在站台，滑门合拢")),
 		},
 	}
-	duration := storyboardGenerationContract{WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 5}
-	output, err := normalizeStoryboardOutput(input, nil, duration)
-	if err != nil {
+	if err := ResolveStoryboardContinuity(output); err != nil {
 		t.Fatal(err)
-	}
-	promptFor := func(item, kind, role string) string {
-		t.Helper()
-		projection, err := BuildStoryboardProductionPrompt(output, StoryboardProductionPromptRequest{ItemID: item, ItemType: kind, FrameRole: role, NativeAudio: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if projection.AspectRatio != "9:16" {
-			t.Fatalf("expected vertical shot, got %s", projection.AspectRatio)
-		}
-		return projection.Prompt
-	}
-	if directCut := promptFor("open", "shot_image", "start"); !strings.Contains(directCut, "主角："+seated) || !strings.Contains(directCut, "门边侧机位") {
-		t.Fatal("a camera cut must keep the end pose, not the old framing", directCut)
-	}
-	if offscreen := promptFor("reaction", "shot_image", "start"); strings.Contains(offscreen, "车厢：滑门") {
-		t.Fatal("offscreen facts must not put the door back in frame", offscreen)
-	}
-	if start := promptFor("rescue", "shot_image", "start"); !strings.Contains(start, "主角："+clasped) {
-		t.Fatal("rescue must start at the already clasped hand and the threshold", start)
-	}
-	if end := promptFor("rescue", "shot_image", "end"); !strings.Contains(end, "主角："+platform) || !strings.Contains(end, "车厢：滑门开启") || strings.Contains(end, "车厢内门槛前") {
-		t.Fatal("rescue must end with both characters out before any door closing", end)
-	}
-	if start := promptFor("settle", "shot_image", "start"); !strings.Contains(start, "主角："+platform) || strings.Contains(start, "车厢内门槛前") {
-		t.Fatal("the cut must inherit the platform state only", start)
-	}
-	if video := promptFor("rescue", "shot", ""); !strings.Contains(video, rescue) || strings.Contains(video, opening) || !strings.Contains(video, "不得先变再变回") {
-		t.Fatal("the video must play the crossing without replaying the opening", video)
 	}
 	shots := output["shots"].([]any)
 	crossing := mapField(shots[4].(map[string]any), "continuity_state")
@@ -746,116 +447,5 @@ func TestStoryboardContinuitySeamUsesOnlySafeCuts(t *testing.T) {
 	}
 	if _, _, err := validateStoryboardSeamReview(verdict("unobservable", "看不清道具", 0, 0), tail, head); err == nil {
 		t.Fatal("unobservable seams must never pass")
-	}
-}
-
-func TestStoryboardContinuityActionCutUsesSamePlannedInstant(t *testing.T) {
-	const plannedStart = "盒盖仍微开"
-	const newFraming = "右侧手部特写"
-	const previousExit = "右手仍按在关上的盒盖上"
-	const nextAction = "店主收手，抬眼看向门口。"
-	rows := storyboardContinuityTestShots(func(shots []any) {
-		for _, index := range []int{0, 2, 3} {
-			shot := shots[index].(map[string]any)
-			shot["continue_previous"], shot["match_previous"] = false, true
-			shot["handoff"] = map[string]any{"match_action": true, "incoming": plannedStart}
-		}
-		cut := shots[2].(map[string]any)
-		mapField(shots[1].(map[string]any), "continuity_state")["exit"] = previousExit
-		cut["camera_instruction"] = "固定机位从桌子右侧取景"
-		cut["start_framing"] = newFraming
-		cut["description"] = plannedStart + "，右手压下盒盖。"
-		cut["video_prompt"] = nextAction
-		cut["continuity_state"] = map[string]any{"entry": plannedStart, "exit": "右手从关上的盒盖抬起"}
-	})
-	types := map[string]string{"owner": "character", "guest": "character", "shop": "scene", "street": "scene"}
-	lookup := map[string]string{"owner": "owner", "guest": "guest", "shop": "shop", "street": "street"}
-	shots, err := normalizeStoryboardShots(rows, types, lookup, storyboardGenerationContract{WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, raw := range shots {
-		if marked := mapField(raw.(map[string]any), "handoff")["match_action"] == true; marked != (i == 2) {
-			t.Fatalf("shot %d got incorrect action-cut flag: %t", i+1, marked)
-		}
-	}
-	plan := map[string]any{"output_target": "final_video"}
-	doc := map[string]any{"shots": shots, "production_plan": plan}
-	if frames, err := PlanStoryboardVideoFrames(doc, "s2"); err != nil || frames.Mode != botmodel.StoryboardShotImageFirstFrame {
-		t.Fatalf("outgoing shot must keep its authored mode at the action cut: %+v, %v", frames, err)
-	}
-	if frames, err := PlanStoryboardVideoFrames(doc, "s3"); err != nil || frames.Mode != botmodel.StoryboardShotImageFirstFrame {
-		t.Fatalf("the following change of setting does not require a tail frame: %+v, %v", frames, err)
-	}
-	imageReq := StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "s3", ShotImageMode: "first_frame"}
-	image, err := BuildStoryboardProductionPrompt(doc, imageReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(image.Prompt, "参考图分工：图1是上一镜真实末帧") ||
-		!strings.Contains(image.Prompt, newFraming) || !strings.Contains(image.Prompt, previousExit) || strings.Contains(image.Prompt, plannedStart) {
-		t.Fatalf("new angle does not reframe the planned boundary state: %s", image.Prompt)
-	}
-	video, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s3", ShotImageMode: "first_frame"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if video.ReferenceMode != "frames" || !strings.HasPrefix(video.Prompt, "从本镜首帧承接姿态") ||
-		strings.Contains(video.Prompt, plannedStart) || strings.Contains(video.Prompt, "右手压下盒盖") ||
-		!strings.Contains(video.Prompt, nextAction) || !strings.Contains(video.Prompt, "右手从关上的盒盖抬起") {
-		t.Fatalf("video does not start at the new opening and advance: %+v", video)
-	}
-	plan["output_target"] = "shot_images"
-	preview, err := BuildStoryboardProductionPrompt(doc, imageReq)
-	if err != nil || preview.Prompt != image.Prompt {
-		t.Fatalf("image-only and video plans should use the same frame: %v %s", err, preview.Prompt)
-	}
-}
-
-func TestStoryboardContinuityCutDirectionsReachOnlyTheirOwnShot(t *testing.T) {
-	const sharedAction = "右手刚触到封面边缘"
-	const newSceneAction = "门外雨水从招牌流下"
-	rows := storyboardContinuityTestShots(func(shots []any) {
-		shots[1].(map[string]any)["handoff"] = map[string]any{"outgoing": sharedAction}
-		shots[2].(map[string]any)["continue_previous"] = false
-		shots[2].(map[string]any)["match_previous"] = true
-		shots[2].(map[string]any)["handoff"] = map[string]any{"incoming": sharedAction, "match_action": true}
-		shots[3].(map[string]any)["handoff"] = map[string]any{"incoming": newSceneAction, "outgoing": newSceneAction, "sound_cue": "门外雨声", "sound_lead_ms": 500}
-	})
-	types := map[string]string{"owner": "character", "guest": "character", "shop": "scene", "street": "scene"}
-	lookup := map[string]string{"owner": "owner", "guest": "guest", "shop": "shop", "street": "street"}
-	shots, err := normalizeStoryboardShots(rows, types, lookup, storyboardGenerationContract{WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, match := range []bool{true, false} {
-		row := rows[2].(map[string]any)
-		row["handoff"] = map[string]any{"match_action": match, "reaction_cut": true, "sound_cue": "雨声", "sound_lead_ms": 300}
-		normalized, err := normalizeStoryboardShots(rows, types, lookup, storyboardGenerationContract{WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 5})
-		if err != nil {
-			t.Fatal(err)
-		}
-		handoff := mapField(normalized[2].(map[string]any), "handoff")
-		if handoff["reaction_cut"] == true || handoff["sound_lead_ms"] != 300 {
-			t.Fatalf("shot normalization must preserve the explicit lead for later composition: %+v", handoff)
-		}
-	}
-	doc := map[string]any{"shots": shots, "work_type": "short"}
-	video, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s2", NativeAudio: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(video.Prompt, sharedAction) != 1 || strings.Contains(video.Prompt, newSceneAction) {
-		t.Fatalf("wrong outgoing action: %s", video.Prompt)
-	}
-	image, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "s3", FrameRole: "start"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(image.Prompt, sharedAction) || strings.Contains(image.Prompt, newSceneAction) {
-		t.Fatalf("static image received instructions for motion: %s", image.Prompt)
-	}
-	if got := mapField(shots[3].(map[string]any), "handoff")["sound_lead_ms"]; got != 500 {
-		t.Fatalf("lost authored sound lead: %v", got)
 	}
 }

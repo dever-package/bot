@@ -65,12 +65,10 @@ type adrEnvelopeFrame struct {
 }
 
 type adrCharSpan struct {
-	Char      rune
-	Start     float64
-	End       float64
-	WordID    int
-	WordStart float64
-	WordEnd   float64
+	Char   rune
+	Start  float64
+	End    float64
+	WordID int
 }
 
 type adrAnchorPair struct {
@@ -198,12 +196,10 @@ func adrExpandWhisperChars(tr WhisperTranscript) []adrCharSpan {
 		for i, r := range runes {
 			s := w.Start + float64(i)*per
 			chars = append(chars, adrCharSpan{
-				Char:      r,
-				Start:     s,
-				End:       s + per,
-				WordID:    wordID,
-				WordStart: w.Start,
-				WordEnd:   w.End,
+				Char:   r,
+				Start:  s,
+				End:    s + per,
+				WordID: wordID,
 			})
 		}
 		wordID++
@@ -690,10 +686,105 @@ func adrRefineTTSSlice(env []adrEnvelopeFrame, ttsChars []adrCharSpan, i0, i1 in
 	return math.Round(ts*1000) / 1000, math.Round(te*1000) / 1000
 }
 
-// AlignDialogueClipADR separates the original actor's voice via HDemucs, preserves all
-// original scene sound effects and room ambience via secondary STFT spectral masking,
-// and aligns dubbed dialogue clause-by-clause onto the original performance's onset and
-// pauses without forced speed distortion.
+func adrDialogueIslands(dur float64, env []adrEnvelopeFrame, threshold float64) [][2]float64 {
+	return adrFindSpeechIslands(dur, env, float64(adrEnvelopeStepMS)/1000, threshold, 0.11, 0.12)
+}
+
+// Only use a verbatim, whole-word match to exclude sounds transcribed outside
+// the line (e.g. laughter). An uncertain transcript must not cost a syllable.
+func adrDialogueSpan(chars []adrCharSpan, line []rune) []adrCharSpan {
+	if len(line) == 0 || len(line) >= len(chars) {
+		return chars
+	}
+	match := -1
+	for i := 0; i+len(line) <= len(chars); i++ {
+		end := i + len(line)
+		if i > 0 && chars[i-1].WordID == chars[i].WordID || end < len(chars) && chars[end-1].WordID == chars[end].WordID {
+			continue
+		}
+		j := 0
+		for j < len(line) && chars[i+j].Char == line[j] {
+			j++
+		}
+		if j == len(line) {
+			if match >= 0 {
+				return chars
+			}
+			match = i
+		}
+	}
+	if match < 0 {
+		return chars
+	}
+	return chars[match : match+len(line)]
+}
+
+// Whisper can include the breath in the following word. Require actual sound
+// on each side of the gap, within the two adjacent words.
+func adrPauseAt(islands [][2]float64, left, right adrCharSpan) (float64, float64, bool) {
+	if left.WordID != right.WordID {
+		for i := 1; i < len(islands); i++ {
+			before, after := islands[i-1], islands[i]
+			if before[0] < left.End && before[1] > left.Start && after[0] < right.End && after[1] > right.Start {
+				return before[1], after[0], true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// Preserve the full take unless both recordings pause at the same authored
+// boundary. Never assign leftover audio events a share of the spoken text.
+func adrDialogueClauses(text string, muse, tts []adrCharSpan, museIslands [][2]float64, ttsEnv []adrEnvelopeFrame, ttsDur float64) []ADRClause {
+	museStart, museEnd := museIslands[0][0], museIslands[len(museIslands)-1][1]
+	ts, te := adrRefineTTSSlice(ttsEnv, tts, 0, len(tts)-1, ttsDur)
+	mr, tr := make([]rune, len(muse)), make([]rune, len(tts))
+	for i, c := range muse {
+		mr[i] = c.Char
+	}
+	for i, c := range tts {
+		tr[i] = c.Char
+	}
+	var clauses []ADRClause
+	start := 0
+	appendClause := func(mEnd, tEnd float64, mi, ti int) {
+		clauses = append(clauses, ADRClause{
+			Index: len(clauses), MuseStart: museStart, MuseEnd: mEnd, ADRStart: museStart,
+			TTSStart: ts, TTSEnd: tEnd, WhisperMuse: string(mr[start:mi]), WhisperTTS: string(tr[start:ti]),
+		})
+	}
+	if len(museIslands) > 1 && slices.Equal(mr, tr) && slices.Equal(mr, adrStripPunctRunes(text)) {
+		var ttsIslands [][2]float64
+		pos := 0
+		for _, r := range text {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				pos++
+				continue
+			}
+			if pos <= start || pos == len(mr) || !strings.ContainsRune("，,。！？；：、.!?;:\n", r) {
+				continue
+			}
+			mEnd, mNext, ok := adrPauseAt(museIslands, muse[pos-1], muse[pos])
+			if !ok || mEnd <= museStart || mNext >= museEnd {
+				continue
+			}
+			if ttsIslands == nil {
+				ttsIslands = adrDialogueIslands(ttsDur, ttsEnv, -38)
+			}
+			tEnd, tNext, ok := adrPauseAt(ttsIslands, tts[pos-1], tts[pos])
+			if !ok || tEnd <= ts || tNext >= te || museStart+(tEnd-ts) > mNext {
+				continue
+			}
+			appendClause(mEnd, tEnd, pos, pos)
+			start, museStart, ts = pos, mNext, tNext
+		}
+	}
+	appendClause(museEnd, te, len(mr), len(tr))
+	return clauses
+}
+
+// AlignDialogueClipADR replaces the spoken line at its original onset and
+// preserves the scene audio outside the dialogue window.
 func AlignDialogueClipADR(
 	ctx context.Context,
 	museClipPath string,
@@ -764,8 +855,8 @@ func AlignDialogueClipADR(
 		return FFmpegADRResult{}, fmt.Errorf("Whisper 未检测到足够对齐字词 (tts=%d, muse=%d)", len(ttsChars), len(museChars))
 	}
 
-	// 1. Detect Muse's real vocal speech islands on the clean HDemucs vocal stem.
-	rawMuseIslands := adrFindSpeechIslands(museDur, museEnv, float64(adrEnvelopeStepMS)/1000.0, museThresh, 0.11, 0.12)
+	museChars = adrDialogueSpan(museChars, adrStripPunctRunes(lineTextHint))
+	rawMuseIslands := adrDialogueIslands(museDur, museEnv, museThresh)
 	speechStartBound := math.Max(0, museChars[0].Start-0.15)
 	speechEndBound := math.Min(clipDur, museChars[len(museChars)-1].End+0.18)
 	var museIslands [][2]float64
@@ -781,262 +872,7 @@ func AlignDialogueClipADR(
 		}}
 	}
 
-	// Group Muse characters by atomic Whisper word so multi-char words never split across islands
-	var wordGroups [][]int
-	for ci, c := range museChars {
-		if len(wordGroups) > 0 && museChars[wordGroups[len(wordGroups)-1][0]].WordID == c.WordID {
-			wordGroups[len(wordGroups)-1] = append(wordGroups[len(wordGroups)-1], ci)
-		} else {
-			wordGroups = append(wordGroups, []int{ci})
-		}
-	}
-
-	islandMuseChars := make([][]int, len(museIslands))
-	for _, grp := range wordGroups {
-		ws := museChars[grp[0]].WordStart
-		we := museChars[grp[len(grp)-1]].WordEnd
-		wMid := (ws + we) * 0.5
-		bestK := 0
-		bestScore := -1.0
-		bestNegDist := -1e9
-		for k, isl := range museIslands {
-			lo := math.Max(ws, isl[0])
-			hi := math.Min(we, isl[1])
-			ov := 0.0
-			if hi > lo {
-				activeOv := 0.0
-				for _, f := range museEnv {
-					if f.Time >= lo && f.Time <= hi && f.DB >= museThresh {
-						activeOv += 0.02
-					}
-				}
-				ov = activeOv + (hi-lo)*0.1
-			}
-			dist := 0.0
-			if wMid < isl[0] {
-				dist = isl[0] - wMid
-			} else if wMid > isl[1] {
-				dist = wMid - isl[1]
-			}
-			endIn := 0.0
-			if we >= isl[0] && we <= isl[1]+0.04 {
-				endIn = 1.0
-			}
-			score := ov + endIn*0.06
-			if score > bestScore || (score == bestScore && -dist > bestNegDist) {
-				bestScore = score
-				bestNegDist = -dist
-				bestK = k
-			}
-		}
-		islandMuseChars[bestK] = append(islandMuseChars[bestK], grp...)
-	}
-
-	type activeIsland struct {
-		mStart, mEnd float64
-		j0, j1       int
-	}
-	var active []activeIsland
-	for idx, isl := range museIslands {
-		idxs := islandMuseChars[idx]
-		if len(idxs) == 0 {
-			continue
-		}
-		active = append(active, activeIsland{
-			mStart: isl[0],
-			mEnd:   math.Min(clipDur, isl[1]),
-			j0:     idxs[0],
-			j1:     idxs[len(idxs)-1],
-		})
-	}
-	if len(active) == 0 {
-		active = []activeIsland{{
-			mStart: museIslands[0][0],
-			mEnd:   math.Min(clipDur, museIslands[len(museIslands)-1][1]),
-			j0:     0,
-			j1:     len(museChars) - 1,
-		}}
-	}
-
-	// Split clauses along authored punctuation boundaries when a single acoustic island
-	// spans two distinct clauses (e.g. a brief comma breath <110ms), so every clause
-	// aligns to the actor's real onset without altering voice speed.
-	if hintSplits := adrPunctuationSplitIndices(lineTextHint, museChars); len(hintSplits) > 0 {
-		var punctActive []activeIsland
-		for _, isl := range active {
-			cur := isl
-			for _, splitJ := range hintSplits {
-				if splitJ < cur.j0+2 || splitJ > cur.j1-3 {
-					continue
-				}
-				if museChars[splitJ].WordID == museChars[splitJ+1].WordID {
-					continue
-				}
-				splitT := (museChars[splitJ].End + museChars[splitJ+1].Start) * 0.5
-				bestT := splitT
-				bestDB := 1e9
-				for _, f := range museEnv {
-					if f.Time >= splitT-0.08 && f.Time <= splitT+0.08 && f.DB < bestDB {
-						bestDB = f.DB
-						bestT = f.Time
-					}
-				}
-				bestT = math.Round(bestT*1000) / 1000
-				nextOnset := math.Round(math.Max(bestT, museChars[splitJ+1].Start-0.02)*1000) / 1000
-				if bestT-cur.mStart < 0.45 || cur.mEnd-nextOnset < 0.45 {
-					continue
-				}
-				punctActive = append(punctActive, activeIsland{
-					mStart: cur.mStart, mEnd: bestT, j0: cur.j0, j1: splitJ,
-				})
-				cur = activeIsland{
-					mStart: nextOnset, mEnd: cur.mEnd, j0: splitJ + 1, j1: cur.j1,
-				}
-			}
-			punctActive = append(punctActive, cur)
-		}
-		active = punctActive
-	}
-
-	// Only split truly long unbroken monologues (>=12 chars, >=2.60s) on a deep internal
-	// breath/energy valley where both halves are >=0.95s. Normal 1-2.5s clauses must stay
-	// intact so stop-consonant dips never chop a phrase into tiny <0.8s fragments that force
-	// jarring mid-clause speed jumps or false tempo failures.
-	var refinedActive []activeIsland
-	for _, isl := range active {
-		refinedActive = append(refinedActive, isl)
-		if isl.j1-isl.j0+1 < 12 || isl.mEnd-isl.mStart < 2.60 {
-			continue
-		}
-		peakDB := -90.0
-		for _, f := range museEnv {
-			if f.Time >= isl.mStart && f.Time <= isl.mEnd && f.DB > peakDB {
-				peakDB = f.DB
-			}
-		}
-		midLo := isl.mStart + (isl.mEnd-isl.mStart)*0.30
-		midHi := isl.mStart + (isl.mEnd-isl.mStart)*0.70
-		bestSplitJ := -1
-		bestSplitT := 0.0
-		bestDipDB := 0.0
-		for j := isl.j0 + 3; j <= isl.j1-3; j++ {
-			if museChars[j].WordID == museChars[j+1].WordID {
-				continue
-			}
-			bt := (museChars[j].End + museChars[j+1].Start) * 0.5
-			if bt < midLo || bt > midHi {
-				continue
-			}
-			minDB := 0.0
-			minT := bt
-			found := false
-			for _, f := range museEnv {
-				if f.Time < bt-0.06 || f.Time > bt+0.06 {
-					continue
-				}
-				if !found || f.DB < minDB {
-					minDB = f.DB
-					minT = f.Time
-					found = true
-				}
-			}
-			if found && minDB <= peakDB-10.0 && minDB <= -28.0 && (bestSplitJ < 0 || minDB < bestDipDB) {
-				bestSplitJ = j
-				bestSplitT = math.Round(minT*1000) / 1000
-				bestDipDB = minDB
-			}
-		}
-		if bestSplitJ >= 0 && bestSplitT-isl.mStart >= 0.95 && isl.mEnd-bestSplitT >= 0.95 {
-			refinedActive = refinedActive[:len(refinedActive)-1]
-			refinedActive = append(refinedActive,
-				activeIsland{mStart: isl.mStart, mEnd: bestSplitT, j0: isl.j0, j1: bestSplitJ},
-				activeIsland{mStart: bestSplitT, mEnd: isl.mEnd, j0: bestSplitJ + 1, j1: isl.j1},
-			)
-		}
-	}
-	active = refinedActive
-
-	// 2. Monotonic mapping from Muse chars -> Qwen TTS chars
-	ttsRunes := make([]rune, len(ttsChars))
-	for i, c := range ttsChars {
-		ttsRunes[i] = c.Char
-	}
-	museRunes := make([]rune, len(museChars))
-	for i, c := range museChars {
-		museRunes[i] = c.Char
-	}
-	anchorsM2T := adrComputeLCSAnchors(museRunes, ttsRunes)
-
-	clauses := make([]ADRClause, 0, len(active))
-	prevI1 := -1
-	nActive := len(active)
-	for idx, isl := range active {
-		i0 := 0
-		if idx > 0 {
-			i0 = min(len(ttsChars)-1, prevI1+1)
-		}
-		var i1 int
-		if idx == nActive-1 {
-			i1 = len(ttsChars) - 1
-		} else {
-			mappedI1 := adrMapIndex(isl.j1, len(museChars), len(ttsChars), anchorsM2T)
-			if mappedI1+1 < len(ttsChars) && ttsChars[mappedI1].WordID == ttsChars[mappedI1+1].WordID {
-				wFirst := mappedI1
-				for wFirst > i0 && ttsChars[wFirst-1].WordID == ttsChars[mappedI1].WordID {
-					wFirst--
-				}
-				if wFirst > i0 && (ttsChars[wFirst].Start-ttsChars[wFirst-1].End) >= 0.18 {
-					mappedI1 = wFirst - 1
-				}
-			}
-			for mappedI1 > i0 && (ttsChars[mappedI1].Start-ttsChars[mappedI1-1].End) >= 0.20 {
-				mappedI1--
-			}
-			maxAllowed := max(i0, len(ttsChars)-(nActive-idx))
-			i1 = max(i0, min(maxAllowed, mappedI1))
-		}
-		prevI1 = i1
-
-		ts, te := adrRefineTTSSlice(ttsEnv, ttsChars, i0, i1, ttsDur)
-		clauses = append(clauses, ADRClause{
-			Index:       idx,
-			TTSStart:    ts,
-			TTSEnd:      te,
-			MuseStart:   math.Round(isl.mStart*1000) / 1000,
-			MuseEnd:     math.Round(isl.mEnd*1000) / 1000,
-			ADRStart:    math.Round(isl.mStart*1000) / 1000,
-			WhisperTTS:  string(ttsRunes[i0 : i1+1]),
-			WhisperMuse: string(museRunes[isl.j0 : isl.j1+1]),
-		})
-	}
-
-	// Compact excess internal TTS pauses (>180ms below -38dB) down to a natural 100ms breath
-	// ONLY when a TTS clause is slower than Muse's continuous mouth-open window, preventing
-	// unnecessary tempo speedup or lip-sync drift.
-	clauseSources := make([]string, len(clauses))
-	clauseTrimmed := make([]bool, len(clauses))
-	for idx := range clauses {
-		c := &clauses[idx]
-		clauseSources[idx] = ttsLinePath
-		srcDur := c.TTSEnd - c.TTSStart
-		museDur := c.MuseEnd - c.MuseStart
-		if museDur > 0.25 && srcDur > museDur*1.12 && adrHasInternalPause(ttsEnv, c.TTSStart, c.TTSEnd, -38.0, 0.18) {
-			compacted := filepath.Join(workDir, fmt.Sprintf("%s_compact_%d.wav", prefix, idx+1))
-			af := fmt.Sprintf(
-				"atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS,silenceremove=stop_periods=-1:stop_duration=0.10:stop_threshold=-38dB",
-				c.TTSStart, c.TTSEnd,
-			)
-			if err := runADRFFmpeg(ctx, "-y", "-v", "error", "-i", ttsLinePath, "-af", af, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", compacted); err == nil {
-				if compDur, _, envErr := adrSpeechEnvelope(ctx, compacted, adrEnvelopeStepMS); envErr == nil && compDur >= 0.15 && compDur < srcDur-0.08 {
-					clauseSources[idx] = compacted
-					clauseTrimmed[idx] = true
-					c.TTSStart = 0
-					c.TTSEnd = math.Round(compDur*1000) / 1000
-				}
-			}
-		}
-	}
-
+	clauses := adrDialogueClauses(lineTextHint, museChars, ttsChars, museIslands, ttsEnv, ttsDur)
 	if err := fitADRClauseTiming(clauses, clipDur); err != nil {
 		return FFmpegADRResult{}, err
 	}
@@ -1060,19 +896,11 @@ func AlignDialogueClipADR(
 		if math.Abs(c.Atempo-1.0) > 0.005 {
 			tempoFilter = fmt.Sprintf("atempo=%.4f,", c.Atempo)
 		}
-		var af string
-		if clauseTrimmed[idx] {
-			af = fmt.Sprintf(
-				"%satrim=0:%.3f,asetpts=PTS-STARTPTS,highpass=f=80,afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f,aresample=48000",
-				tempoFilter, actualDur, fadeIn, fadeOutSt, fadeOutD,
-			)
-		} else {
-			af = fmt.Sprintf(
-				"atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS,%satrim=0:%.3f,asetpts=PTS-STARTPTS,highpass=f=80,afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f,aresample=48000",
-				c.TTSStart, c.TTSEnd, tempoFilter, actualDur, fadeIn, fadeOutSt, fadeOutD,
-			)
-		}
-		if err := runADRFFmpeg(ctx, "-y", "-v", "error", "-i", clauseSources[idx], "-af", af, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", part); err != nil {
+		af := fmt.Sprintf(
+			"atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS,%satrim=0:%.3f,asetpts=PTS-STARTPTS,highpass=f=80,afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f,aresample=48000",
+			c.TTSStart, c.TTSEnd, tempoFilter, actualDur, fadeIn, fadeOutSt, fadeOutD,
+		)
+		if err := runADRFFmpeg(ctx, "-y", "-v", "error", "-i", ttsLinePath, "-af", af, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", part); err != nil {
 			return FFmpegADRResult{}, err
 		}
 		delayMS := int(math.Round(c.ADRStart * 1000))
@@ -1100,16 +928,8 @@ func AlignDialogueClipADR(
 	// Build the vocal-replaced background bed: keep non-dialogue intervals bit-for-bit
 	// identical to the original shot, suppress original speech inside [speechStart, speechEnd]
 	// using the HDemucs stem + secondary STFT mask, and smoothly restore speech-window room tone.
-	speechStart := clauses[0].MuseStart
-	speechEnd := clauses[len(clauses)-1].MuseEnd
-	if len(museIslands) > 0 {
-		speechStart = math.Min(speechStart, museIslands[0][0])
-		speechEnd = math.Max(speechEnd, museIslands[len(museIslands)-1][1])
-	}
-	if len(museChars) > 0 {
-		speechStart = math.Min(speechStart, museChars[0].Start)
-		speechEnd = math.Max(speechEnd, museChars[len(museChars)-1].End)
-	}
+	speechStart := math.Min(clauses[0].MuseStart, museChars[0].Start)
+	speechEnd := math.Max(clauses[len(clauses)-1].MuseEnd, museChars[len(museChars)-1].End)
 	speechStart = math.Max(0, math.Round((speechStart-0.10)*1000)/1000)
 	speechEnd = math.Min(clipDur, math.Round((speechEnd+0.12)*1000)/1000)
 
@@ -1528,70 +1348,6 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return os.WriteFile(dst, data, 0o600)
-}
-
-func adrHasInternalPause(env []adrEnvelopeFrame, start, end, threshDB, minPauseS float64) bool {
-	if len(env) == 0 || end <= start+minPauseS+0.12 {
-		return false
-	}
-	inSpeech := false
-	pauseStart := -1.0
-	for _, f := range env {
-		if f.Time < start+0.04 || f.Time > end-0.04 {
-			continue
-		}
-		if f.DB >= threshDB {
-			if inSpeech && pauseStart >= 0 && f.Time-pauseStart >= minPauseS {
-				return true
-			}
-			inSpeech = true
-			pauseStart = -1.0
-		} else if inSpeech && pauseStart < 0 {
-			pauseStart = f.Time
-		}
-	}
-	return false
-}
-
-func adrPunctuationSplitIndices(lineTextHint string, museChars []adrCharSpan) []int {
-	if strings.TrimSpace(lineTextHint) == "" || len(museChars) < 6 {
-		return nil
-	}
-	var hintRunes []rune
-	var boundaryAfter []int
-	for _, r := range lineTextHint {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			hintRunes = append(hintRunes, unicode.ToLower(r))
-		} else if strings.ContainsRune("，,。！？；：、!?;", r) && len(hintRunes) > 0 {
-			lastIdx := len(hintRunes) - 1
-			if len(boundaryAfter) == 0 || boundaryAfter[len(boundaryAfter)-1] != lastIdx {
-				boundaryAfter = append(boundaryAfter, lastIdx)
-			}
-		}
-	}
-	if len(hintRunes) < 6 || len(boundaryAfter) == 0 {
-		return nil
-	}
-	// Drop terminal punctuation at the very end of the line.
-	if boundaryAfter[len(boundaryAfter)-1] >= len(hintRunes)-1 {
-		boundaryAfter = boundaryAfter[:len(boundaryAfter)-1]
-	}
-	if len(boundaryAfter) == 0 {
-		return nil
-	}
-	museRunes := make([]rune, len(museChars))
-	for i, c := range museChars {
-		museRunes[i] = c.Char
-	}
-	anchors := adrComputeLCSAnchors(hintRunes, museRunes)
-	var out []int
-	for _, b := range boundaryAfter {
-		j := adrMapIndex(b, len(hintRunes), len(museChars), anchors)
-		if j >= 2 && j < len(museChars)-2 && (len(out) == 0 || j > out[len(out)-1]) {
-			out = append(out, j)
-		}
-	}
-	return out
 }
 
 // fitADRClauseTiming aligns each clause to the original actor's clause onset at natural
