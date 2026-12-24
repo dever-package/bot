@@ -286,6 +286,7 @@ export type StoryboardShot = Record<string, unknown> & {
   prompt_overrides?: Partial<Record<StoryboardPromptPart, string>>;
   frame_plan?: {connection: "new"|"continue"|"cut"; previous_id:string; camera_anchor_shot_id?:string; start_material_ids:string[]; mode:string};
   opening_hidden_props?:string[];
+  entering_material_ids?: string[];
   material_ids: string[];
   reference_keys: string[];
   shot_image_mode: StoryboardShotImageMode;

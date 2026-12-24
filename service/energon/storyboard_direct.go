@@ -96,46 +96,55 @@ func storyboardDirectPrompt(c storyboardGenerationContract, request map[string]a
 	if profile == "" {
 		return "", fmt.Errorf("作品类型缺少创作规则")
 	}
-	prompt := "你是导演。忠实保留输入中的事实、人物、原文、台词与停顿。一句话创意自行补足可拍的情境与必要细节。" + profile
+	prompt := "你是导演。保留原文事实、人物、台词与停顿，简略创意只补必要情境。" + profile
 	prompt += `
-先按整场戏安排人物动机、动作和回应，再按实际进度分镜。一个动作可以跨镜延续，不为凑时长重复起手、停住摆拍或每镜都加转折。保留有剧情作用的停顿和速度变化。
-按用户意图、共用设定和参考素材统一画风。先确定谁从哪里拍，首帧和视频视角一致。仅明确手持自拍时用一臂距离的手机前摄视角，持机侧前臂自然出画，手机本身不入画，机位随持机人运动。material_ids 不引用本镜仅用于拍摄的画外设备，镜中反射或他拍可见时才作为道具引用。旁观机位按人物关系安排视线，不让演员无故看镜头。
-image_prompt 只写首帧可见的构图、光色、站位、朝向和姿态。新起动作优先选重心自然、能顺势发力的前一刻，避免悬空定格在动作顶点。指定姿态照原意。沿用原图或真实末帧时可留空，从已有姿态和动作进度接演。
-景别以拍清关键动作和接触部位为准，跑动留出前方空间，脚部动作须看得见脚。对坐交谈写清面对面或斜对坐的方位和视线，并行、追逐按实际动线。交代必要的遮挡、道具尺度与归属，交接后保持一致。
-video_prompt 从首帧之后的变化写起。互动写清谁先做什么、对方受到什么影响后如何回应，表情随事件变化。日常动作默认自然实时速度，保留惯性和重心转移。运镜速度与人物速度分开，慢推不等于慢动作。明确指定的慢动作、卡点或静止按要求拍。构图够用就保持机位。两段按需简写，直接供模型生成，不重复外貌设定，不生成画面文字、字幕或水印。
+先在 storyline 按原序排整场。依原文和人物关系定基调，亲近的人一出场就熟络自在，原有隔阂照演。双方各有主动，一方的回应改变另一方的下一步。用表情、动作和回应传情。独处回应眼前事物，空镜留空。
+分别安排走位和机位。先让人物走得通，再选能看清过程的位置。穿越边界写谁让路、谁先过、谁跟进，镜头从哪侧跟到哪侧。交接拍清接触与松手，交接后保持归属。对坐交代相对方位，追逐并行留足前路，脚部动作露脚。按真实尺度取景，够用就稳住。
+再按自然实时速度分到各镜 events，把每个人的动作拍到指定位置、姿态和结果。用户指定的镜次、动作顺序和终点姿态照办。留足行动时间，只做必要过渡，通道让开后保持畅通。短动作做完接着演，长动作可跨镜。尊重原定停顿、慢动作、静止和卡点。
+用户明确要求的动作从发生前拍起。首个事件先定 take，从发起者一侧看清发起者与作用对象。起拍和接点都要看得见下一步所需的通道或接触处。遮挡解除后才露出另一侧。material_ids 列全镜素材，后来入画者随动作带出辨识特征。
+按指定视角拍。旁观机位按人物关系安排视线。仅明确手持自拍用一臂距离前摄随人移动，持机前臂出画，画外设备不进 material_ids。保留现场声，省去画面文字、字幕和水印。
 `
 	if storyboardRequiresIndependentShots(c.WorkType) {
-		prompt += "混剪采用独立快切（continue_previous=false，match_previous=false）。"
+		prompt += "混剪独立快切，continue_previous 和 match_previous 均为 false。"
 	} else {
-		prompt += "同场默认沿真实末帧连续拍摄，仅 continue_previous=true。只在换场、跳时或明确要求时切镜。同场换机位仅 match_previous=true，新首帧紧承上一镜站位、视线、动作进度与道具状态，双人对话保留对方前景参照。首镜和换场均为 false。"
+		prompt += "同场默认沿真实末帧续拍，连续穿行相邻区域仍属同场，continue_previous=true。接住情绪、动作进度和运镜方向速度。仅换场、跳时或明确要求才切镜。同场换机位仅 match_previous=true，匹配站位、视线、动作与道具，双人对话留对方前景。首镜和换场两项均为 false。"
 	}
-	prompt += "同机位复用 camera_setup_id。单镜只绑定一个主场景素材。"
+	prompt += "同机位复用 camera_setup_id，连通区域共用一个主场景。整段路线跨区域就选同侧跟拍，依整场走位定机位。用户指定的拍法优先。"
 	if c.WorkType == botmodel.StoryboardWorkTypeMV {
-		prompt += "video_prompt 不写对白。" + storyboardLyricsRules
+		prompt += "events 不写对白。" + storyboardLyricsRules
 	} else {
-		prompt += "speech 按发声顺序、镜内秒数记录全部原词，不截断台词。narration 只用 kind=narration，人物闭嘴表演。每镜最多一名出镜发言人且不超过10秒。换人接话时沿动作续拍，听者用动作回应。出镜说话时让脸和口型清晰，优先中近景、四分之三脸或过肩借位。video_prompt 可写现场声。按 speech 顺序把每句对白放在引发它的动作旁，写清说话人、语气与说完闭嘴，不写起口秒数。"
+		if c.WorkType == botmodel.StoryboardWorkTypeShort || c.WorkType == botmodel.StoryboardWorkTypeDrama {
+			prompt += "只给梗概时，生活交流创作贴合关系的简短对白，边行动边接话。有原词照演，指定无对白、默戏和空镜留空。"
+		}
+		prompt += "对白原句随触发动作写进 action，speech 按顺序记原词和镜内秒数。每镜最多一名出镜发言人且不超过10秒，走动时保留前路，静态对话用中近景拍清脸和口型。换人续拍，听者回应。旁白用 kind=narration，人物闭嘴。"
 	}
 	prompt += storyboardVoiceModeRule(c) + "默认画幅" + botmodel.StoryboardDefaultAspectRatio(c.WorkType) + "。"
-	prompt += "逐镜选择 internal_cut。普通镜填 none，镜内连贯不切镜。变装转场镜填 transform，写清起手、遮挡硬切和揭晓动作，end_framing 写变装后的定妆尾帧，禁止渐变融化。仅需镜内卡点快切时填 beat_cut，写清重拍对应的动作与机位变化。其余镜头 end_framing 留空。遵守一镜到底和禁止切镜要求。变装和混剪优先复用可直接起拍的实拍图。用原图起手时填 keyframe_mode=ref_image 和对应 reference_keys，其余用 ai_image。"
+	if storyboardCutPolicy(c, request).forbidden {
+		prompt += "不切镜，internal_cut=none。"
+	} else {
+		prompt += "internal_cut 默认 none 不切镜。变装转场用 transform，起手、全遮挡硬切、揭晓，禁止渐变融化。镜内卡点快切用 beat_cut，写重拍动作和机位变化。transform 末项事件的 after 写揭晓后的定妆画面。"
+	}
+	prompt += "仅定身份的参考图归角色，镜头用 ai_image。仅要求从原图直接起拍时用 ref_image 并填镜头 reference_keys，变装与混剪优先。"
 	if c.canUseNativeMusic(request) {
-		prompt += "单段无台词变装或卡点作品优先在允许时长内一次完成，没有主音轨时默认用 native 原生节奏纯音乐，speech 留空，不添加解说、痛点或推销。要求无配乐则用 off。"
+		prompt += "无台词变装或卡点尽量单段完成，单段默认 native 节奏纯音乐，禁配乐用 off，speech 留空，不加推销。"
 	}
-	prompt += "video_prompt 不另写配乐。已有主音轨按其节奏编排，多段作品仅在全片合成时统一配乐。"
-	if settingVoiceMode := strings.ToLower(requiredString(request, "storyboard_setting_voice_mode")); c.WorkType != botmodel.StoryboardWorkTypeMV && botmodel.IsStoryboardVoiceMode(settingVoiceMode) {
-		prompt += fmt.Sprintf("当前共用设定默认配音方式为 %s，除非本条输入明确切换，否则 production_plan.voice_mode 填 %s。", settingVoiceMode, settingVoiceMode)
-		if botmodel.StoryboardVoiceModeUsesExternalTTS(settingVoiceMode) {
-			prompt += "独立配音模式下，新建角色的 voice 留空或填系统配音音色名称，不写自然语言声线描述。"
-		}
-	}
-	if len(c.VoiceOptions) > 0 && c.WorkType != botmodel.StoryboardWorkTypeMV {
-		effectiveVoice := strings.ToLower(requiredString(request, "storyboard_setting_voice_mode"))
-		if !botmodel.IsStoryboardVoiceMode(effectiveVoice) {
-			effectiveVoice = c.defaultVoiceMode()
-		}
-		if botmodel.StoryboardVoiceModeUsesExternalTTS(effectiveVoice) {
-			prompt += "旁白 narrator_voice 与需要外配的角色 voice 必须从系统可用音色枚举中挑选最贴合题材和人物气质的准确名称（不得自编自然语言声线描述），无旁白或非角色留空。"
+	prompt += "按主音轨节奏编排，多段统一配乐，events 不写配乐。"
+	if c.WorkType != botmodel.StoryboardWorkTypeMV {
+		voice := strings.ToLower(requiredString(request, "storyboard_setting_voice_mode"))
+		if botmodel.IsStoryboardVoiceMode(voice) {
+			prompt += "共用设定默认 voice_mode=" + voice + "，用户明确切换时除外。"
+			if botmodel.StoryboardVoiceModeUsesExternalTTS(voice) && len(c.VoiceOptions) == 0 {
+				prompt += "新角色 voice 留空或填系统音色名。"
+			}
 		} else {
-			prompt += "若有旁白，narrator_voice 必须从系统可用音色枚举中挑选准确名称，无旁白留空。"
+			voice = c.defaultVoiceMode()
+		}
+		if len(c.VoiceOptions) > 0 {
+			if botmodel.StoryboardVoiceModeUsesExternalTTS(voice) {
+				prompt += "narrator_voice 和外配角色 voice 按题材与人物选系统音色枚举值，无旁白或非角色留空。"
+			} else {
+				prompt += "narrator_voice 选系统音色枚举值，无旁白留空。"
+			}
 		}
 	}
 	prompt += fmt.Sprintf("每镜 duration 为 %d–%d 秒整数。", c.MinShotDuration, c.MaxShotDuration)
@@ -181,14 +190,32 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 		duration["enum"] = c.DurationOptions
 	}
 	speech := map[string]any{"id": text, "kind": enum("dialogue", "narration"), "character_id": text, "speaker_mode": enum("visible", "offscreen"), "offscreen_speaker": text, "text": text, "start_time": seconds, "end_time": seconds}
-	shot := map[string]any{"id": text, "beat": text, "duration": duration, "camera_setup_id": text, "match_previous": flag, "continue_previous": flag, "material_ids": array(text), "image_prompt": text, "video_prompt": text}
+	event := map[string]any{
+		"after":  map[string]any{"type": "string", "description": "动作落点，接上句只补新位置、朝向或持物。已写完整时直接摘用原句结尾，不复述。"},
+		"at":     map[string]any{"type": "number", "minimum": 0, "description": "本镜起始秒数，从0递增，小于本镜 duration。"},
+		"action": map[string]any{"type": "string", "description": "人物行动与回应，台词随动作。一个动作只写一次，已发生的不重演。特殊运镜只写当下变化。"},
+	}
+	visibleAtStart := array(text)
+	visibleAtStart["description"] = "只列从机位能看见的素材 ID，含可见环境。排除被挡住和稍后才出现的主体。"
+	take := object(map[string]any{
+		"opening_space":       map[string]any{"type": "string", "minLength": 1, "description": "从发起者所在一侧拍空景。写可见边界、前路和物体初态，按后续动作定景别和光色，不写人。"},
+		"visible_at_start":    visibleAtStart,
+		"camera_path":         enum("侧后方同侧跟拍，人物停下时稳住", "侧前方同侧退拍，人物停下时稳住", "同侧平行跟拍，人物停下时稳住", "构图够用时稳住，人物走出取景范围时同侧跟进", ""),
+		"before_first_action": map[string]any{"type": "string", "minLength": 1, "description": "首帧与动作的共同起点。只摆 visible_at_start 中的主体，写朝向、姿态、持物，画外的人名不写。空镜写景物初态。"},
+	})
+	mapField(mapField(take, "properties"), "camera_path")["description"] = "整次拍摄共用。按全程走位选择。指定固定机位、特殊运镜或自拍时，本字段留空，拍法写在 action 内。"
+	take["required"] = []any{"opening_space", "visible_at_start", "before_first_action", "camera_path"}
+	event["take"] = map[string]any{"type": "array", "maxItems": 1, "items": take, "description": "全片开场、换场或切机位的第一项事件填一幅完整起拍画面，取景与初态必填。后续动作和末帧续拍填空数组。"}
+	shot := map[string]any{
+		"id": text, "duration": duration, "camera_setup_id": text,
+		"match_previous": flag, "continue_previous": flag, "material_ids": array(text),
+	}
 	if isMV {
 		shot["lyric_line_indexes"] = array(map[string]any{"type": "integer", "minimum": 1})
 	}
 	shot["reference_keys"] = array(text)
 	shot["keyframe_mode"] = enum("ai_image", "ref_image")
 	shot["internal_cut"] = enum("none", storyboardTransform, storyboardBeatCut)
-	shot["end_framing"] = text
 	narratorVoiceSchema := text
 	if !isMV && len(c.VoiceOptions) > 0 {
 		narratorVoiceSchema = enum(append([]string{""}, c.VoiceOptions...)...)
@@ -223,8 +250,9 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 			}
 		}
 		shot["material_ids"] = array(enum(ids...))
+		visibleAtStart["items"] = enum(ids...)
 		speech["character_id"] = enum(actors...)
-		prompt += "仅引用共用设定 ID。"
+		prompt += "仅引用共用设定 ID，沿用已有空间布局与通行关系。"
 	} else {
 		materialVoiceSchema := text
 		effectiveVoice := strings.ToLower(requiredString(request, "storyboard_setting_voice_mode"))
@@ -242,17 +270,61 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 		prompt += "materials 跨镜复用 ID。" + storyboardMaterialDirection
 	}
 	if !stylized {
-		prompt += "仅 photoreal 按实拍视频截帧设计首帧。日常真人用自然环境光与真实皮肤质感，保留现场明暗差和可辨的环境，避免棚拍磨皮。按景别选一两处当下可见的细节，如视线刚转回、嘴角不对称的浅笑、重心偏移带动衣褶或侧光落在发梢。视频让这些变化随动作自然延续，不逐项摆拍。电影按指定光影和景深，风格化作品保留原画风。"
+		prompt += "photoreal 首帧像实拍视频截帧，日常真人保留自然环境光、明暗差、真实皮肤质感与可辨环境，避免棚拍磨皮。电影遵循指定光影与景深，风格化沿用原画风。"
 	}
 	if isMV {
 		shot["speech"] = map[string]any{"type": "array", "maxItems": 0, "items": text}
 	} else {
 		shot["speech"] = array(object(speech))
 	}
+	eventSchema := object(event)
+	eventSchema["required"] = []any{"at", "take", "action", "after"}
+	story := mapField(fields, "storyline")
+	story["required"] = []any{"setup", "development", "payoff"}
+	story["description"] = "按整场先排戏。setup 交代动机、站位、遮挡，development 排先后、回应、人物路线与摄影机路线，payoff 交代到达的位置与结果。"
+	shot["events"] = map[string]any{"type": "array", "minItems": 1, "items": eventSchema}
 	fields["shots"] = array(object(shot))
 	mapField(fields, "shots")["minItems"] = minShots
 	mapField(fields, "shots")["maxItems"] = maxShots
-	return powerOutputContract{Type: "分镜脚本", Strict: true, Description: "先输出 target_shot_count，再按拍摄顺序输出 shots。", Prompt: prompt, Schema: object(fields), Normalize: func(out, in map[string]any) (map[string]any, error) { return normalizeStoryboardOutput(out, in, c) }}, nil
+	return powerOutputContract{Type: "分镜脚本", Strict: true, Description: "先排 storyline，再输出 target_shot_count 和对应的 shots。", Prompt: prompt, Schema: object(fields), Normalize: func(out, in map[string]any) (map[string]any, error) { return normalizeStoryboardOutput(out, in, c) }}, nil
+}
+
+// Events belong to their shot. A long movement may continue across shots, but
+// its next step cannot be shifted into a different shot by a duration edit.
+type storyboardEvent struct {
+	take          map[string]any
+	action, after string
+}
+
+func storyboardShotEvents(value any, duration int) ([]storyboardEvent, error) {
+	rows, _ := value.([]any)
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("缺少本镜动作")
+	}
+	events := make([]storyboardEvent, len(rows))
+	var last float64
+	for i, raw := range rows {
+		event, _ := raw.(map[string]any)
+		at, ok := numberValue(event["at"])
+		action, after := requiredString(event, "action"), requiredString(event, "after")
+		if !ok || at < last || at >= float64(duration) || action == "" || after == "" {
+			return nil, fmt.Errorf("事件 %d 缺少动作、落点或镜内时间无效", i+1)
+		}
+		last = at
+		frames, valid := event["take"].([]any)
+		if !valid || len(frames) > 1 {
+			return nil, fmt.Errorf("事件 %d 起拍画面格式无效", i+1)
+		}
+		if len(frames) == 1 {
+			take, valid := frames[0].(map[string]any)
+			if !valid || i != 0 {
+				return nil, fmt.Errorf("起拍画面只属于首个事件")
+			}
+			events[i].take = take
+		}
+		events[i].action, events[i].after = action, after
+	}
+	return events, nil
 }
 
 func normalizeDirectShots(input, request map[string]any, c storyboardGenerationContract, types, lookup map[string]string) ([]any, error) {
@@ -269,6 +341,7 @@ func normalizeDirectShots(input, request map[string]any, c storyboardGenerationC
 	lines := map[string]struct{}{}
 	cuts := storyboardCutPolicy(c, request)
 	voice := storyboardRequestedVoiceMode(c, input, request)
+	shared, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey])
 	hasMirror := len(rows) > 1 && requiredString(request, "_storyboard_shot_edit") != ""
 	for i, raw := range rows {
 		row, _ := raw.(map[string]any)
@@ -279,7 +352,7 @@ func normalizeDirectShots(input, request map[string]any, c storyboardGenerationC
 		if connections != nil {
 			connection = connections[i]
 		}
-		shot, err := directStoryboardShot(row, shots, connection, i == 0 && hasMirror, c, cuts, voice, types, lookup, lines)
+		shot, err := directStoryboardShot(row, shots, connection, i == 0 && hasMirror, len(shared) > 0, c, cuts, voice, types, lookup, lines)
 		if err != nil {
 			return nil, fmt.Errorf("镜头 %d：%w", i+1, err)
 		}
@@ -288,26 +361,63 @@ func normalizeDirectShots(input, request map[string]any, c storyboardGenerationC
 	}
 	return shots, nil
 }
-func directStoryboardShot(row map[string]any, shots []any, connection string, mirror bool, c storyboardGenerationContract, cuts storyboardCuts, voice string, types, lookup map[string]string, lines map[string]struct{}) (map[string]any, error) {
+
+// The director supplies a single performance. Only this projection writes the
+// editable prompts, both during streaming and when the storyboard is saved.
+func storyboardTakePrompts(events []storyboardEvent, continued, supplied bool) (image, video string, err error) {
+	take := events[0].take
+	parts := make([]string, 0, 2*len(events)+1)
+	if take != nil {
+		stage, stageOK := stringField(take, "opening_space")
+		pose, poseOK := stringField(take, "before_first_action")
+		if !stageOK || !poseOK {
+			return "", "", fmt.Errorf("缺少起拍空间或初始状态")
+		}
+		if !continued {
+			if !supplied && (stage == "" || pose == "") {
+				return "", "", fmt.Errorf("新拍镜头缺少取景或初始状态")
+			}
+			image = storyboardProductionJoin(stage, pose)
+			if !supplied {
+				parts = append(parts, "起始画面："+image)
+			}
+		}
+	} else if !continued && !supplied {
+		return "", "", fmt.Errorf("新拍镜头的首个事件缺少起拍画面")
+	}
+	// Each visible result belongs to its own action, never to the opening frame.
+	for _, event := range events {
+		parts = append(parts, event.action)
+		if !strings.Contains(event.action, strings.TrimRight(event.after, "。！？!?")) {
+			parts = append(parts, event.after)
+		}
+	}
+	return image, strings.Join(parts, "\n"), nil
+}
+
+func directStoryboardShot(row map[string]any, shots []any, connection string, mirror, shared bool, c storyboardGenerationContract, cuts storyboardCuts, voice string, types, lookup map[string]string, lines map[string]struct{}) (map[string]any, error) {
 	i := len(shots)
 	id := requiredString(row, "id")
-	beat := requiredString(row, "beat")
-	image, imageOK := stringField(row, "image_prompt")
-	video := requiredString(row, "video_prompt")
 	camera, cameraOK := stringField(row, "camera_setup_id")
 	match, mok := row["match_previous"].(bool)
 	cont, cok := row["continue_previous"].(bool)
 	rawIDs, idsOK := row["material_ids"].([]any)
 	speech, sok := row["speech"].([]any)
-	if id == "" || beat == "" || video == "" || !imageOK || !cameraOK || !mok || !cok || !idsOK || !sok {
+	if id == "" || !cameraOK || !mok || !cok || !idsOK || !sok {
 		return nil, fmt.Errorf("导演镜头字段不完整")
 	}
 	duration, ok := integerValue(row["duration"])
 	if !ok || duration < c.MinShotDuration || duration > c.MaxShotDuration || len(c.DurationOptions) > 0 && !slices.Contains(c.DurationOptions, duration) {
 		return nil, fmt.Errorf("单镜时长无效：%v", row["duration"])
 	}
+	events, err := storyboardShotEvents(row["events"], duration)
+	if err != nil {
+		return nil, err
+	}
 	ids, set := normalizeStoryboardMaterialIDs(rawIDs, types, lookup)
 	ids, set = pruneStoryboardExtraScenes(ids, set, types, false)
+	take := events[0].take
+	beat := events[len(events)-1].after
 	refKeys := normalizeStoryboardReferenceKeys(row["reference_keys"])
 	lyricIndexes := []any{}
 	if c.WorkType == botmodel.StoryboardWorkTypeMV {
@@ -360,7 +470,8 @@ func directStoryboardShot(row map[string]any, shots []any, connection string, mi
 		_, prior := normalizeStoryboardMaterialIDs(prev["material_ids"], types, lookup)
 		same := !storyboardIntroducesScene(prior, set, types)
 		if !same {
-			cont, match = false, false
+			// A tracking shot can enter a separately defined area without a cut.
+			cont, match = cont && !usesRefImage, false
 		} else if usesRefImage {
 			cont = false
 			if !cuts.betweenShots && storyboardShouldMatchPrevious(prior, set, types) {
@@ -375,19 +486,44 @@ func directStoryboardShot(row map[string]any, shots []any, connection string, mi
 			match = false
 		}
 	}
-	if image == "" && !cont && !mirror && !usesRefImage && !(i == 0 && connection == "continue") {
-		return nil, fmt.Errorf("缺少首帧提示词")
+	continued := cont || (i == 0 && connection == "continue")
+	image, video, err := storyboardTakePrompts(events, continued, usesRefImage || mirror)
+	if err != nil {
+		return nil, err
 	}
 	shotImageMode := botmodel.StoryboardShotImageFirstFrame
 	endFraming := ""
 	if cut == storyboardTransform {
-		endFraming = requiredString(row, "end_framing")
-		if endFraming == "" && !mirror {
-			return nil, fmt.Errorf("首尾帧镜头缺少尾帧提示词")
-		}
+		endFraming = beat
 		shotImageMode = botmodel.StoryboardShotImageFirstLast
 	}
-	shot := map[string]any{"id": id, "order": i + 1, "duration": duration, "beat": beat, "description": beat, "image_prompt": image, "start_framing": image, "video_prompt": video, "camera_setup_id": camera, "match_previous": match, "continue_previous": cont, "material_ids": ids, "speech": normalizedSpeech, "end_framing": endFraming, "spatial_layout": "", "camera_instruction": "", "shot_image_mode": shotImageMode, "shared_end_shot_id": "", "continuity_anchor": "", "continuity_state": map[string]any{"entry": "", "exit": ""}, "captions": []any{}, "transition": "", "transition_type": "none", "transition_duration_ms": 0, "lyric_line_indexes": lyricIndexes, "reference_keys": refKeys, "handoff": map[string]any{}}
+	entry := ""
+	path := requiredString(take, "camera_path")
+	if continued && i > 0 {
+		previous := shots[i-1].(map[string]any)
+		entry = requiredString(mapField(previous, "continuity_state"), "exit")
+		path = requiredString(previous, "camera_instruction")
+	}
+	shot := map[string]any{"id": id, "order": i + 1, "duration": duration, "beat": beat, "description": beat, "image_prompt": image, "start_framing": image, "video_prompt": video, "camera_setup_id": camera, "match_previous": match, "continue_previous": cont, "material_ids": ids, "speech": normalizedSpeech, "end_framing": endFraming, "spatial_layout": "", "camera_instruction": path, "shot_image_mode": shotImageMode, "shared_end_shot_id": "", "continuity_anchor": "", "continuity_state": map[string]any{"entry": entry, "exit": beat}, "captions": []any{}, "transition": "", "transition_type": "none", "transition_duration_ms": 0, "lyric_line_indexes": lyricIndexes, "reference_keys": refKeys, "handoff": map[string]any{}}
+	if !shared && !continued && !usesRefImage && !mirror {
+		shot["spatial_layout"] = storyboardProductionJoin(requiredString(take, "opening_space"))
+	}
+	if take != nil {
+		visible, ok := take["visible_at_start"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("缺少起拍可见素材")
+		}
+		_, opening := normalizeStoryboardMaterialIDs(visible, types, lookup)
+		var later []any
+		for _, id := range ids {
+			if _, present := opening[id.(string)]; !present {
+				later = append(later, id)
+			}
+		}
+		if len(later) > 0 {
+			shot["entering_material_ids"] = later
+		}
+	}
 	if StoryboardHasInternalCut(row) {
 		shot["internal_cut"] = cut
 	}

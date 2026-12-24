@@ -75,12 +75,13 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 					}
 				}
 				materials := planningOutput["materials"]
-				if defs, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey]); len(defs) > 0 {
+				defs, _ := storyboardValueItems(request[botmodel.StoryboardMaterialsInputKey])
+				if len(defs) > 0 {
 					materials = defs
 				}
 				_, types, lookup, _ := normalizeStoryboardMaterials(materials)
 				mirror := len(shots) == 0 && requiredString(request, "_storyboard_shot_edit") != ""
-				normalized, err := directStoryboardShot(shot, shots, connection, mirror, contract, storyboardCutPolicy(contract, request), storyboardRequestedVoiceMode(contract, planningOutput, request), types, lookup, lines)
+				normalized, err := directStoryboardShot(shot, shots, connection, mirror, len(defs) > 0, contract, storyboardCutPolicy(contract, request), storyboardRequestedVoiceMode(contract, planningOutput, request), types, lookup, lines)
 				if err != nil {
 					continue
 				}

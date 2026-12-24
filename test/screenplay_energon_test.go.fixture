@@ -91,7 +91,7 @@ func TestScreenplayContractAndSavedBasis(t *testing.T) {
 }
 
 func screenplayDirectShot(id string) map[string]any {
-	return map[string]any{"id": id, "duration": 5, "beat": "旅人转身", "image_prompt": "窗光落在旅人的肩上", "video_prompt": "旅人循声转头，低声问：“谁？”", "camera_setup_id": "A", "match_previous": false, "continue_previous": false, "material_ids": []any{}, "speech": []any{}}
+	return map[string]any{"id": id, "duration": 5, "take": map[string]any{"visible_at_start": []any{}, "opening_space": "中景", "before_first_action": "窗光落在旅人的肩上"}, "camera_setup_id": "A", "match_previous": false, "continue_previous": false, "material_ids": []any{}, "speech": []any{}}
 }
 
 func TestScreenplayShotsUseSourceMaterials(t *testing.T) {
@@ -107,7 +107,10 @@ func TestScreenplayShotsUseSourceMaterials(t *testing.T) {
 	shot := screenplayDirectShot("s1")
 	shot["scene_index"] = 1
 	shot["material_ids"] = []any{"actor"}
+	shot["take"].(map[string]any)["visible_at_start"] = []any{"actor"}
 	raw := map[string]any{"shots": []any{shot}}
+	shot["events"] = []any{map[string]any{"at": 0, "take": []any{shot["take"]}, "action": "旅人循声转头，低声问：“谁？”", "after": "旅人面向窗外"}}
+	delete(shot, "take")
 	document, err := contract.Normalize(raw, input)
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +212,11 @@ func TestScreenplaySavedSceneConnectionsReachProduction(t *testing.T) {
 				shots = append(shots, row)
 			}
 			raw := map[string]any{"shots": shots, "materials": []any{}}
+			for _, s := range shots {
+				shot := s.(map[string]any)
+				shot["events"] = []any{map[string]any{"at": 0, "take": []any{shot["take"]}, "action": "旅人循声转头，低声问：“谁？”", "after": "旅人面向窗外"}}
+				delete(shot, "take")
+			}
 			doc, err := contract.Normalize(raw, input)
 			if err != nil {
 				t.Fatal(err)

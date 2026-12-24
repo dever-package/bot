@@ -497,6 +497,35 @@ func TestSyncCanvasShotPromptDuration(t *testing.T) {
 	}
 }
 
+func TestCanvasShortFilmEntryMaterials(t *testing.T) {
+	shot := map[string]any{"id": "start", "duration": 5, "shot_image_mode": "first_frame", "material_ids": []any{"shop", "alias", "owner", "watch"}, "entering_material_ids": []any{"alias", "owner", "watch"}}
+	remapStoryboardShotMaterialIDs(shot, map[string]string{"alias": "owner"})
+	if !slices.Equal(canvasStringList(shot["entering_material_ids"]), []string{"owner", "watch"}) {
+		t.Fatal(shot)
+	}
+	doc := map[string]any{"work_type": "short", "shots": []any{shot}, "materials": []any{
+		map[string]any{"id": "shop", "type": "scene", "name": "店面"},
+		map[string]any{"id": "owner", "type": "character", "name": "店主"},
+		map[string]any{"id": "watch", "type": "prop", "name": "怀表"},
+	}}
+	source := map[string]any{"id": "story", "result_output": doc}
+	powers := []teamservice.PowerOption{{ID: 1, Kind: "image", OutputType: "general"}, {ID: 2, Kind: "video", OutputType: "general"}, {ID: 3, Kind: "video", OutputType: botmodel.OutputTypeVideoCompose}}
+	canvas, err := canvasShortFilmProduction(source, doc, powers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range sliceValue(canvas["nodes"]) {
+		item := mapValue(mapValue(raw)["storyboard_item"])
+		if item["item_type"] == "shot_image" && item["frame_role"] == "start" {
+			if !slices.Equal(canvasStringList(item["reference_node_ids"]), []string{canvasShortFilmItemID("story", "scene", "shop")}) {
+				t.Fatal(item)
+			}
+			return
+		}
+	}
+	t.Fatal("missing start frame")
+}
+
 func TestCanvasShortFilmWatchShop(t *testing.T) {
 	raw, err := os.ReadFile("../../test/storyboard_watch_shop.json")
 	if err != nil {
@@ -542,7 +571,7 @@ func TestStoryboardDirectEditAndAppend(t *testing.T) {
 			current := map[string]any{"work_type": spec.Key, "shots": []any{map[string]any{"id": "first", "duration": 5, "scene_index": 1, "end_framing": "旧构图"}}}
 			for i, id := range []string{"first", "new"} {
 				prompt, err := storyboardShotGenerationPrompt(current, id, i, 2, 5, "慢动作转身")
-				if err != nil || strings.Contains(prompt, "action_cues") || !strings.Contains(prompt, "image_prompt") || !strings.Contains(prompt, "慢动作转身") {
+				if err != nil || strings.Contains(prompt, "action_cues") || !strings.Contains(prompt, "每次新起拍在首个事件写一次 take，续拍沿用接点") || strings.Contains(prompt, "填写 image_prompt") || !strings.Contains(prompt, "慢动作转身") {
 					t.Fatal(err, prompt)
 				}
 				if i == 0 && !strings.Contains(prompt, "接上下镜") || i == 1 && !strings.Contains(prompt, "不重演上一镜") {

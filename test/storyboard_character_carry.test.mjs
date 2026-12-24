@@ -11,7 +11,7 @@ const { createStoryboardShot, parseStoryboardOutput, normalizeStoryboardOrder, r
 const { applyStoryboardShotEdit } = load(path.join(root, "space-storyboard-shot-edit.ts"));
 const { storyboardVideoComposition } = load(path.join(root, "space-storyboard-composition.ts"));
 const { STORYBOARD_DERIVED_GROUP_SPECS } = load(path.join(root, "space-storyboard-derived-specs.ts"));
-const { STORYBOARD_FRAME_PLAN_VERSION } = load(path.join(root, "space-storyboard-frame-plan.ts"));
+const { STORYBOARD_FRAME_PLAN_VERSION, storyboardFrameReferencePlan } = load(path.join(root, "space-storyboard-frame-plan.ts"));
 const { invalidateStoryboardFrameResults } = load(path.join(root, "space-storyboard-result-invalidation.ts"));
 const { storyboardFrames } = load(path.join(root, "space-storyboard-media.ts"));
 
@@ -783,4 +783,21 @@ test("导演词原样进入首帧与视频节点", () => {
   assert.equal(doc.shots[0].start_framing, "窗边逆光");
   assert.equal(shotImages(doc)[0].prompt, "窗边逆光");
   assert.equal(STORYBOARD_DERIVED_GROUP_SPECS.find(spec => spec.key === "shots").items(doc)[0].prompt, "转身望向门口");
+});
+
+test("opening references exclude later entrances, including on return to a camera", () => {
+  const materials = [
+    { id: "room", type: "scene" }, { id: "visitor", type: "character" },
+    { id: "host", type: "character" }, { id: "gift", type: "prop" },
+  ];
+  const first = { id: "a", camera_setup_id: "cam1", material_ids: ["room", "visitor", "host", "gift"], entering_material_ids: ["host", "gift"] };
+  const next = { ...first, id: "b", camera_setup_id: "cam2", material_ids: ["room", "visitor"] };
+  const back = { ...first, id: "c", match_previous: true };
+  const opening = (shots) => storyboardFrameReferencePlan(shots, shots.length - 1, "start", materials);
+  assert.deepEqual([...opening([first]).materialIDs], ["room", "visitor"]);
+  assert.equal(opening([first, next, back]).anchorID, "a");
+  assert.deepEqual([...opening([first, next, back]).materialIDs], ["room", "visitor"]);
+  const confirmed = { ...back, frame_plan: { start_material_ids: ["room", "visitor"], camera_anchor_shot_id: "a" } };
+  assert.deepEqual([...opening([first, next, confirmed]).materialIDs], ["room", "visitor"]);
+  assert.deepEqual([...storyboardFrameReferencePlan([first], 0, "end", materials).materialIDs], ["host", "gift"]);
 });

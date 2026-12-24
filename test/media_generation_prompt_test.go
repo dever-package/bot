@@ -35,6 +35,49 @@ func generationPromptContext(references []botinput.MediaReference, parts ...any)
 	}
 }
 
+func TestMediaGenerationPromptSingleStartFrame(t *testing.T) {
+	const action = "旅人把伞递给同伴，两人继续往前走。"
+	const index = "参考素材索引（"
+	refs := generationPromptReferences()
+	refs[0].Usage = "firstFrame"
+	refs[1].Usage = "lastFrame"
+	for _, tc := range []struct {
+		name, body, usage string
+		count, indexes    int
+	}{
+		{"start", action, "firstFrame", 1, 0},
+		{"start_alias", action, "start_frame", 1, 0},
+		{"named", "@猫 向前跑", "firstFrame", 1, 1},
+		{"numbered", "保持图1的构图", "firstFrame", 1, 1},
+		{"empty", "", "firstFrame", 1, 1},
+		{"end", action, "lastFrame", 1, 1},
+		{"reference", action, "images", 1, 1},
+		{"both", action, "firstFrame", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs := append([]botinput.MediaReference(nil), refs[:tc.count]...)
+			inputs[0].Usage = tc.usage
+			ctx := generationPromptContext(inputs)
+			body := botinput.AppendMediaReferenceIndex(tc.body, inputs)
+			compiled := botinput.CompileMediaGenerationPrompt(body, "video", inputs, ctx)
+			if again := botinput.CompileMediaGenerationPrompt(compiled, "video", inputs, ctx); again != compiled {
+				t.Fatalf("second mapping changed %q to %q", compiled, again)
+			}
+			for _, got := range []string{body, compiled} {
+				if strings.Count(got, index) != tc.indexes || tc.indexes == 0 && got != action {
+					t.Fatal(got)
+				}
+			}
+			if tc.name == "named" && !strings.HasPrefix(compiled, "参考图1 向前跑") {
+				t.Fatal(compiled)
+			}
+			if tc.count == 2 && (!strings.Contains(compiled, "第1张图片输入（用途：首帧）") || !strings.Contains(compiled, "第2张图片输入（用途：尾帧）")) {
+				t.Fatal(compiled)
+			}
+		})
+	}
+}
+
 func TestMediaGenerationPromptRunningHubMixedReferences(t *testing.T) {
 	const appearance = "https://files.example.invalid/appearance.jpg"
 	const motion = "https://files.example.invalid/preview.mp4"

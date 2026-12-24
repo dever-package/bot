@@ -16,8 +16,7 @@ func continuityDirectShot(id string, materials ...any) map[string]any {
 		materials = []any{}
 	}
 	return map[string]any{
-		"id": id, "duration": 4, "beat": "动作",
-		"image_prompt": "室内自然光中景，人物站在柜台前。", "video_prompt": "人物自然表演，镜头保持连贯不切镜。",
+		"id": id, "duration": 4, "take": map[string]any{"opening_space": "室内自然光中景", "before_first_action": "人物站在柜台前。", "moves": []any{"人物自然表演，镜头保持连贯不切镜。"}, "outcome": "动作完成"},
 		"camera_setup_id": "A", "match_previous": false, "continue_previous": false,
 		"material_ids": materials, "speech": []any{},
 	}
@@ -48,7 +47,7 @@ func TestStoryboardContinuityMVPlanningTool(t *testing.T) {
 	if function["strict"] != true || shots["minItems"] != 6.0 || shots["maxItems"] != 6.0 || item["type"] != "object" {
 		t.Fatal("MV request must constrain every shot and use the soundtrack shot count range")
 	}
-	if fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["lyric_line_indexes"] == nil || fields["action_cues"] != nil || mapField(fields, "speech")["maxItems"] != 0.0 {
+	if fields["take"] != nil || fields["image_prompt"] != nil || fields["video_prompt"] != nil || fields["lyric_line_indexes"] == nil || fields["action_cues"] != nil || mapField(fields, "speech")["maxItems"] != 0.0 {
 		t.Fatalf("MV direct wire schema invalid: %v", fields)
 	}
 }
@@ -78,7 +77,7 @@ func TestStoryboardContinuityPromoPlanningTool(t *testing.T) {
 		shot := mapField(mapField(mapField(schema, "properties"), "shots"), "items")
 		fields := mapField(shot, "properties")
 		speech := mapField(mapField(mapField(fields, "speech"), "items"), "properties")
-		if fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["action_cues"] != nil || fields["keyframe_mode"] == nil || fields["reference_keys"] == nil {
+		if fields["take"] != nil || fields["image_prompt"] != nil || fields["video_prompt"] != nil || fields["action_cues"] != nil || fields["keyframe_mode"] == nil || fields["reference_keys"] == nil {
 			t.Fatalf("promo must use unified direct schema (edit=%q): %v", edit, fields)
 		}
 		if speech["character_id"] == nil || speech["speaker_mode"] == nil || speech["start_time"] == nil {
@@ -95,15 +94,15 @@ func TestStoryboardContinuityPromoAndMashupDirectShots(t *testing.T) {
 	}
 	first := continuityDirectShot("walk", "baker", "bakery")
 	first["duration"] = 5
-	first["beat"] = "面包师托盘走向柜台"
-	first["image_prompt"] = "面包房自然光中景，面包师在左侧托烤盘离柜台三步。"
-	first["video_prompt"] = "面包师端着热烤盘平稳走向右侧柜台，热气升腾。"
+	mapField(first, "take")["outcome"] = "面包师托盘走向柜台"
+	mapField(first, "take")["before_first_action"] = "面包房自然光中景，面包师在左侧托烤盘离柜台三步。"
+	mapField(first, "take")["moves"] = []any{"面包师端着热烤盘平稳走向右侧柜台，热气升腾。"}
 	second := continuityDirectShot("serve", "baker", "bakery")
 	second["duration"] = 5
-	second["beat"] = "面包师把烤盘放在台上"
-	second["image_prompt"] = ""
+	mapField(second, "take")["outcome"] = "面包师把烤盘放在台上"
+	mapField(second, "take")["before_first_action"] = ""
 	second["continue_previous"] = true
-	second["video_prompt"] = "面包师迈完最后一步，把烤盘稳稳放在台面上，微笑开口：“第一炉出炉了。”"
+	mapField(second, "take")["moves"] = []any{"面包师迈完最后一步，把烤盘稳稳放在台面上，微笑开口：“第一炉出炉了。”"}
 	const line = "第一炉出炉了。"
 	second["speech"] = []any{map[string]any{"id": "line", "kind": "dialogue", "character_id": "baker", "speaker_mode": "visible", "offscreen_speaker": "", "start_time": 3, "end_time": 4.5, "text": line}}
 	raw := map[string]any{
@@ -117,7 +116,7 @@ func TestStoryboardContinuityPromoAndMashupDirectShots(t *testing.T) {
 		},
 		"shots": []any{first, second},
 	}
-	document, err := contract.Normalize(raw, request)
+	document, err := contract.Normalize(directEventsInput(raw), request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,13 +129,13 @@ func TestStoryboardContinuityPromoAndMashupDirectShots(t *testing.T) {
 		t.Fatalf("promo direct video prompt lost action or native dialogue: %v / %s", err, video.Prompt)
 	}
 
-	second["image_prompt"] = "柜台特写，烤盘刚放到木台面上。"
+	mapField(second, "take")["before_first_action"] = "柜台特写，烤盘刚放到木台面上。"
 	mashupReq := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeMashup}
 	mashupContract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: mashupReq})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mashupDoc, err := mashupContract.Normalize(raw, mashupReq)
+	mashupDoc, err := mashupContract.Normalize(directEventsInput(raw), mashupReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,16 +176,16 @@ func TestStoryboardContinuityTimedMVRendersOneEnding(t *testing.T) {
 	}
 	shot := continuityDirectShot("s1")
 	shot["duration"] = 5
-	shot["beat"] = "关灯离开"
-	shot["image_prompt"] = "雨后街角摊位侧后方全景，暖黄摊灯亮着，两人站在摊口内。"
-	shot["video_prompt"] = "女摊主按下开关熄灭摊灯，收手后两人转身按日常步频走出摊口，侧后方平稳跟拍。"
+	mapField(shot, "take")["outcome"] = "关灯离开"
+	mapField(shot, "take")["before_first_action"] = "雨后街角摊位侧后方全景，暖黄摊灯亮着，两人站在摊口内。"
+	mapField(shot, "take")["moves"] = []any{"女摊主按下开关熄灭摊灯，收手后两人转身按日常步频走出摊口，侧后方平稳跟拍。"}
 	shot["lyric_line_indexes"] = []any{1}
 	input := map[string]any{
 		"materials":       []any{},
 		"shots":           []any{shot},
 		"production_plan": map[string]any{"voice_mode": "native"},
 	}
-	document, err := contract.Normalize(input, request)
+	document, err := contract.Normalize(directEventsInput(input), request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +221,7 @@ func TestStoryboardContinuityNormalization(t *testing.T) {
 			lookup := map[string]string{"owner": "owner", "guest": "guest", "shop": "shop", "street": "street", "umbrella": "umbrella"}
 			normalize := func(req map[string]any, modify func([]any)) []map[string]any {
 				contract := storyboardGenerationContract{WorkType: spec.Key, MinShotDuration: 2, MaxShotDuration: 15}
-				shots, err := normalizeDirectShots(map[string]any{"shots": storyboardContinuityTestShots(modify)}, req, contract, materialTypes, lookup)
+				shots, err := normalizeDirectShots(directEventsInput(map[string]any{"shots": storyboardContinuityTestShots(modify)}), req, contract, materialTypes, lookup)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -284,9 +283,10 @@ func TestStoryboardContinuityNormalization(t *testing.T) {
 			matched := normalize(map[string]any{"prompt": "第2镜切到特写"}, func(shots []any) {
 				shot := shots[1].(map[string]any)
 				shot["continue_previous"], shot["match_previous"] = false, true
-				shot["image_prompt"] = "手部特写，手指压住书页。"
+				mapField(shot, "take")["opening_space"] = "手部特写"
+				mapField(shot, "take")["before_first_action"] = "手指压住书页。"
 			})
-			if matched[1]["continue_previous"] != false || matched[1]["match_previous"] != true || matched[1]["start_framing"] != "手部特写，手指压住书页。" {
+			if matched[1]["continue_previous"] != false || matched[1]["match_previous"] != true || matched[1]["start_framing"] != "手部特写。手指压住书页" || !strings.HasPrefix(matched[1]["video_prompt"].(string), "起始画面：手部特写。手指压住书页\n") {
 				t.Fatalf("camera change lost its new framing: %+v", matched[1])
 			}
 		})
@@ -307,7 +307,7 @@ func TestStoryboardContinuityAllWorkTypesUseDirectContract(t *testing.T) {
 		if strings.Contains(contract.Prompt, "action_cues") || strings.Contains(contract.Prompt, "continuity_state") {
 			t.Fatalf("%s prompt leaked retired planning fields", spec.Key)
 		}
-		if !strings.Contains(contract.Prompt, "image_prompt") || !strings.Contains(contract.Prompt, "video_prompt") {
+		if !strings.Contains(contract.Prompt, "take") || strings.Contains(contract.Prompt, "image_prompt") || strings.Contains(contract.Prompt, "video_prompt") {
 			t.Fatalf("%s prompt missing direct shot instructions", spec.Key)
 		}
 	}
@@ -318,7 +318,7 @@ func TestStoryboardContinuityPreservesLongSpeechAndActualShotTotals(t *testing.T
 	shot := continuityDirectShot("s1")
 	shot["duration"] = 5
 	shot["speech"] = []any{map[string]any{"id": "voice", "kind": "narration", "text": text, "start_time": 0.2, "end_time": 4.8}}
-	output, err := normalizeStoryboardOutput(map[string]any{"target_shot_count": 12, "target_duration": 60, "materials": []any{}, "shots": []any{shot}}, nil,
+	output, err := normalizeStoryboardOutput(directEventsInput(map[string]any{"target_shot_count": 12, "target_duration": 60, "materials": []any{}, "shots": []any{shot}}), nil,
 		storyboardGenerationContract{WorkType: botmodel.StoryboardWorkTypeShort, MinShotDuration: 2, MaxShotDuration: 5, TargetDuration: 60, MinShotCount: 12, MaxShotCount: 30})
 	if err != nil {
 		t.Fatal(err)

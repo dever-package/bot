@@ -62,6 +62,21 @@ func BuildStoryboardProductionPrompt(
 		if requiredString(material, "type") != itemType {
 			return StoryboardProductionPrompt{}, fmt.Errorf("分镜素材类型与制作节点不一致")
 		}
+		// A generated scene plate and its first frame must look from the same side.
+		// Keep shared settings and explicit material edits independent of the board.
+		if itemType == "scene" && editablePrompt == "" && len(storyboardStringItems(material["reference_keys"])) == 0 {
+			shots, _ := storyboardValueItems(document["shots"])
+			for _, raw := range shots {
+				shot := raw.(map[string]any)
+				if shot["continue_previous"] == true || !slices.Contains(storyboardStringItems(shot["material_ids"]), itemID) || slices.Contains(storyboardStringItems(shot["entering_material_ids"]), itemID) {
+					continue
+				}
+				if stage := requiredString(shot, "spatial_layout"); stage != "" && strings.HasPrefix(requiredString(shot, "image_prompt"), stage) {
+					editablePrompt = storyboardProductionClause("起拍现场的无人空景，保留实体初态", stage)
+				}
+				break
+			}
+		}
 		return StoryboardProductionPrompt{
 			Prompt:      storyboardMaterialProductionPrompt(context, material, editablePrompt),
 			AspectRatio: context.aspectRatio,
@@ -100,6 +115,7 @@ func BuildStoryboardProductionPrompt(
 			}
 			if index > 0 && itemType == "shot" {
 				previous := shots[index-1].(map[string]any)
+				points.previousExit = requiredString(mapField(previous, "continuity_state"), "exit")
 				previousHandoff := mapField(previous, "handoff")
 				points.incomingMotion = requiredString(previousHandoff, "outgoing_motion")
 				points.incomingCamera = requiredString(previousHandoff, "camera_through")
@@ -127,22 +143,22 @@ func BuildStoryboardProductionPrompt(
 			break
 		}
 		if itemType == "shot_image" {
-			var fixedConstraints []string
-			if mode == botmodel.StoryboardShotImageReferences {
-				fixedConstraints = []string{
-					storyboardProductionVisualStyle(context),
-					storyboardProductionMaterialClause(context, shot, false, nil),
-				}
-				if spatialLayout := storyboardProductionClause("空间关系与真实尺度", requiredString(shot, "spatial_layout")); spatialLayout != "" {
-					fixedConstraints = append(fixedConstraints, spatialLayout)
-				}
-			}
 			framePlan, err := PlanStoryboardVideoFrames(document, itemID)
 			if err != nil {
 				return StoryboardProductionPrompt{}, err
 			}
 			opening := maps.Clone(shot)
 			opening["material_ids"] = framePlan.StartMaterialIDs
+			var fixedConstraints []string
+			if mode == botmodel.StoryboardShotImageReferences {
+				fixedConstraints = []string{
+					storyboardProductionVisualStyle(context),
+					storyboardProductionMaterialClause(context, opening, false, nil),
+				}
+				if spatialLayout := storyboardProductionClause("空间关系与真实尺度", requiredString(shot, "spatial_layout")); spatialLayout != "" {
+					fixedConstraints = append(fixedConstraints, spatialLayout)
+				}
+			}
 			if framePlan.Connection == "cut" && points.previousExit != "" {
 				opening["continuity_state"] = map[string]any{"entry": points.previousExit}
 			}
@@ -165,7 +181,7 @@ func BuildStoryboardProductionPrompt(
 				}
 			}
 			if request.PreviousSceneFrame && shot["match_previous"] != true && shot["continue_previous"] != true {
-				startPrompt = storyboardProductionJoin(storyboardPreviousSceneFrameRule(context, shot), startPrompt)
+				startPrompt = storyboardProductionJoin(storyboardPreviousSceneFrameRule(context, opening), startPrompt)
 			}
 			endPrompt := storyboardShotImageProductionPrompt(context, shot, "end", mode, editablePrompt, false)
 			if points.nextContinues && mode != botmodel.StoryboardShotImageReferences {
@@ -243,7 +259,7 @@ func PlanStoryboardVideoFrames(document map[string]any, shotID string) (Storyboa
 		}
 		plan.Connection = "new"
 		plan.StartMaterialIDs = []string{}
-		hidden := storyboardStringItems(shot["opening_hidden_props"])
+		hidden := append(storyboardStringItems(shot["opening_hidden_props"]), storyboardStringItems(shot["entering_material_ids"])...)
 		var previous []string
 		if !independent && index > 0 && requiredString(mapField(shot, "continuity_state"), "time_jump") == "" {
 			switch {
@@ -476,6 +492,9 @@ func storyboardPreviousSceneFrameRule(context storyboardProductionContext, shot 
 			names = append(names, requiredString(material, "name"))
 		}
 	}
+	if len(names) == 0 {
+		return ""
+	}
 	people := strings.Join(names, "、")
 	return fmt.Sprintf("本镜换场，从上一场规划画面改出：所附参考图是%[1]s上一次出镜的规划尾帧。以它为底图编辑，画面中必须出现%[1]s，与参考画面是同一个人：脸型、五官、发型、体型和服装保持一致，同一人物必须是同一个人。环境、时间、天气与光照按本镜场景设定和场景参考建立，不继承人物参考画面的环境光；按本镜静态构图重新取景并摆放人物姿态，不保留参考画面的背景和机位；分镜明确写了换装时才改变服装。参考画面里人物手中的伞、书等物件不带入本镜，本镜只出现本镜素材列出的道具。人物的正脸或侧脸清晰可见，不要只拍背影", people)
 }
@@ -525,6 +544,9 @@ func storyboardShotImageProductionPrompt(
 		}
 		override := firstStoryboardText(editablePrompt, requiredString(mapField(shot, "prompt_overrides"), overrideKey))
 		if prompt := firstStoryboardText(override, authored); prompt != "" || !isEnd {
+			if !isEnd && override == "" && shot["continue_previous"] != true && storyboardProductionHasMaterial(context, shot, "scene") {
+				prompt = storyboardProductionJoin(prompt, "场景图只定布局、陈设与光源，按本镜机位重新取景，保留可见的空间边界")
+			}
 			if !isEnd && override == "" && context.visualMode == botmodel.StoryboardVisualModePhotoreal && shot["continue_previous"] != true && storyboardProductionHasMaterial(context, shot, "character") {
 				prompt = storyboardProductionJoin(prompt, "角色图仅定外观，神情姿态按本帧。视线、受光和接触阴影融入当前场景，像现场连续拍摄中的一帧")
 			}
@@ -638,10 +660,20 @@ func storyboardShotVideoProductionPrompt(
 	points storyboardCutPoints,
 ) string {
 	if _, direct := shot["image_prompt"].(string); direct {
-		prompt := firstStoryboardText(editablePrompt, requiredString(mapField(shot, "prompt_overrides"), "video"), requiredString(shot, "video_prompt"))
+		override := firstStoryboardText(editablePrompt, requiredString(mapField(shot, "prompt_overrides"), "video"))
+		prompt := firstStoryboardText(override, requiredString(shot, "video_prompt"))
 		parts := []string{}
+		// Continue from the actual frame without replaying the previous planned exit.
 		if shot["continue_previous"] == true && !strings.Contains(prompt, "末帧") {
-			parts = append(parts, "首帧取自上一段末帧，无缝承接姿态、视线、道具与构图继续")
+			parts = append(parts, "首帧取自上一段末帧，从画面中的实际位置和姿态接演")
+		}
+		path := requiredString(shot, "camera_instruction")
+		if path != "" && override == "" {
+			if !strings.Contains(prompt, path) {
+				parts = append(parts, path)
+			}
+		} else if shot["continue_previous"] == true && !StoryboardHasInternalCut(shot) {
+			parts = append(parts, "保持空间连续，随视角变化自然显露沿途景物")
 		}
 		var speech []string
 		if nativeAudio {
@@ -656,6 +688,9 @@ func storyboardShotVideoProductionPrompt(
 		default:
 			if !strings.Contains(prompt, "一镜到底") && !strings.Contains(prompt, "不切镜") {
 				parts = append(parts, "单镜连贯不切镜")
+			}
+			if points.nextContinues {
+				parts = append(parts, "不因分段减速收尾")
 			}
 		}
 		if nativeAudio {

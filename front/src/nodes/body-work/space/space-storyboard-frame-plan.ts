@@ -51,7 +51,8 @@ type StoryboardFramePlanShot = {
   match_previous?: boolean;
   continue_previous?: boolean;
   frame_plan?:{start_material_ids:readonly string[]; camera_anchor_shot_id?: string};
- opening_hidden_props?:readonly string[];
+  opening_hidden_props?: readonly string[];
+  entering_material_ids?: readonly string[];
   handoff?: { match_action?: boolean };
   continuity_state?: { time_jump?: string };
   material_ids?: readonly string[];
@@ -237,12 +238,16 @@ export function storyboardFrameReferencePlan(
 ): StoryboardFrameReferencePlan {
   const shot = shots[index];
   const anchor = storyboardFrameAnchor(shots, index, role, materials);
+  const opening = uniqueFrameSourceKeys(shot?.frame_plan?.start_material_ids ?? shot?.material_ids).filter(
+    id => !shot?.opening_hidden_props?.includes(id) && !shot?.entering_material_ids?.includes(id),
+  );
   if (!shot || !anchor) {
     return {
       anchorID: "",
       anchorFrameRole: "",
       anchorShotIndex: -1,
-      materialIDs: role === "start" ? uniqueFrameSourceKeys(shot?.frame_plan?.start_material_ids ?? shot?.material_ids).filter(id => !shot?.opening_hidden_props?.includes(id) && (shot?.frame_plan || !shot?.match_previous || !shots[index-1]?.material_ids?.includes(id) || !materials.some(m=>m.id===id && m.type==="prop"))) : uniqueFrameSourceKeys(shot?.material_ids),
+      materialIDs: role === "start" ? opening.filter(id => shot?.frame_plan || !shot?.match_previous ||
+        !shots[index-1]?.material_ids?.includes(id) || !materials.some(m => m.id === id && m.type === "prop")) : uniqueFrameSourceKeys(shot?.material_ids),
       referenceKeys: uniqueFrameSourceKeys(shot?.reference_keys),
       includeGlobalReferences: true,
     };
@@ -255,9 +260,7 @@ export function storyboardFrameReferencePlan(
     anchorShotIndex: anchor.shotIndex,
     // A close-up may not show the whole subject or environment. A new
     // framing still needs the current identity, prop and scene references.
-    materialIDs: uniqueFrameSourceKeys(shot.material_ids).filter(
-      (id) => role === "start" || !anchorShot?.material_ids?.includes(id),
-    ),
+    materialIDs: role === "start" ? opening : frameSourceKeyDifference(shot.material_ids, opening),
     referenceKeys: role === "start"
       ? uniqueFrameSourceKeys(shot.reference_keys)
       : frameSourceKeyDifference(shot.reference_keys, anchorShot?.reference_keys),

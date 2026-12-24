@@ -527,7 +527,7 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 				t.Fatal("prompt simplification changed the ordinary shot-count bounds")
 			}
 			fields := shotSchema["items"].(map[string]any)["properties"].(map[string]any)
-			if fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["action_cues"] != nil || fields["start_framing"] != nil || fields["spatial_layout"] != nil {
+			if fields["take"] != nil || fields["image_prompt"] != nil || fields["video_prompt"] != nil || fields["action_cues"] != nil || fields["start_framing"] != nil || fields["spatial_layout"] != nil {
 				t.Fatalf("%s must use unified direct shot schema: %v", workType, fields)
 			}
 			if fields["duration"].(map[string]any)["minimum"] != botmodel.StoryboardDefaultMinShotDuration ||
@@ -536,7 +536,7 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 			}
 			switch {
 			case workType == botmodel.StoryboardWorkTypeShort || workType == botmodel.StoryboardWorkTypeDrama:
-				if len(fields) != 14 || fields["internal_cut"] == nil || fields["end_framing"] == nil ||
+				if len(fields) != 11 || fields["events"] == nil || fields["internal_cut"] == nil || fields["beat"] != nil || fields["end_framing"] != nil ||
 					fields["keyframe_mode"] == nil || fields["reference_keys"] == nil || !strings.Contains(contract.Prompt, "voice_mode=native") {
 					t.Fatal(fields)
 				}
@@ -664,8 +664,7 @@ func TestStoryboardReferencePromptAllTypesContinuityAndScenes(t *testing.T) {
 			}
 			makeShot := func(id string, mats []any, cont, match bool) map[string]any {
 				return map[string]any{
-					"id": id, "duration": 5, "beat": "日常推进",
-					"image_prompt": "室内餐桌与窗边自然光，主角站立在中景画面左侧", "video_prompt": "镜头平稳微推，主角自然行动坐到餐桌旁",
+					"id": id, "duration": 5, "take": map[string]any{"opening_space": "室内餐桌与窗边自然光", "before_first_action": "主角站立在中景画面左侧", "moves": []any{"镜头平稳微推，主角自然行动坐到餐桌旁"}, "outcome": "主角坐定"},
 					"camera_setup_id": "A", "continue_previous": cont, "match_previous": match,
 					"material_ids": mats, "reference_keys": []any{}, "lyric_line_indexes": []any{}, "speech": []any{},
 				}
@@ -688,7 +687,7 @@ func TestStoryboardReferencePromptAllTypesContinuityAndScenes(t *testing.T) {
 					makeShot("s3", []any{"hero", "room", "street"}, false, false),
 				},
 			}
-			doc, err := contract.Normalize(raw, req)
+			doc, err := contract.Normalize(directEventsInput(raw), req)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -703,7 +702,7 @@ func TestStoryboardReferencePromptAllTypesContinuityAndScenes(t *testing.T) {
 			}
 			if wantContinue {
 				cutReq := map[string]any{"storyboard_work_type": workType, "prompt": "第2镜切换机位拍近景"}
-				cutDoc, err := contract.Normalize(raw, cutReq)
+				cutDoc, err := contract.Normalize(directEventsInput(raw), cutReq)
 				if err != nil {
 					t.Fatal(err)
 				}

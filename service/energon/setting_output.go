@@ -8,7 +8,7 @@ import (
 )
 
 // Shared by the setting node and storyboards that create their own materials.
-const storyboardMaterialDirection = "先按成片视角筛选素材。前置自拍时手机就是机位，即使提到手持也不列为 prop。对镜自拍或他拍看得到设备时才列入。素材 prompt 只写可复用的稳定特征，不写剧情动作、表情变化或机位。以原文、用户指定和参考图为准。photoreal 真人用符合年龄和身份的少数辨识点区分角色，如脸型眉眼、发际碎发、衣料质地与穿着痕迹，保留自然肤色差异，不套精修模板脸。非人角色按自身形态，stylized 沿用指定画风。场景写清内外边界、可供人物行动的实体空间、光源方向和材质，按实际用途保留使用痕迹。道具写清材质与尺度。"
+const storyboardMaterialDirection = "依据原文、指定设定和参考图，prompt 只写可复用的稳定特征，省去剧情、表情变化和机位。前置自拍时手机就是机位，对镜自拍或他拍看得到设备时才列入。photoreal 真人以符合年龄和身份的五官、肤色和衣着细节区分，非人角色按自身形态，stylized 沿用画风。场景标明内外边界、出入口与关键陈设的相对位置、区域如何连通与活动空间、光源方向、材质和使用痕迹。道具写材质与尺度。"
 
 func storyboardMaterialSchema() map[string]any {
 	return map[string]any{

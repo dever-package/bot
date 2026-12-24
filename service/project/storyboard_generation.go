@@ -341,7 +341,7 @@ func storyboardShotGenerationPrompt(
 			min(maxShotDuration, previousDuration),
 		)
 		outputWindow = fmt.Sprintf(
-			"shots 只按顺序输出上一镜头 %q 的连续性镜像和目标镜头 %q；镜像只供校验，除 duration 固定为 %d、speech 与 captions 使用空数组外，其余字段照抄上下文",
+			"shots 只按顺序输出上一镜头 %q 的连续性镜像和目标镜头 %q；镜像只供校验，除 duration 固定为 %d、speech 与 captions 使用空数组外，按上下文还原上一镜事件，保留已有站位、动作和结果",
 			storyboardText(previousShot["id"]),
 			strings.TrimSpace(shotID),
 			contextDuration,
@@ -352,7 +352,7 @@ func storyboardShotGenerationPrompt(
 	} else {
 		outputWindow = strings.Replace(outputWindow, "speech 与 captions 使用空数组", "speech 保留原词和说话人", 1)
 	}
-	return fmt.Sprintf("%s%s。按导演直出结构填写 image_prompt 和 video_prompt，沿用已有素材 ID 和未改动的机位关系。以下分镜仅作上下文：%s%s", task, outputWindow, contextJSON, instructionBlock), nil
+	return fmt.Sprintf("%s%s。events.at 按每镜内部秒数填写。保留原定动作，每次新起拍在首个事件写一次 take，续拍沿用接点，沿用已有素材 ID 和未改动的机位关系。以下分镜仅作上下文：%s%s", task, outputWindow, contextJSON, instructionBlock), nil
 }
 
 func storyboardShotGenerationParams(current map[string]any, primaryKey string, prompt string) map[string]any {
@@ -518,18 +518,23 @@ func storyboardShotReferencedMaterialIDs(shot map[string]any) []string {
 }
 
 func remapStoryboardShotMaterialIDs(shot map[string]any, materialIDMap map[string]string) {
-	materialIDs := uniqueStoryboardStrings(shot["material_ids"])
-	remapped := make([]any, 0, len(materialIDs))
-	seen := map[string]struct{}{}
-	for _, id := range materialIDs {
-		id = firstText(materialIDMap[id], id)
-		if _, exists := seen[id]; exists {
+	for _, key := range []string{"material_ids", "entering_material_ids"} {
+		if _, exists := shot[key]; !exists {
 			continue
 		}
-		seen[id] = struct{}{}
-		remapped = append(remapped, id)
+		items := uniqueStoryboardStrings(shot[key])
+		remapped := make([]any, 0, len(items))
+		seen := map[string]struct{}{}
+		for _, id := range items {
+			id = firstText(materialIDMap[id], id)
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			remapped = append(remapped, id)
+		}
+		shot[key] = remapped
 	}
-	shot["material_ids"] = remapped
 	for _, value := range sliceValue(mapValue(shot["continuity_state"])["facts"]) {
 		fact := mapValue(value)
 		if id := storyboardText(fact["material_id"]); materialIDMap[id] != "" {

@@ -77,6 +77,10 @@ func appendMediaReferencePromptIndex(prompt string, entries []mediaReferenceProm
 	if len(entries) == 0 {
 		return prompt
 	}
+	prompt = mediaReferencePromptBody(prompt)
+	if len(entries) == 1 && plainStartFramePrompt(prompt, entries[0].Reference) {
+		return prompt
+	}
 	lines := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		line := entry.Line
@@ -88,7 +92,6 @@ func appendMediaReferencePromptIndex(prompt string, entries []mediaReferenceProm
 		}
 		lines = append(lines, line)
 	}
-	prompt = mediaReferencePromptBody(prompt)
 	guide := mediaReferenceIndexGuide
 	if !labels {
 		guide = "参考编号仅用于关联输入素材，不是画面文字；除正文明确要求的文字外，不要生成素材标签或编号。"
@@ -98,6 +101,19 @@ func appendMediaReferencePromptIndex(prompt string, entries []mediaReferenceProm
 		return indexText
 	}
 	return prompt + "\n\n" + indexText
+}
+
+// A sole start frame is bound by the input parameter. Labels, numbered
+// references and media-only requests still need the index.
+func plainStartFramePrompt(prompt string, ref MediaReference) bool {
+	if normalizeMediaKind(ref.Kind) != "image" || prompt == "" || strings.Contains(prompt, "@") || strings.Contains(prompt, "图1") {
+		return false
+	}
+	switch normalizeMediaUsageRole(ref.Usage) {
+	case "firstframe", "startframe":
+		return prompt != mediaGenerationInstruction("video") && prompt != mediaGenerationInstruction("image")
+	}
+	return false
 }
 
 func mediaReferencePromptBody(prompt string) string {
