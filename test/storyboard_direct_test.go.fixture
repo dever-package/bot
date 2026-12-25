@@ -70,7 +70,7 @@ func TestStoryboardDirect(t *testing.T) {
 		}
 		data, _ := json.Marshal(c.Schema)
 		t.Log(kind, len([]rune(c.Prompt)), len(data))
-		if !c.Strict || strings.Contains(string(data), "action_cues") || !strings.Contains(string(data), "scene_plan") {
+		if !c.Strict || strings.Contains(string(data), "action_cues") || strings.Contains(string(data), "scene_plan") {
 			t.Fatal(string(data))
 		}
 		// Default same-scene continuation is preserved, and deliberate camera cut is also respected.
@@ -472,7 +472,7 @@ func TestStoryboardDirectSceneDirection(t *testing.T) {
 				prompt = role
 			}
 			for _, want := range []string{
-				"scene_plan", "故事讲明白、真实有人情味", "走位与机位符合物理", "自然实时节奏", "首帧与视频分工", "自然环境光", "真实皮肤质感",
+				"真实自然", "物理常识与实时节奏", "首帧与视频简洁分工", "自然环境光", "真实皮肤质感",
 			} {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("missing direction %q", want)
@@ -481,7 +481,7 @@ func TestStoryboardDirectSceneDirection(t *testing.T) {
 			if strings.Contains(prompt, "沿真实末帧续拍") == (spec.Key == botmodel.StoryboardWorkTypeMashup) {
 				t.Error("camera continuity conflicts with work type")
 			}
-			if strings.Contains(prompt, "按情境创作自然日常对白") != (spec.Key == botmodel.StoryboardWorkTypeShort || spec.Key == botmodel.StoryboardWorkTypeDrama) {
+			if strings.Contains(prompt, "写简短自然日常对白") != (spec.Key == botmodel.StoryboardWorkTypeShort || spec.Key == botmodel.StoryboardWorkTypeDrama) {
 				t.Error("dialogue creation conflicts with work type")
 			}
 			if strings.Contains(prompt, "拍清口型") == (spec.Key == botmodel.StoryboardWorkTypeMV) {
@@ -655,7 +655,7 @@ func TestStoryboardDirectVoiceAndEnteringSpeakerPreservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"林夏出场时的外观：米白色细肩带长裙", "林夏（温柔清亮年轻女声，普通话）", "说完闭嘴"} {
+	for _, want := range []string{"林夏出场时的外观：米白色细肩带长裙", "林夏（温柔清亮年轻女声，普通话）", "仅出镜发言人对口型"} {
 		if !strings.Contains(vid.Prompt, want) {
 			t.Fatalf("native video prompt missing %q:\n%s", want, vid.Prompt)
 		}
@@ -709,5 +709,41 @@ func TestStoryboardDirectVoiceAndEnteringSpeakerPreservation(t *testing.T) {
 	}
 	if voicesByID["host"] != "薇薇安·明亮清丽" && voicesByID["host"] != "瑟琳娜·温柔亲切" {
 		t.Fatalf("female character must resolve to female voice, got %q", voicesByID["host"])
+	}
+
+	// Entering character appearance must keep clothing details even if the prompt mentions 参考图.
+	sOverlap := directTestShot("ov1")
+	sOverlap["material_ids"] = []any{"room", "host", "guest"}
+	sOverlap["entering_material_ids"] = []any{"guest"}
+	sOverlap["image_prompt"] = "玄关内侧中景，林夏手扶门把准备开门。"
+	sOverlap["video_prompt"] = "林夏拉开门说：“来啦。”江屿微笑回应：“我来了。”"
+	sOverlap["speech"] = []any{
+		map[string]any{"id": "x1", "kind": "dialogue", "character_id": "host", "speaker_mode": "visible", "offscreen_speaker": "", "text": "来啦。", "start_time": 3.1, "end_time": 4.7},
+		map[string]any{"id": "x2", "kind": "dialogue", "character_id": "guest", "speaker_mode": "visible", "offscreen_speaker": "", "text": "我来了。", "start_time": 4.1, "end_time": 5.0},
+	}
+	refDoc, err := c.Normalize(map[string]any{
+		"style_prompt": "日常实拍视频质感",
+		"materials": []any{
+			map[string]any{"id": "room", "type": "scene", "name": "傍晚公寓", "prompt": "玄关连着客厅"},
+			map[string]any{"id": "host", "type": "character", "name": "林夏", "prompt": "成年女性，白色细肩带长裙", "voice": "柔和清亮女声，普通话"},
+			map[string]any{"id": "guest", "type": "character", "name": "江屿", "prompt": "成年男性，沿用参考图2的稳定外貌：自然五官与肤色，蓬松深色卷发；保留参考图中的白色宽松衬衫、深色长裤造型。", "voice": "温和低沉男声，普通话", "reference_keys": []any{"ref_2"}},
+		},
+		"shots": []any{sOverlap},
+	}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ovVid, err := BuildStoryboardProductionPrompt(refDoc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "ov1", NativeAudio: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ovVid.Prompt, "参考图") || !strings.Contains(ovVid.Prompt, "白色宽松衬衫、深色长裤造型") {
+		t.Fatalf("entering character must strip 参考图 pointer while preserving clothing:\n%s", ovVid.Prompt)
+	}
+	ovSpeech := refDoc["shots"].([]any)[0].(map[string]any)["speech"].([]any)
+	end0, _ := numberValue(ovSpeech[0].(map[string]any)["end_time"])
+	start1, _ := numberValue(ovSpeech[1].(map[string]any)["start_time"])
+	if start1 < end0 {
+		t.Fatalf("cross-speaker speech lines should not overlap: end0=%v start1=%v", end0, start1)
 	}
 }

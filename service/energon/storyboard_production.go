@@ -100,9 +100,6 @@ func BuildStoryboardProductionPrompt(
 			if index > 0 && itemType == "shot" {
 				previous := shots[index-1].(map[string]any)
 				points.previousExit = requiredString(mapField(previous, "continuity_state"), "exit")
-				previousHandoff := mapField(previous, "handoff")
-				points.incomingMotion = requiredString(previousHandoff, "outgoing_motion")
-				points.incomingCamera = requiredString(previousHandoff, "camera_through")
 				if shot["continue_previous"] == true || shot["match_previous"] == true {
 					seenPrev := map[string]bool{}
 					for prevIdx := index - 1; prevIdx >= 0; prevIdx-- {
@@ -120,9 +117,7 @@ func BuildStoryboardProductionPrompt(
 				}
 			}
 			if index+1 < len(shots) {
-				next := shots[index+1].(map[string]any)
 				points.nextContinues = storyboardVideoSharesEnd(shots, index)
-				points.nextMatches = storyboardProductionCutPoints(next).matchAction
 			}
 			break
 		}
@@ -552,14 +547,9 @@ func storyboardShotImageProductionPrompt(
 type storyboardCutPoints struct {
 	previousMaterials []string
 	previousExit      string
-	matchAction       bool
-	incomingMotion    string
-	incomingCamera    string
 	outgoing          string
 	outgoingMotion    string
-	sound             string
 	nextContinues     bool
-	nextMatches       bool
 }
 
 func storyboardProductionCutPoints(shot map[string]any) storyboardCutPoints {
@@ -570,10 +560,8 @@ func storyboardProductionCutPoints(shot map[string]any) storyboardCutPoints {
 		outgoing = ""
 	}
 	return storyboardCutPoints{
-		matchAction:    shot["match_previous"] == true && handoff["match_action"] == true,
 		outgoing:       outgoing,
 		outgoingMotion: requiredString(handoff, "outgoing_motion"),
-		sound:          requiredString(handoff, "sound_cue"),
 	}
 }
 
@@ -616,14 +604,9 @@ func storyboardShotVideoProductionPrompt(
 			}
 			name, appearance := requiredString(m, "name"), requiredString(m, "prompt")
 			// Identity references belong to material generation. The video
-			// only receives the frame, so omit clauses pointing at those files.
-			keys := storyboardStringItems(m["reference_keys"])
-			if len(keys) > 0 || strings.Contains(appearance, "参考图") {
-				clauses := strings.FieldsFunc(appearance, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) })
-				appearance = strings.Join(slices.DeleteFunc(clauses, func(clause string) bool {
-					return strings.Contains(clause, "参考图") || slices.ContainsFunc(keys, func(key string) bool { return strings.Contains(clause, key) })
-				}), "，")
-			}
+			// only receives the frame, so strip reference-file pointers while
+			// preserving the actual hair/clothing/appearance details.
+			appearance = stripStoryboardReferencePhrases(appearance, storyboardStringItems(m["reference_keys"]))
 			if name != "" && appearance != "" && !strings.Contains(prompt, appearance) {
 				parts = append(parts, name+"出场时的外观："+appearance)
 			}
@@ -637,9 +620,6 @@ func storyboardShotVideoProductionPrompt(
 	default:
 		if !strings.Contains(prompt, "一镜到底") && !strings.Contains(prompt, "不切镜") && !strings.Contains(path, "一镜到底") && !strings.Contains(path, "不切镜") {
 			parts = append(parts, "单镜连贯不切镜")
-		}
-		if points.nextContinues && !strings.Contains(prompt, "不因分段减速收尾") && !strings.Contains(path, "不因分段减速收尾") {
-			parts = append(parts, "不因分段减速收尾")
 		}
 	}
 	if nativeAudio {
@@ -670,6 +650,34 @@ func storyboardShotVideoProductionPrompt(
 }
 
 var storyboardAccent = regexp.MustCompile("普通话|方言|口音|外语|粤语|粤普|广东话|四川话|川话|上海话|沪语|闽南|客家|东北话|北京话|京片子|陕西话|河南话|台湾腔|台湾话|台灣腔|港台腔|港腔|英语|英文|日语|法语|韩语|德语|俄语|腔调|译制腔|播音腔")
+var storyboardRefPointerPrefix = regexp.MustCompile(`(?:(?:外貌|外观|形象|造型)?(?:完全)?(?:对齐|沿用|保留|参考|按|遵循|对应|延续))?(?:的)?(?:用户)?(?:上传的)?(?:角色|人物|主体|场景|道具)?参考图\s*[0-9一二三四五六七八九十]*\s*(?:外观|造型|形象|服饰|衣着|面容|外貌)?(?:中的|里的|上的|的|里|中)?[：:、]?\s*`)
+
+func stripStoryboardReferencePhrases(appearance string, keys []string) string {
+	cleaned := strings.TrimSpace(appearance)
+	if cleaned == "" {
+		return ""
+	}
+	if len(keys) == 0 && !strings.Contains(cleaned, "参考图") {
+		return cleaned
+	}
+	cleaned = storyboardRefPointerPrefix.ReplaceAllString(cleaned, "")
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if key != "" {
+			cleaned = strings.ReplaceAll(cleaned, key, "")
+		}
+	}
+	clauses := strings.FieldsFunc(cleaned, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) })
+	kept := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		trimmed := strings.TrimSpace(strings.Trim(clause, "：:、()（）"))
+		if trimmed == "" || trimmed == "外观" || trimmed == "造型" || trimmed == "形象" || trimmed == "稳定外貌" {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, "，")
+}
 
 func storyboardChineseSpeech(text string) bool {
 	return strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 && strings.IndexFunc(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana, unicode.Hangul) }) < 0
@@ -953,23 +961,19 @@ func directNativeSpeech(context storyboardProductionContext, shot map[string]any
 		}
 	}
 	if !spoken && !storyboardQuotedDialogue.MatchString(prompt) && !strings.Contains(prompt, "无台词") && !strings.Contains(prompt, "没有台词") && !strings.Contains(prompt, "无对白") && !strings.Contains(prompt, "静音") {
-		if storyboardProductionHasMaterial(context, shot, "character") {
-			parts = append(parts, "本镜没有台词或旁白，不做说话口型")
-		} else {
-			parts = append(parts, "本镜没有台词或旁白")
-		}
+		parts = append(parts, "无台词")
 	}
 	if len(voices) > 0 {
 		parts = append(parts, "声线："+strings.Join(voices, "；"))
 	}
 	if chinese && !accent {
-		parts = append(parts, "中文台词用地道中国大陆标准普通话，自然日常口语，无港台或外国口音")
+		parts = append(parts, "自然普通话原声")
 	}
 	if spoken {
 		if visible {
-			parts = append(parts, "仅出镜发言人随台词对口型，说完闭嘴，同框其他人不开口")
+			parts = append(parts, "仅出镜发言人对口型")
 		} else {
-			parts = append(parts, "画外音，画内人物不对口型")
+			parts = append(parts, "画外音，人物不对口型")
 		}
 	}
 	return prompt, parts

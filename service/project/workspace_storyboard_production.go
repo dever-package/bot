@@ -1686,14 +1686,7 @@ func selectCanvasStoryboardVoiceOption(options []energoninput.PowerParamOption, 
 	if desc == "" {
 		desc = trimmed
 	}
-	gender := ""
-	maleScore := countAnySubstrings(desc, "男声", "男性", "男", "青年", "少年", "大叔", "男友", "爷爷", "先生", "硬朗", "厚重")
-	femaleScore := countAnySubstrings(desc, "女声", "女性", "女", "少女", "姐姐", "御姐", "甜妹", "女孩", "妈妈", "奶奶", "女士", "清丽")
-	if maleScore > femaleScore {
-		gender = "男声"
-	} else if femaleScore > maleScore {
-		gender = "女声"
-	}
+	gender := energonservice.InferStoryboardVoiceGender(desc)
 
 	candidates := make([]energoninput.PowerParamOption, 0, len(options))
 	if gender != "" {

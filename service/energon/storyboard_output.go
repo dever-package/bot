@@ -1110,24 +1110,25 @@ func ResolveStoryboardContinuity(document map[string]any) error {
 	return nil
 }
 
-func storyboardVoiceGender(text string) string {
+// InferStoryboardVoiceGender infers "男声" or "女声" from character voice/prompt metadata.
+func InferStoryboardVoiceGender(text string) string {
 	male := 0
-	for _, k := range []string{"男声", "男性", "男生", "男人", "男主", "男友", "老公", "大叔", "少年", "青年男", "爷爷", "父亲", "爸爸", "哥哥", "弟弟", "先生", "福叔", "迪伦", "埃里克", "瑞恩", "艾登", "男中音", "男主播", "阳光青年", "书卷青年", "爽朗青年", "男"} {
+	for _, k := range []string{"男声", "男性", "男生", "男人", "男主", "男友", "老公", "大叔", "少年", "青年男", "爷爷", "父亲", "爸爸", "哥哥", "弟弟", "先生", "硬朗", "厚重", "福叔", "迪伦", "埃里克", "瑞恩", "艾登", "男中音", "男主播", "阳光青年", "书卷青年", "爽朗青年", "青年", "男"} {
 		if strings.Contains(text, k) {
 			male++
 		}
 	}
 	female := 0
-	for _, k := range []string{"女声", "女性", "女生", "女人", "女主", "女友", "老婆", "少女", "女孩", "姐姐", "御姐", "甜妹", "妈妈", "奶奶", "母亲", "小姐", "女士", "女中音", "薇薇安", "瑟琳娜", "小野杏", "素熙", "女"} {
+	for _, k := range []string{"女声", "女性", "女生", "女人", "女主", "女友", "老婆", "少女", "女孩", "姐姐", "御姐", "甜妹", "妈妈", "奶奶", "母亲", "小姐", "女士", "清丽", "女中音", "薇薇安", "瑟琳娜", "小野杏", "素熙", "女"} {
 		if strings.Contains(text, k) {
 			female++
 		}
 	}
 	if male > female {
-		return "male"
+		return "男声"
 	}
 	if female > male {
-		return "female"
+		return "女声"
 	}
 	return ""
 }
@@ -1149,10 +1150,10 @@ func resolveStoryboardVoiceOption(current, hint string, options []string, fallba
 	}
 	desc := strings.TrimSpace(trimmed + " " + hint)
 	candidates := options
-	if gender := storyboardVoiceGender(desc); gender != "" {
+	if gender := InferStoryboardVoiceGender(desc); gender != "" {
 		var matched []string
 		for _, option := range options {
-			if storyboardVoiceGender(option) == gender {
+			if InferStoryboardVoiceGender(option) == gender {
 				matched = append(matched, option)
 			}
 		}

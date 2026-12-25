@@ -367,11 +367,11 @@ func TestStoryboardDirectVoiceAndFrame(t *testing.T) {
 	s["continue_previous"] = true
 	s["video_prompt"] = "她停下脚步看向站台"
 	s["speech"] = []any{nil}
-	if p := build("shot", true); !strings.Contains(p, "本镜没有台词") || strings.Contains(p, "口型") || !strings.HasPrefix(p, "从上一段真实末帧接演") {
+	if p := build("shot", true); !strings.Contains(p, "无台词") || strings.Contains(p, "口型") || !strings.HasPrefix(p, "从上一段真实末帧接演") {
 		t.Fatal(p)
 	}
 	s["video_prompt"] = "她问：“谁？”"
-	if p := build("shot", true); strings.Contains(p, "本镜没有台词") {
+	if p := build("shot", true); strings.Contains(p, "无台词") {
 		t.Fatalf("quoted dialogue in video_prompt must not be contradicted by silent cue: %s", p)
 	}
 	line := map[string]any{"kind": "dialogue", "character_id": "character-1", "text": "谁？"}

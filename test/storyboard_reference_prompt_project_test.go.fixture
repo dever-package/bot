@@ -403,9 +403,6 @@ func TestStoryboardReferencePromptUsesCurrentShotPlan(t *testing.T) {
 				if prepared.ParamValues["duration"] != 5 || !strings.Contains(prepared.ComposerPrompt, "单镜连贯不切镜") {
 					t.Fatalf("projection lost duration or continuous take rule: %s", prepared.ComposerPrompt)
 				}
-				if scenario.shotID == "s1" && !strings.Contains(prepared.ComposerPrompt, "不因分段减速收尾") {
-					t.Fatalf("outgoing continuation shot missing pace rule: %s", prepared.ComposerPrompt)
-				}
 				if strings.Contains(prepared.ComposerPrompt, "摄影机向右平移") != (scenario.override == "") {
 					t.Fatalf("only the automatic shot should repeat the planned local camera direction: %s", prepared.ComposerPrompt)
 				}
@@ -726,7 +723,7 @@ func TestStoryboardReferencePromptNativeTransition(t *testing.T) {
 				if bound.Values["firstFrame"] != "/start.jpg" || bound.Values["lastFrame"] != "/end.jpg" || bound.Values["images"] != nil {
 					t.Fatalf("wrong native inputs: %v", bound.Values)
 				}
-				if !strings.Contains(resumed.ComposerPrompt, "从上一段真实末帧接演") || !strings.Contains(resumed.ComposerPrompt, "不因分段减速收尾") {
+				if !strings.Contains(resumed.ComposerPrompt, "从上一段真实末帧接演") {
 					t.Fatalf("expected continuous transition prompt: %s", resumed.ComposerPrompt)
 				}
 			} else if !reflect.DeepEqual(bound.Values["images"], wantImages) || bound.Values["firstFrame"] != nil || bound.Values["lastFrame"] != nil {
@@ -1379,7 +1376,7 @@ func TestStoryboardReferencePromptProductionAudioRouting(t *testing.T) {
 			if prompt != prepared.ComposerPrompt || prepared.ParamValues["duration"] != 5 {
 				t.Fatal("audio routing changed the request projection")
 			}
-			for _, text := range []string{"旅人（轻柔女声）", "仅出镜发言人随台词对口型"} {
+			for _, text := range []string{"旅人（轻柔女声）", "仅出镜发言人对口型"} {
 				if strings.Contains(prompt, text) != scenario.native {
 					t.Fatalf("native=%v: speech detail %q: %s", scenario.native, text, prompt)
 				}

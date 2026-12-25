@@ -11,7 +11,7 @@ import (
 func TestStoryboardStreamProgressReportsCurrentShotBeforeModelShotCount(t *testing.T) {
 	directSource := readStoryboardProgressSource(t, "service/energon/storyboard_direct.go")
 	for _, contract := range []string{
-		"先在 scene_plan 想清整场空间、人物关系与每镜落点，再确定 target_shot_count 并逐镜输出 shots。",
+		"先确定 target_shot_count，再按拍摄顺序自然输出 shots。",
 		`required = append(required, "target_shot_count", "shots")`,
 	} {
 		if !strings.Contains(directSource, contract) {

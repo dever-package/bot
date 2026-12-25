@@ -158,12 +158,11 @@ func storyboardDirectPrompt(c storyboardGenerationContract, request map[string]a
 		return "", fmt.Errorf("作品类型缺少创作规则")
 	}
 	cuts := storyboardCutPolicy(c, request)
-	prompt := "你是电影导演。保留原文事实、人物、动作顺序与次数、台词原词、画风和指定结局；原文指定的位置、接触和结果必须真实落到位，不能停在附近或跳过。" + profile + `
-先在 scene_plan 想清整场空间连通与第 1 镜机位侧、人物关系基调和每镜动作落点，再逐镜写 shots。
-1. 故事讲明白、真实有人情味：梗概按人物关系自然补足有温度的生活细节、眼神停顿、回应与日常口语，让对方反应引出下一步；熟人自然松弛，不凭空演成偷偷摸摸或机械摆拍。写实风按实拍视频自然截帧，真实环境光、自然皮肤纹理、碎发与衣褶，无棚拍磨皮感。
-2. 走位与机位符合物理：先让人物走得通，再选能完整看清动作与通行空间的机位（穿门或过通道时用中景或全景留足门框与通行余量，不把出入口挤在画面边缘）。第 1 镜机位放在动作发起处、无遮挡的一侧，完整拍清首个动作与接触点；机位朝向决定背景所见，面向入口向内拍时门后是真实相邻空间，绝不把目的地屋内空间错画在入口门背后。连续跟拍穿越出入口时，先让人物跨过通道、通道让开后保持畅通，镜头先跟过入口再按需关门，切勿机位还在门外就让门关上挡住画面或把人留在门外；不穿墙、不倒退穿窄口、不瞬移；画面够看清就稳住机位，确需跟拍沿可通行路线平缓移动。画外拍摄设备（如前置自拍手机）不建素材、不进 material_ids，手持自拍按前摄视角随人移动。
-3. 自然实时节奏：5 秒是生成分段而非慢动作，按真人正常步速、拿放接触、重力与语速，每镜排 1–2 个能演完的核心动作与简短口语；不因分段减速收尾，也不硬塞演不完的连环动作。
-4. 首帧与视频分工：image_prompt 写一段完整流畅的静态开场画面（空间光线、机位景别、首帧可见人物的站位姿态与神情，不含尚未入画者和动作经过），续拍留空；material_ids 列全镜出现、入画及发言的全部素材，其中首帧尚不可见的同步列入 entering_material_ids；video_prompt 直接写本段动态表演、运镜、对白与现场声，不重演上段已完成动作，保留现场声、不加字幕水印。
+	prompt := "你是电影导演。忠实保留原文事实、人物、顺序、台词原词、画风与结局；一句话创意自然补足生活细节与真实情绪。" + profile + `
+先顺清整场故事、人物关系与空间动线，再自然分镜，把真实表演空间留给视频模型：
+1. 真实自然：写实按实拍视频自然截帧，真实环境光、自然皮肤纹理、碎发与衣褶，不棚拍磨皮；人物互动自然松弛，让对方反应引出下一步。
+2. 物理常识与实时节奏：走位、动作与机位符合物理常识，按真人正常步速和语速推进，不慢动作也不硬塞过多动作。画外自拍手机不建素材、不进 material_ids。
+3. 首帧与视频简洁分工：image_prompt 写一段自然流畅的静态开场画面（不含尚未入画者和动作经过），续拍留空；material_ids 列全镜出现或发言的素材，首帧尚不可见的同步填入 entering_material_ids；video_prompt 直接写清本段谁做什么、说什么、情绪变化与简洁运镜，保留现场声，不加字幕水印，不写生硬的禁令词。
 `
 	switch {
 	case storyboardRequiresIndependentShots(c.WorkType):
@@ -171,16 +170,16 @@ func storyboardDirectPrompt(c storyboardGenerationContract, request map[string]a
 	case cuts.forbidden:
 		prompt += "用户明确要求一镜到底或不切镜：同场必须 continue_previous=true 沿真实末帧接演，internal_cut=none，首镜与换场均为 false。"
 	default:
-		prompt += "同场默认沿真实末帧续拍，仅 continue_previous=true（整场只生第 1 镜首帧，不无故切机位重画首帧）。只在换场、跳时或用户明确要求时切镜；同场确需换机位时用 continue_previous=false、match_previous=true，新首帧紧承上一镜站位、视线、动作进度与道具状态，双人对话保留对方前景参照。首镜与换场均为 false。"
+		prompt += "同场默认沿真实末帧续拍，仅 continue_previous=true（整场只生第 1 镜首帧）。只在换场、跳时或用户明确要求时切镜；同场确需换机位时用 continue_previous=false、match_previous=true，新首帧紧承上一镜站位与动作进度。首镜与换场均为 false。"
 	}
 	prompt += "同机位复用 camera_setup_id，连通区域共用一个主场景。"
 	if c.WorkType == botmodel.StoryboardWorkTypeMV {
 		prompt += "不写对白。" + storyboardLyricsRules
 	} else {
 		if c.WorkType == botmodel.StoryboardWorkTypeShort || c.WorkType == botmodel.StoryboardWorkTypeDrama {
-			prompt += "仅有梗概时按情境创作自然日常对白，动作能表达就留白。"
+			prompt += "仅有梗概时按情境写简短自然日常对白，动作能表达就留白。"
 		}
-		prompt += "speech 按发声顺序、本镜内 0 至 duration 秒记录全部原词与说话人，每句只写一次，不截断台词；旁白只用 kind=narration 且画内人物闭嘴表演。每镜尽量只安排一名出镜发言人且不超过 10 秒，换人接话时沿动作续拍，听者用神情动作回应；确需同镜简短问答时只留极简口语。出镜说话时让脸和口型清晰（优先中近景或四分之三脸，避免背对镜头说台词），在 video_prompt 中按 speech 顺序把每句对白放在引发它的动作旁，写清说话人、语气与说完闭嘴，不写起口秒数。"
+		prompt += "video_prompt 里的每句台词都按发声顺序和本镜内 0 至 duration 秒记入 speech（不截断原词，旁白用 narration 且画内人物闭嘴），不写起口秒数。"
 	}
 	prompt += storyboardVoiceModeRule(c) + "默认画幅" + botmodel.StoryboardDefaultAspectRatio(c.WorkType) + "。"
 	if !cuts.forbidden {
@@ -232,12 +231,9 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 		keys := slices.Sorted(maps.Keys(fields))
 		required := make([]any, 0, len(keys))
 		for _, k := range keys {
-			if k != "scene_plan" && k != "target_shot_count" && k != "shots" {
+			if k != "target_shot_count" && k != "shots" {
 				required = append(required, k)
 			}
-		}
-		if fields["scene_plan"] != nil {
-			required = append(required, "scene_plan")
 		}
 		if fields["shots"] != nil {
 			required = append(required, "target_shot_count", "shots")
@@ -301,17 +297,10 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 	if !isMV && len(c.VoiceOptions) > 0 {
 		narratorVoiceSchema = enum(append([]string{""}, c.VoiceOptions...)...)
 	}
-	scenePlan := object(map[string]any{
-		"space":        map[string]any{"type": "string", "description": "1-2句写清空间连通、出入口内外两侧朝向与光源，以及第1镜机位放哪一侧、朝哪一侧拍（背景只能出现该朝向的真实空间）。"},
-		"relationship": map[string]any{"type": "string", "description": "1句写清人物关系、情绪来由与互动基调；无人物填无。"},
-		"beats":        map[string]any{"type": "array", "items": text, "description": "按镜头顺序每镜一句话写明起点、核心动作与结束落点，保证原文要求和结局全部兑现。"},
-	})
-	scenePlan["required"] = []any{"space", "relationship", "beats"}
 	fields := map[string]any{
 		"title":             text,
 		"summary":           text,
 		"storyline":         object(map[string]any{"setup": text, "development": text, "payoff": text}),
-		"scene_plan":        scenePlan,
 		"aspect_ratio":      text,
 		"visual_mode":       enum("photoreal", "stylized"),
 		"style_prompt":      map[string]any{"type": "string", "minLength": 1, "description": storyboardStyleDescription},
@@ -394,7 +383,7 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 	return powerOutputContract{
 		Type:        "分镜脚本",
 		Strict:      true,
-		Description: "先在 scene_plan 想清整场空间、人物关系与每镜落点，再确定 target_shot_count 并逐镜输出 shots。",
+		Description: "先确定 target_shot_count，再按拍摄顺序自然输出 shots。",
 		Prompt:      prompt,
 		Schema:      object(fields),
 		Normalize:   func(out, in map[string]any) (map[string]any, error) { return normalizeStoryboardOutput(out, in, c) },
@@ -525,6 +514,33 @@ func normalizeDirectShot(row map[string]any, shots []any, connection string, mir
 		if !mirror {
 			if err := validateStoryboardShotSpeechOverlap(speech, lookup); err != nil {
 				return nil, err
+			}
+			// Keep consecutive lines by different speakers from overlapping in timestamps.
+			prevEnd := -1.0
+			for j, raw := range speech {
+				line := raw.(map[string]any)
+				if requiredString(line, "text") == "" {
+					continue
+				}
+				start, _ := numberValue(line["start_time"])
+				end, _ := numberValue(line["end_time"])
+				if prevEnd >= 0 && start < prevEnd {
+					gapStart := math.Round((prevEnd+0.1)*1000) / 1000
+					if gapStart < end {
+						start = gapStart
+						line["start_time"] = start
+					} else if j > 0 {
+						prevLine := speech[j-1].(map[string]any)
+						prevStart, _ := numberValue(prevLine["start_time"])
+						trimmedPrevEnd := math.Round(max(prevStart+0.1, start-0.1)*1000) / 1000
+						if trimmedPrevEnd < prevEnd {
+							prevLine["end_time"] = trimmedPrevEnd
+						}
+					}
+				}
+				if end > prevEnd {
+					prevEnd = end
+				}
 			}
 		}
 		normalizedSpeech = normalizeStoryboardSpeech(speech, i, lines, types, lookup, set)
