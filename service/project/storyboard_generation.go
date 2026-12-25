@@ -341,18 +341,16 @@ func storyboardShotGenerationPrompt(
 			min(maxShotDuration, previousDuration),
 		)
 		outputWindow = fmt.Sprintf(
-			"shots 只按顺序输出上一镜头 %q 的连续性镜像和目标镜头 %q；镜像只供校验，除 duration 固定为 %d、speech 与 captions 使用空数组外，按上下文还原上一镜事件，保留已有站位、动作和结果",
+			"shots 只按顺序输出上一镜头 %q 的连续性镜像和目标镜头 %q；镜像只供校验，除 duration 固定为 %d、speech 使用空数组外，按上下文还原上一镜的画面与动作落点",
 			storyboardText(previousShot["id"]),
 			strings.TrimSpace(shotID),
 			contextDuration,
 		)
 	}
-	if storyboardText(document["work_type"]) == botmodel.StoryboardWorkTypeMV {
-		outputWindow = strings.Replace(outputWindow, "speech 与 captions 使用空数组", "speech 使用空数组", 1)
-	} else {
-		outputWindow = strings.Replace(outputWindow, "speech 与 captions 使用空数组", "speech 保留原词和说话人", 1)
+	if storyboardText(document["work_type"]) != botmodel.StoryboardWorkTypeMV {
+		outputWindow = strings.Replace(outputWindow, "speech 使用空数组", "speech 保留原词和说话人", 1)
 	}
-	return fmt.Sprintf("%s%s。events.at 按每镜内部秒数填写。保留原定动作，每次新起拍在首个事件写一次 take，续拍沿用接点，沿用已有素材 ID 和未改动的机位关系。以下分镜仅作上下文：%s%s", task, outputWindow, contextJSON, instructionBlock), nil
+	return fmt.Sprintf("%s%s。保留原定动作顺序、已有素材 ID 和未改动的机位关系；续拍沿用上镜落点且 image_prompt 留空，新拍或切机位写清首帧 image_prompt。以下分镜仅作上下文：%s%s", task, outputWindow, contextJSON, instructionBlock), nil
 }
 
 func storyboardShotGenerationParams(current map[string]any, primaryKey string, prompt string) map[string]any {
@@ -427,6 +425,13 @@ func mergeGeneratedStoryboardShot(
 	shot["shared_end_shot_id"] = ""
 	if image, direct := shot["image_prompt"].(string); direct {
 		shot["start_framing"] = image
+		if shotIndex > 0 && (boolValue(shot["continue_previous"]) || boolValue(shot["match_previous"])) {
+			state := mapValue(shot["continuity_state"])
+			prior := mapValue(mapValue(currentShots[shotIndex-1])["continuity_state"])
+			if state != nil && prior != nil {
+				state["entry"] = prior["exit"]
+			}
+		}
 		if shotIndex < len(currentShots) {
 			if scene, ok := mapValue(currentShots[shotIndex])["scene_index"]; ok {
 				shot["scene_index"] = scene
@@ -587,7 +592,7 @@ func normalizeGeneratedStoryboardContinuity(currentShots []any, shot map[string]
 		return
 	}
 	nextState := mapValue(next["continuity_state"])
-	if exit := storyboardText(nextState["entry"]); exit != "" {
+	if exit := storyboardText(nextState["entry"]); exit != "" && storyboardText(state["exit"]) == "" {
 		state["exit"] = exit
 	}
 	if framing := storyboardText(next["start_framing"]); continues && framing != "" {

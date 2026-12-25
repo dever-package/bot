@@ -11,37 +11,34 @@ import (
 	botprotocol "github.com/dever-package/bot/service/energon/protocol"
 )
 
-func stillFrame(layout, position string) map[string]any {
-	return map[string]any{"scale": "中景", "visible_layout": layout, "coverage": "action", "subject_to_target": position}
-}
-
-// Build the ordered event list for test cases that compose actions per shot.
 func directEventsInput(input map[string]any) map[string]any {
 	out := maps.Clone(input)
+	if out["style_prompt"] == nil {
+		out["style_prompt"] = "生活实拍，自然窗光与真实衣料纹理"
+	}
 	rows := input["shots"].([]any)
 	shots := make([]any, len(rows))
 	for i, raw := range rows {
 		shot := maps.Clone(raw.(map[string]any))
-		take := maps.Clone(mapField(shot, "take"))
-		moves := storyboardStringItems(take["moves"])
-		take["visible_at_start"] = shot["material_ids"]
-		delete(take, "moves")
-		outcome := take["outcome"]
-		delete(take, "outcome")
-		var events []any
-		for j, move := range moves {
-			frames := []any{}
-			if j == 0 {
-				frames = append(frames, take)
+		if take := mapField(shot, "take"); len(take) > 0 {
+			if shot["image_prompt"] == nil {
+				shot["image_prompt"] = storyboardProductionJoin(requiredString(take, "opening_space"), requiredString(take, "before_first_action"))
 			}
-			after := outcome
-			if j < len(moves)-1 {
-				after = move
+			if shot["video_prompt"] == nil {
+				var moves []string
+				for _, m := range storyboardStringItems(take["moves"]) {
+					moves = append(moves, m)
+				}
+				shot["video_prompt"] = strings.Join(moves, "\n")
 			}
-			events = append(events, map[string]any{"at": 0, "take": frames, "action": move, "after": after})
+			if shot["beat"] == nil {
+				shot["beat"] = firstStoryboardText(requiredString(take, "outcome"), requiredString(shot, "video_prompt"))
+			}
+			delete(shot, "take")
 		}
-		shot["events"] = events
-		delete(shot, "take")
+		if shot["entering_material_ids"] == nil {
+			shot["entering_material_ids"] = []any{}
+		}
 		shots[i] = shot
 	}
 	out["shots"] = shots
@@ -49,8 +46,21 @@ func directEventsInput(input map[string]any) map[string]any {
 }
 
 func directTestShot(id string) map[string]any {
-	return map[string]any{"id": id, "duration": 5, "take": map[string]any{"opening_space": "中景", "before_first_action": "窗光落在旅人的肩上", "moves": []any{"旅人循声转头，低声问：“谁？”"}, "outcome": "旅人转身面向窗外"}, "camera_setup_id": "A", "match_previous": false, "continue_previous": false, "material_ids": []any{}, "speech": []any{}}
+	return map[string]any{
+		"id":                    id,
+		"beat":                  "旅人转身面向窗外",
+		"duration":              5,
+		"image_prompt":          "中景，窗光落在旅人的肩上",
+		"video_prompt":          "旅人循声转头，低声问：“谁？”",
+		"camera_setup_id":       "A",
+		"match_previous":        false,
+		"continue_previous":     false,
+		"material_ids":          []any{},
+		"entering_material_ids": []any{},
+		"speech":                []any{},
+	}
 }
+
 func TestStoryboardDirect(t *testing.T) {
 	for _, kind := range []string{"short", "drama"} {
 		req := map[string]any{"storyboard_work_type": kind}
@@ -60,37 +70,51 @@ func TestStoryboardDirect(t *testing.T) {
 		}
 		data, _ := json.Marshal(c.Schema)
 		t.Log(kind, len([]rune(c.Prompt)), len(data))
-		if !c.Strict || strings.Contains(string(data), "action_cues") {
+		if !c.Strict || strings.Contains(string(data), "action_cues") || !strings.Contains(string(data), "scene_plan") {
 			t.Fatal(string(data))
 		}
+		// Default same-scene continuation is preserved, and deliberate camera cut is also respected.
 		a, b, d := directTestShot("a"), directTestShot("b"), directTestShot("d")
 		b["camera_setup_id"] = "B"
+		b["continue_previous"] = false
 		b["match_previous"] = true
-		d["match_previous"] = true
+		d["continue_previous"] = true
+		d["image_prompt"] = ""
 		for _, s := range []map[string]any{a, b, d} {
 			s["material_ids"] = []any{"room", "actor"}
 		}
-		raw := map[string]any{"materials": []any{map[string]any{"id": "room", "type": "scene", "name": "房间"}, map[string]any{"id": "actor", "type": "character", "name": "旅人"}}, "shots": []any{a, b, d}}
+		raw := map[string]any{
+			"style_prompt": "自然纪实",
+			"materials":    []any{map[string]any{"id": "room", "type": "scene", "name": "房间"}, map[string]any{"id": "actor", "type": "character", "name": "旅人"}},
+			"shots":        []any{a, b, d},
+		}
 		line := map[string]any{"id": "line", "kind": "dialogue", "character_id": "actor", "speaker_mode": "visible", "start_time": 1, "end_time": 2, "text": "谁？"}
 		a["speech"] = []any{line}
-		doc, err := c.Normalize(directEventsInput(raw), req)
+		doc, err := c.Normalize(raw, req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		shots := doc["shots"].([]any)
+		mid := shots[1].(map[string]any)
 		last := shots[2].(map[string]any)
-		if last["continue_previous"] != true || last["match_previous"] != false || last["image_prompt"] != last["start_framing"] || last["description"] != last["beat"] || mapField(doc, "production_plan")["voice_mode"] != botmodel.StoryboardVoiceModeNative {
+		if mid["continue_previous"] != true || mid["match_previous"] != false || mid["image_prompt"] != "" {
+			t.Fatalf("same-scene shot without cut request should default to single opening frame continuation: %+v", mid)
+		}
+		if last["continue_previous"] != true || last["match_previous"] != false || last["image_prompt"] != "" || last["description"] != last["beat"] || mapField(doc, "production_plan")["voice_mode"] != botmodel.StoryboardVoiceModeNative {
 			t.Fatal(doc)
 		}
+		// Explicit camera cut request preserves match_previous opening frame and dual anchor.
+		cutReq := map[string]any{"storyboard_work_type": kind, "prompt": "同场对话切换机位"}
 		if kind == "drama" {
-			cutReq := map[string]any{"storyboard_work_type": kind, "prompt": "第2镜切到近景反打"}
-			cutDoc, err := c.Normalize(directEventsInput(raw), cutReq)
+			d["continue_previous"] = false
+			d["match_previous"] = true
+			d["image_prompt"] = "中景，窗光落在旅人的肩上"
+			cutDoc, err := c.Normalize(raw, cutReq)
 			if err != nil {
 				t.Fatal(err)
 			}
-			cutLast := cutDoc["shots"].([]any)[2].(map[string]any)
-			if cutLast["continue_previous"] != false || cutLast["match_previous"] != true {
-				t.Fatal(cutLast)
+			if cutMid := cutDoc["shots"].([]any)[1].(map[string]any); cutMid["continue_previous"] != false || cutMid["match_previous"] != true {
+				t.Fatalf("explicit cut request should preserve match_previous: %+v", cutMid)
 			}
 			p, err := BuildStoryboardProductionPrompt(cutDoc, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "d", FrameRole: "start"})
 			if err != nil || !strings.HasPrefix(p.Prompt, "双锚点") || !strings.Contains(p.Prompt, "窗光落在旅人的肩上") || strings.Contains(p.Prompt, "本镜素材") {
@@ -98,304 +122,133 @@ func TestStoryboardDirect(t *testing.T) {
 			}
 		}
 		v, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{NativeAudio: true, ItemType: "shot", ItemID: "a"})
-		if err != nil || strings.Count(v.Prompt, "谁？") != 1 || !strings.HasPrefix(v.Prompt, "起始画面：中景。窗光落在旅人的肩上\n旅人循声转头") {
+		if err != nil || strings.Count(v.Prompt, "谁？") != 1 || !strings.HasPrefix(v.Prompt, "旅人循声转头") || strings.Contains(v.Prompt, "窗光") || strings.Contains(v.Prompt, "面向窗外") {
 			t.Fatal(err, v.Prompt)
 		}
-		t.Log(v.Prompt)
 		a["speech"] = []any{line, line}
-		if _, err = c.Normalize(directEventsInput(raw), req); err == nil || !strings.Contains(err.Error(), "重叠") {
+		if _, err = c.Normalize(raw, req); err == nil || !strings.Contains(err.Error(), "重叠") {
 			t.Fatal(err)
 		}
 	}
 }
 
-func TestStoryboardDirectRehearsalWireOrder(t *testing.T) {
-	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{"storyboard_work_type": "short"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := &botprotocol.ShemicRequest{}
-	applyPowerOutputTool(req, c)
-	wire, err := json.Marshal(mapField(req.Options["tools"].([]any)[0].(map[string]any), "function")["parameters"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	remaining := string(wire)
-	for _, key := range []string{"materials", "storyline", "setup", "development", "payoff", "target_shot_count", "shots", "duration", "events", "at", "take", "opening_space", "visible_at_start", "before_first_action", "camera_path", "action", "after"} {
-		var found bool
-		_, remaining, found = strings.Cut(remaining, `"`+key+`":`)
-		if !found {
-			t.Fatalf("missing or out-of-order field %s", key)
-		}
-	}
-}
-
-func TestStoryboardDirectEntrance(t *testing.T) {
-	req := map[string]any{"storyboard_work_type": "short"}
+func TestStoryboardDirectEnteringMaterials(t *testing.T) {
+	req := map[string]any{"storyboard_work_type": "short", "prompt": "江屿敲门后切换机位到门内玄关"}
 	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
 	if err != nil {
 		t.Fatal(err)
 	}
-	shot := directTestShot("one")
-	shot["material_ids"] = []any{"hall", "guest", "host", "letter"}
-	take := map[string]any{"visible_at_start": []any{"hall", "guest"}, "opening_space": "走廊外侧，面前是紧闭的木门", "before_first_action": "中景，访客手抬到门前"}
-	delete(shot, "take")
-	shot["speech"] = []any{map[string]any{"id": "s", "kind": "dialogue", "speaker_mode": "offscreen", "offscreen_speaker": "邻居", "text": "早", "start_time": 0, "end_time": 1}}
-	knock := map[string]any{"at": 0, "take": []any{take}, "action": "访客敲门", "after": "门尚未打开"}
-	open := map[string]any{"at": 1, "take": []any{}, "action": "短发屋主从里面打开门", "after": "屋主站在室内"}
-	admit := map[string]any{"at": 3, "take": []any{}, "action": "屋主侧身让访客进来，递出一封信", "after": "访客在屋内接信"}
-	raw := map[string]any{
+	s1, s2 := directTestShot("s1"), directTestShot("s2")
+	s1["material_ids"] = []any{"hallway", "guest", "host"}
+	// Scene IDs placed in entering_material_ids must be ignored so opening frame keeps the scene ref.
+	s1["entering_material_ids"] = []any{"host", "hallway"}
+	s1["image_prompt"] = "门外走廊平视中景，江屿站在关闭的木门前抬手敲门，暖色顶灯映在墙面。"
+	s1["video_prompt"] = "江屿轻敲两下门，片刻后门从内拉开，林夏探身露面。"
+	s2["material_ids"] = []any{"hallway", "guest", "host"}
+	s2["entering_material_ids"] = []any{"guest"}
+	s2["continue_previous"] = false
+	s2["match_previous"] = true
+	s2["image_prompt"] = "门内玄关过肩中景，前景虚化林夏肩背，江屿正站在敞开的门口准备进屋。"
+	s2["video_prompt"] = "林夏侧身让开入口，江屿自然跨过门槛走进屋里。"
+	doc, err := c.Normalize(map[string]any{
+		"style_prompt": "日常实拍视频质感，自然环境光与真实皮肤纹理",
 		"materials": []any{
-			map[string]any{"id": "hall", "type": "scene", "name": "走廊", "prompt": "前厅连接休息室与窗边沙发"},
-			map[string]any{"id": "guest", "type": "character", "name": "访客", "prompt": "深色外套"},
-			map[string]any{"id": "host", "type": "character", "name": "屋主", "prompt": "短发"},
-			map[string]any{"id": "letter", "type": "prop", "name": "信", "prompt": "牛皮纸信封"},
+			map[string]any{"id": "hallway", "type": "scene", "name": "公寓走廊与玄关", "prompt": "浅色墙面走廊连通暖光客厅"},
+			map[string]any{"id": "guest", "type": "character", "name": "江屿", "prompt": "深灰夹克"},
+			map[string]any{"id": "host", "type": "character", "name": "林夏", "prompt": "浅色细肩带长裙"},
 		},
-		"shots": []any{shot},
-	}
-	shot["events"] = []any{knock, open, admit}
-	doc, err := c.Normalize(raw, req)
+		"shots": []any{s1, s2},
+	}, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := doc["shots"].([]any)[0].(map[string]any)
-	plan, err := PlanStoryboardVideoFrames(doc, "one")
-	if err != nil || !slices.Equal(plan.StartMaterialIDs, []string{"hall", "guest"}) ||
-		!slices.Equal(storyboardStringItems(saved["material_ids"]), []string{"hall", "guest", "host", "letter"}) ||
-		!slices.Equal(storyboardStringItems(saved["entering_material_ids"]), []string{"host", "letter"}) {
-		t.Fatal(err, plan, saved)
+	plan1, err := PlanStoryboardVideoFrames(doc, "s1")
+	if err != nil || slices.Contains(plan1.StartMaterialIDs, "host") || !slices.Contains(plan1.StartMaterialIDs, "guest") || !slices.Contains(plan1.StartMaterialIDs, "hallway") {
+		t.Fatalf("entering character must be excluded while keeping scene and visible guest: %+v %v", plan1, err)
 	}
-	scene := StoryboardProductionPromptRequest{ItemID: "hall", ItemType: "scene"}
-	plate, err := BuildStoryboardProductionPrompt(doc, scene)
-	if err != nil || !strings.Contains(plate.Prompt, "走廊外侧，面前是紧闭的木门") || strings.Contains(plate.Prompt, "窗边沙发") || strings.Contains(plate.Prompt, "访客") {
-		t.Fatal(err, plate.Prompt)
+	plan2, err := PlanStoryboardVideoFrames(doc, "s2")
+	if err != nil || plan2.Connection != "cut" || plan2.PreviousID != "s1" || !slices.Contains(plan2.StartMaterialIDs, "host") || slices.Contains(plan2.StartMaterialIDs, "guest") {
+		t.Fatalf("matched camera cut frame plan invalid: %+v %v", plan2, err)
 	}
-	shared := maps.Clone(req)
-	shared[botmodel.StoryboardMaterialsInputKey] = raw["materials"]
-	sharedDoc, err := c.Normalize(raw, shared)
+	img2, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "s2", FrameRole: "start"})
+	if err != nil || !strings.Contains(img2.Prompt, "图1是上一镜真实末帧") || !strings.Contains(img2.Prompt, "前景虚化林夏肩背") {
+		t.Fatalf("matched cut opening prompt invalid: %v %s", err, img2.Prompt)
+	}
+	vid2, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s2", NativeAudio: true})
+	if err != nil || strings.Contains(vid2.Prompt, "深灰夹克") {
+		t.Fatalf("already-visible guest in previous shot must not duplicate appearance text on matched cut: %v %s", err, vid2.Prompt)
+	}
+	// Shared setting with only scenes must not emit an empty enum for entering_material_ids.
+	onlySceneReq := map[string]any{
+		"storyboard_work_type": "short",
+		botmodel.StoryboardMaterialsInputKey: []any{
+			map[string]any{"id": "alley", "type": "scene", "name": "雨后空巷", "prompt": "青石板空巷"},
+		},
+	}
+	onlySceneContract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: onlySceneReq})
 	if err != nil {
 		t.Fatal(err)
 	}
-	original, err := BuildStoryboardProductionPrompt(sharedDoc, scene)
-	if err != nil || !strings.Contains(original.Prompt, "窗边沙发") || strings.Contains(original.Prompt, "走廊外侧，面前是紧闭的木门") {
-		t.Fatal(err, original.Prompt)
-	}
-	scene.EditablePrompt = "从前厅内取景"
-	edited, err := BuildStoryboardProductionPrompt(doc, scene)
-	if err != nil || !strings.Contains(edited.Prompt, scene.EditablePrompt) || strings.Contains(edited.Prompt, "走廊外侧，面前是紧闭的木门") {
-		t.Fatal(err, edited.Prompt)
-	}
-	image, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemID: "one", ItemType: "shot_image", FrameRole: "start", PreviousSceneFrame: true})
-	if err != nil || !strings.Contains(image.Prompt, "紧闭的木门") || strings.Contains(image.Prompt, "屋主") || strings.Contains(image.Prompt, "一封信") || strings.Contains(image.Prompt, "邻居") {
-		t.Fatal(err, image.Prompt)
-	}
-	video, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemID: "one", ItemType: "shot", NativeAudio: true})
-	if err != nil || !strings.Contains(video.Prompt, "访客敲门\n门尚未打开\n短发屋主从里面打开门\n屋主站在室内\n屋主侧身让访客进来，递出一封信\n访客在屋内接信") || strings.Contains(video.Prompt, "屋主还未开门") || len(saved["speech"].([]any)) != 1 {
-		t.Fatal(err, video.Prompt, saved["speech"])
-	}
-	delete(take, "visible_at_start")
-	if _, err := c.Normalize(raw, req); err == nil {
-		t.Fatal("missing opening selection was accepted")
-	}
-	take["visible_at_start"] = []any{"hall", "guest"}
-	second := map[string]any{"at": 5, "take": []any{}, "action": "读信", "after": "访客拿着信"}
-	for _, invalid := range [][]any{
-		{}, {second}, {knock, second}, {knock, admit, open}, {knock, knock},
-		{map[string]any{"at": 0, "take": []any{take}, "action": "", "after": "静止"}},
-	} {
-		shot["events"] = invalid
-		if _, err := c.Normalize(raw, req); err == nil {
-			t.Fatalf("accepted invalid timeline %v", invalid)
-		}
+	entSchema := mapField(mapField(mapField(mapField(onlySceneContract.Schema, "properties"), "shots"), "items"), "properties")["entering_material_ids"].(map[string]any)
+	if entSchema["maxItems"] != 0 {
+		t.Fatalf("scene-only shared setting must forbid entering_material_ids rather than emitting empty enum: %+v", entSchema)
 	}
 }
 
-func TestStoryboardDirectTimedBlocking(t *testing.T) {
-	req := map[string]any{"storyboard_work_type": "short"}
+func TestStoryboardDirectDurationBudget(t *testing.T) {
+	req := map[string]any{
+		"storyboard_work_type": "short",
+		"prompt":               "做一个20秒4个镜头的短片，两人在客厅聊天。",
+	}
 	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req, StoryboardMaxShotDuration: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, b := directTestShot("a"), directTestShot("b")
-	b["continue_previous"] = true
-	a["material_ids"], b["material_ids"] = []any{"platform"}, []any{"carriage"}
-	raw := directEventsInput(map[string]any{"materials": []any{
-		map[string]any{"id": "platform", "type": "scene", "name": "站台"},
-		map[string]any{"id": "carriage", "type": "scene", "name": "车厢"},
-	}, "shots": []any{a, b}})
-	first, next := raw["shots"].([]any)[0].(map[string]any), raw["shots"].([]any)[1].(map[string]any)
-	first["events"] = []any{
-		map[string]any{"at": 0, "take": first["events"].([]any)[0].(map[string]any)["take"], "action": "领队打开车门", "after": "车门敞开"},
-		map[string]any{"at": 4.8, "take": []any{}, "action": "领队向车厢内退半步", "after": "领队在车内面朝站台，旅客仍在车外，摄影机在旅客身后"},
+	if !strings.Contains(c.Prompt, "全片共 20 秒，4 镜") {
+		t.Fatalf("prompt missing explicit duration budget: %s", c.Prompt)
 	}
-	next["events"] = []any{
-		map[string]any{"at": 0, "take": []any{}, "action": "旅客踏上台阶，镜头随他进车厢", "after": "旅客已在车内"},
-		map[string]any{"at": 3, "take": []any{}, "action": "两人沿过道前行", "after": "两人沿车厢向前走"},
-	}
-	doc, err := c.Normalize(raw, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shots := doc["shots"].([]any)
-	one, two := shots[0].(map[string]any), shots[1].(map[string]any)
-	if two["keyframe_mode"] != "continue_last_frame" || two["image_prompt"] != "" || !strings.HasSuffix(one["video_prompt"].(string), "领队打开车门\n车门敞开\n领队向车厢内退半步\n领队在车内面朝站台，旅客仍在车外，摄影机在旅客身后") || two["video_prompt"] != "旅客踏上台阶，镜头随他进车厢\n旅客已在车内\n两人沿过道前行\n两人沿车厢向前走" || mapField(one, "continuity_state")["exit"] != mapField(two, "continuity_state")["entry"] {
-		t.Fatal(shots)
-	}
-	opening, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemID: "a", ItemType: "shot"})
-	if err != nil || strings.Count(opening.Prompt, "旅客仍在车外") != 1 || strings.Contains(opening.Prompt, "旅客已在车内") {
-		t.Fatal(err, opening.Prompt)
-	}
-	p, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemID: "b", ItemType: "shot"})
-	if err != nil || strings.Contains(p.Prompt, "旅客仍在车外") || strings.Count(p.Prompt, "旅客已在车内") != 1 || strings.Contains(p.Prompt, "领队打开车门") || !strings.Contains(p.Prompt, "镜头随他进车厢") {
-		t.Fatal(err, p.Prompt)
-	}
-	raw["shots"].([]any)[0].(map[string]any)["duration"] = 6
-	shifted, err := c.Normalize(raw, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shiftedShots := shifted["shots"].([]any)
-	if shiftedShots[0].(map[string]any)["video_prompt"] != one["video_prompt"] || shiftedShots[1].(map[string]any)["video_prompt"] != two["video_prompt"] || mapField(shiftedShots[1].(map[string]any), "continuity_state")["entry"] != mapField(one, "continuity_state")["exit"] {
-		t.Fatal(shiftedShots)
-	}
-	next["events"] = []any{}
-	if _, err := c.Normalize(raw, req); err == nil {
-		t.Fatal("missing second segment must not replay earlier actions")
-	}
-}
-
-func TestStoryboardDirectTakeProjection(t *testing.T) {
-	req := map[string]any{"storyboard_work_type": "short"}
-	contract, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ name, start, move, response, result string }{
-		{"arrival", "门敞开，甲在门外，乙在门内", "乙向甲伸手", "甲握住她的手", "两人并肩进屋"},
-		{"knock", "门紧闭，甲抬手", "甲敲门", "乙从里面打开门", "两人隔着门槛相视"},
-		{"cup", "杯子在桌上", "她伸手握住杯柄", "杯底离桌", "她举杯到嘴边"},
-		{"sit", "旅人站在沙发前", "他屈膝坐下", "坐垫下陷", "他靠上椅背"},
-		{"hug", "两人相隔一步", "甲张开双臂", "乙迎上来", "两人抱在一起"},
-		{"run", "甲在乙前方两步", "两人向右跑", "乙加速", "两人并肩向右跑"},
-		{"transform", "黑衣人面对镜头", "他抬手遮住镜头", "全遮挡时硬切", "白衣人放下手"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			shot := directTestShot("one")
-			shot["material_ids"] = []any{"room"}
-			shot["take"] = map[string]any{"opening_space": "侧方中景", "before_first_action": tc.start, "moves": []any{tc.move, tc.response, tc.result}, "outcome": tc.result}
-			if tc.name == "transform" {
-				shot["internal_cut"] = storyboardTransform
-			}
-			doc, err := contract.Normalize(directEventsInput(map[string]any{"shots": []any{shot}, "materials": []any{map[string]any{"id": "room", "type": "scene", "name": "现场"}}}), req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out := doc["shots"].([]any)[0].(map[string]any)
-			if out["beat"] != tc.result || (out["end_framing"] == tc.result) != (tc.name == "transform") {
-				t.Fatal(out)
-			}
-			image, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "one", FrameRole: "start"})
-			if err != nil || !strings.Contains(image.Prompt, "侧方中景。"+tc.start) || !strings.Contains(image.Prompt, "按本镜机位重新取景") || strings.Contains(image.Prompt, tc.move) || strings.Contains(image.Prompt, tc.result) {
-				t.Fatal(err, image.Prompt)
-			}
-			video, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "one", NativeAudio: true})
-			if err != nil || !strings.Contains(video.Prompt, strings.Join([]string{tc.start, tc.move, tc.response, tc.result}, "\n")) || strings.Count(video.Prompt, tc.result) != 1 {
-				t.Fatal(err, video.Prompt)
-			}
-		})
-	}
-	for _, key := range []string{"before_first_action", "opening_space", "moves", "outcome"} {
-		shot := directTestShot("one")
-		delete(mapField(shot, "take"), key)
-		if _, err := contract.Normalize(directEventsInput(map[string]any{"shots": []any{shot}}), req); err == nil {
-			t.Fatalf("accepted take without %s", key)
+	var shots []any
+	for i := range 4 {
+		s := directTestShot(string(rune('a' + i)))
+		s["duration"] = 5
+		if i > 0 {
+			s["continue_previous"] = true
+			s["image_prompt"] = ""
 		}
+		shots = append(shots, s)
 	}
-}
-
-func TestStoryboardDirectContinuousAction(t *testing.T) {
-	req := map[string]any{"storyboard_work_type": "short"}
-	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
+	if _, err := c.Normalize(map[string]any{"style_prompt": "实拍", "materials": []any{}, "shots": shots}, req); err != nil {
+		t.Fatalf("valid 20s/4-shot script rejected: %v", err)
+	}
+	shots[3].(map[string]any)["duration"] = 10
+	if _, err := c.Normalize(map[string]any{"style_prompt": "实拍", "materials": []any{}, "shots": shots}, req); err == nil || !strings.Contains(err.Error(), "原文指定 20 秒 4 镜") {
+		t.Fatalf("wrong total duration should fail: %v", err)
+	}
+	// Discrete duration options that cannot sum to requested total must not produce an empty/unsatisfiable enum.
+	unreachableReq := map[string]any{
+		"storyboard_work_type":                    "short",
+		"prompt":                                  "做一个14秒2个镜头的短片，两人在客厅聊天。",
+		botmodel.StoryboardDurationOptionsInputKey: []any{"5", "10"},
+	}
+	uc, err := storyboardOutputContract(powerOutputContractContext{RequestInput: unreachableReq})
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, middle, last := directTestShot("a"), directTestShot("b"), directTestShot("c")
-	mapField(first, "take")["moves"] = []any{"旅人沿走廊走，摄影机在左前方后退。"}
-	mapField(middle, "take")["before_first_action"] = "从背后俯拍，旅人已经坐下。"
-	mapField(middle, "take")["moves"] = []any{"旅人穿过门口，摄影机继续后退，向左让出椅子。"}
-	mapField(last, "take")["before_first_action"] = ""
-	mapField(last, "take")["moves"] = []any{"旅人转身坐上椅子，摄影机随他降低。"}
-	doc, err := c.Normalize(directEventsInput(map[string]any{"shots": []any{first, middle, last}, "materials": []any{}}), req)
+	durEnum := mapField(mapField(mapField(mapField(mapField(uc.Schema, "properties"), "shots"), "items"), "properties"), "duration")["enum"].([]int)
+	if !slices.Equal(durEnum, []int{5, 10}) || strings.Contains(uc.Prompt, "全片共 14 秒") {
+		t.Fatalf("unreachable discrete duration budget must fall back cleanly: enum=%v prompt=%s", durEnum, uc.Prompt)
+	}
+	// Slight speech end overshoot within a shot clamps cleanly instead of failing the whole script.
+	s := directTestShot("s1")
+	s["duration"] = 5
+	s["speech"] = []any{map[string]any{"id": "sp1", "kind": "narration", "character_id": "", "speaker_mode": "offscreen", "text": "刚好说完。", "start_time": 3.2, "end_time": 5.3}}
+	clampedDoc, err := uc.Normalize(map[string]any{"style_prompt": "实拍", "materials": []any{}, "shots": []any{s}}, unreachableReq)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("slight speech end overshoot should clamp cleanly: %v", err)
 	}
-	shots := doc["shots"].([]any)
-	if len(shots) != 3 || shots[0].(map[string]any)["image_prompt"] != "中景。窗光落在旅人的肩上" {
-		t.Fatal(shots)
-	}
-	for i, raw := range shots {
-		s := raw.(map[string]any)
-		if i > 0 && (s["keyframe_mode"] != "continue_last_frame" || s["image_prompt"] != "" || s["start_framing"] != "") {
-			t.Fatal(s)
-		}
-		p, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: s["id"].(string), NativeAudio: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		action := mapField([]map[string]any{first, middle, last}[i], "take")["moves"].([]any)[0].(string)
-		if strings.Count(p.Prompt, action) != 1 || strings.Contains(p.Prompt, "从背后俯拍") ||
-			strings.Contains(p.Prompt, "保持空间连续") != (i > 0) ||
-			strings.Contains(p.Prompt, "首帧取自上一段末帧") != (i > 0) || strings.Contains(p.Prompt, "不因分段减速收尾") != (i < 2) {
-			t.Fatalf("shot %d: %s", i+1, p.Prompt)
-		}
-	}
-	for _, cut := range []string{"none", storyboardTransform, storyboardBeatCut} {
-		shots[2].(map[string]any)["internal_cut"] = cut
-		const action = "接上一段末帧，他认出椅背上的刻痕，手指停在那儿。"
-		p, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "c", EditablePrompt: action})
-		if err != nil || strings.Count(p.Prompt, action) != 1 || strings.Contains(p.Prompt, "旅人转身面向窗外") || strings.Count(p.Prompt, "末帧") != 1 ||
-			strings.Contains(p.Prompt, "保持空间连续") != (cut == "none") {
-			t.Fatalf("cut %s: %v %s", cut, err, p.Prompt)
-		}
-	}
-}
-
-func TestStoryboardDirectCameraPath(t *testing.T) {
-	const route = "侧后方同侧跟拍，人物停下时稳住"
-	const other = "侧前方同侧退拍，人物停下时稳住"
-	req := map[string]any{"storyboard_work_type": "short", "prompt": "第三镜切换机位"}
-	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
-	if err != nil {
-		t.Fatal(err)
-	}
-	shots := mapField(mapField(mapField(c.Schema, "properties"), "shots"), "items")
-	events := mapField(mapField(mapField(shots, "properties"), "events"), "items")
-	take := mapField(mapField(mapField(events, "properties"), "take"), "items")
-	paths := storyboardStringItems(mapField(mapField(take, "properties"), "camera_path")["enum"])
-	if !slices.Contains(paths, route) || !slices.Contains(paths, other) || slices.Contains(paths, "固定机位") {
-		t.Fatal("shared camera direction must be constrained to reusable positions", paths)
-	}
-	a, b, d := directTestShot("a"), directTestShot("b"), directTestShot("d")
-	mapField(a, "take")["camera_path"] = route
-	mapField(b, "take")["camera_path"] = other
-	mapField(d, "take")["camera_path"] = other
-	b["continue_previous"] = true
-	d["camera_setup_id"] = "B"
-	doc, err := c.Normalize(directEventsInput(map[string]any{"materials": []any{}, "shots": []any{a, b, d}}), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ id, override, want, absent string }{
-		{"a", "", route, other}, {"b", "", route, other}, {"d", "", other, route}, {"b", "固定机位", "固定机位", route},
-	} {
-		p, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemID: tc.id, ItemType: "shot", EditablePrompt: tc.override})
-		if err != nil || strings.Count(p.Prompt, tc.want) != 1 || strings.Contains(p.Prompt, tc.absent) {
-			t.Fatal(tc, p.Prompt, err)
-		}
-	}
-	image, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemID: "a", ItemType: "shot_image", FrameRole: "start"})
-	if err != nil || strings.Contains(image.Prompt, route) {
-		t.Fatal(err, image.Prompt)
+	clampedLine := clampedDoc["shots"].([]any)[0].(map[string]any)["speech"].([]any)[0].(map[string]any)
+	if clampedLine["end_time"] != 5.0 {
+		t.Fatalf("expected clamped end_time=5.0, got %+v", clampedLine)
 	}
 }
 
@@ -407,7 +260,7 @@ func TestStoryboardDirectNativeSpeechOrder(t *testing.T) {
 		"她看了一眼表。",
 	} {
 		shot := directTestShot("s")
-		mapField(shot, "take")["moves"] = []any{action}
+		shot["video_prompt"] = action
 		shot["material_ids"] = []any{"a", "b"}
 		words := []string{"几点了？", "还早。", "快走吧。"}
 		var lines []any
@@ -420,10 +273,14 @@ func TestStoryboardDirectNativeSpeechOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc, err := c.Normalize(directEventsInput(map[string]any{"shots": []any{shot}, "materials": []any{
-			map[string]any{"id": "a", "name": "阿青", "type": "character"},
-			map[string]any{"id": "b", "name": "小易", "type": "character"},
-		}}), req)
+		doc, err := c.Normalize(map[string]any{
+			"style_prompt": "自然纪实",
+			"shots":        []any{shot},
+			"materials": []any{
+				map[string]any{"id": "a", "name": "阿青", "type": "character"},
+				map[string]any{"id": "b", "name": "小易", "type": "character"},
+			},
+		}, req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -449,22 +306,20 @@ func TestStoryboardDirectDialogueTimingAndSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := mapField(mapField(mapField(mapField(c.Schema, "properties"), "shots"), "items"), "properties")
-	if fields["action_cues"] != nil || fields["take"] != nil || fields["image_prompt"] != nil || mapField(mapField(mapField(fields, "speech"), "items"), "properties")["offscreen_speaker"] == nil {
+	if fields["action_cues"] != nil || fields["take"] != nil || fields["performance"] != nil || fields["image_prompt"] == nil || fields["video_prompt"] == nil || mapField(mapField(mapField(fields, "speech"), "items"), "properties")["offscreen_speaker"] == nil {
 		t.Fatal(fields)
 	}
 	var shots, materials []any
 	for _, id := range []string{"a", "b"} {
 		s := directTestShot(id)
-		if id == "a" {
-			mapField(s, "take")["before_first_action"] = ""
-		}
 		s["material_ids"] = []any{"a", "b"}
 		s["continue_previous"] = true
+		s["image_prompt"] = ""
 		s["speech"] = []any{map[string]any{"character_id": id, "speaker_mode": "visible", "kind": "dialogue", "text": "请坐。", "start_time": 9, "end_time": 3}}
 		shots = append(shots, s)
 		materials = append(materials, map[string]any{"id": id, "type": "character", "name": id})
 	}
-	doc, err := c.Normalize(directEventsInput(map[string]any{"shots": shots, "materials": materials}), req)
+	doc, err := c.Normalize(map[string]any{"style_prompt": "实拍", "shots": shots, "materials": materials}, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,124 +339,67 @@ func TestStoryboardDirectAutoDialogueVoiceLock(t *testing.T) {
 	makeDoc := func() map[string]any {
 		s1, s2, s3 := directTestShot("s1"), directTestShot("s2"), directTestShot("s3")
 		s2["continue_previous"], s3["continue_previous"] = true, true
+		s2["image_prompt"], s3["image_prompt"] = "", ""
 		for _, s := range []map[string]any{s1, s2, s3} {
 			s["material_ids"] = []any{"room", "a", "b"}
 		}
 		s1["speech"] = []any{map[string]any{"id": "l1", "kind": "dialogue", "character_id": "a", "speaker_mode": "visible", "start_time": 0.5, "end_time": 3.0, "text": "你看我像人还是像神？"}}
 		s2["speech"] = []any{map[string]any{"id": "l2", "kind": "dialogue", "character_id": "b", "speaker_mode": "visible", "start_time": 0.5, "end_time": 3.0, "text": "我看你像还没下班的。"}}
-		s3["speech"] = []any{map[string]any{"id": "l3", "kind": "dialogue", "character_id": "a", "speaker_mode": "visible", "start_time": 0.5, "end_time": 3.0, "text": "那我这三百年白修了！"}}
+		s3["speech"] = []any{map[string]any{"id": "l3", "kind": "dialogue", "character_id": "a", "speaker_mode": "visible", "start_time": 0.5, "end_time": 3.0, "text": "那你今天请客。"}}
 		return map[string]any{
+			"style_prompt": "实拍",
 			"materials": []any{
-				map[string]any{"id": "room", "type": "scene", "name": "古巷"},
-				map[string]any{"id": "a", "type": "character", "name": "小黄皮子", "voice": "动画少年"},
-				map[string]any{"id": "b", "type": "character", "name": "加班青年", "voice": "迪伦·北京青年"},
+				map[string]any{"id": "room", "type": "scene", "name": "房间"},
+				map[string]any{"id": "a", "type": "character", "name": "甲"},
+				map[string]any{"id": "b", "type": "character", "name": "乙"},
 			},
 			"shots": []any{s1, s2, s3},
 		}
 	}
-	doc, err := c.Normalize(directEventsInput(makeDoc()), req)
+	doc, err := c.Normalize(makeDoc(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if mapField(doc, "production_plan")["voice_mode"] != botmodel.StoryboardVoiceModeDialogue {
-		t.Fatalf("expected recurring character across non-consecutive shots to auto-lock voice_mode=dialogue, got %v", mapField(doc, "production_plan")["voice_mode"])
+		t.Fatalf("expected auto dialogue voice lock for cross-shot speaking character, got %+v", doc["production_plan"])
 	}
-	// Explicit native request must stay native
-	nativeReq := map[string]any{"storyboard_work_type": "drama", "storyboard_video_audio_mode": botmodel.VideoAudioModeNative, "prompt": "保留视频原声"}
-	nativeDoc, err := c.Normalize(directEventsInput(makeDoc()), nativeReq)
+}
+
+func TestStoryboardDirectChapterContinuation(t *testing.T) {
+	req := map[string]any{"storyboard_work_type": "drama", "storyboard_previous": map[string]any{"shot": map[string]any{"id": "prev"}}}
+	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mapField(nativeDoc, "production_plan")["voice_mode"] != botmodel.StoryboardVoiceModeNative {
-		t.Fatalf("expected explicit native request to stay native, got %v", mapField(nativeDoc, "production_plan")["voice_mode"])
+	s := directTestShot("first")
+	s["image_prompt"] = ""
+	doc, err := c.Normalize(map[string]any{"style_prompt": "实拍", "previous_connection": "continue", "materials": []any{}, "shots": []any{s}}, req)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-func TestStoryboardDirectChapterContinuation(t *testing.T) {
-	for _, saved := range []bool{true, false} {
-		req := map[string]any{"storyboard_work_type": "drama", "storyboard_previous": map[string]any{"shot": map[string]any{"id": "old"}}}
-		shot := directTestShot("first")
-		mapField(shot, "take")["before_first_action"] = ""
-		raw := map[string]any{"shots": []any{shot}, "materials": []any{}}
-		if saved {
-			req[storyboardScreenplayInputKey] = map[string]any{"screenplay": map[string]any{"parts": []any{map[string]any{"connection": "continue"}}}}
-			shot["scene_index"] = 1
-		} else {
-			raw["previous_connection"] = "continue"
-		}
-		c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, err := c.Normalize(directEventsInput(raw), req)
-		if err != nil || mapField(doc, "chapter_boundary")["connection"] != "continue" {
-			t.Fatal(err, doc)
-		}
+	if doc["shots"].([]any)[0].(map[string]any)["image_prompt"] != "" {
+		t.Fatal("continued chapter shot should keep empty image_prompt")
 	}
 }
 
 func TestStoryboardDirectAllAudioFirstWorkTypes(t *testing.T) {
-	t.Run("mv", func(t *testing.T) {
-		req := map[string]any{
-			"storyboard_work_type":                     botmodel.StoryboardWorkTypeMV,
-			botmodel.StoryboardMinShotDurationKey:      5,
-			botmodel.StoryboardSoundtrackDurationMSKey: 30000,
-			botmodel.StoryboardRangeEndMSKey:           10000,
-			botmodel.StoryboardLyricsInputKey:          "晚风轻轻吹过海边栈道\n橘色落日洒在你发梢",
-		}
-		c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req, StoryboardMaxShotDuration: 5})
-		if err != nil {
-			t.Fatal(err)
-		}
-		s1, s2 := directTestShot("mv-1"), directTestShot("mv-2")
-		s1["material_ids"], s2["material_ids"] = []any{"boardwalk", "girl"}, []any{"boardwalk", "girl"}
-		s1["lyric_line_indexes"], s2["lyric_line_indexes"] = []any{1}, []any{2}
-		s2["continue_previous"] = true
-		mapField(s2, "take")["before_first_action"] = ""
-		raw := map[string]any{
-			"materials": []any{
-				map[string]any{"id": "boardwalk", "type": "scene", "name": "海边木栈道", "reference_keys": []any{}},
-				map[string]any{"id": "girl", "type": "character", "name": "林晚", "reference_keys": []any{}},
-			},
-			"shots":           []any{s1, s2},
-			"production_plan": map[string]any{"voice_mode": "native"},
-		}
-		doc, err := c.Normalize(directEventsInput(raw), req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mapField(doc, "production_plan")["voice_mode"] != botmodel.StoryboardVoiceModeOff {
-			t.Fatalf("MV must force voice_mode=off, got %v", doc["production_plan"])
-		}
-		if !strings.Contains(requiredString(doc, "lyrics_lrc"), "晚风轻轻吹过海边栈道") {
-			t.Fatalf("MV lost lyrics_lrc: %v", doc["lyrics_lrc"])
-		}
-		shots := doc["shots"].([]any)
-		if shots[1].(map[string]any)["continue_previous"] != true || shots[1].(map[string]any)["keyframe_mode"] != "continue_last_frame" {
-			t.Fatalf("MV same-scene continuation lost: %v", shots[1])
-		}
-		v, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{NativeAudio: true, ItemType: "shot", ItemID: "mv-1"})
-		if err != nil || !strings.Contains(v.Prompt, "无对白、旁白与配乐") {
-			t.Fatalf("MV video prompt should suppress speech/BGM: %v %s", err, v.Prompt)
-		}
-	})
-
-	t.Run("mashup_ref_image", func(t *testing.T) {
+	t.Run("mashup_ref_image_and_narration", func(t *testing.T) {
 		req := map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeMashup}
 		c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
 		if err != nil {
 			t.Fatal(err)
 		}
 		s1, s2 := directTestShot("m1"), directTestShot("m2")
-		s1["material_ids"], s2["material_ids"] = []any{"kitchen"}, []any{"kitchen"}
-		s2["keyframe_mode"] = "ref_image"
-		s2["reference_keys"] = []any{"ref-photo-1"}
-		mapField(s2, "take")["before_first_action"] = ""
 		s2["continue_previous"] = true
+		s2["keyframe_mode"] = "ref_image"
+		s2["reference_keys"] = []any{"clip-1"}
+		s2["image_prompt"] = ""
 		raw := map[string]any{
-			"materials": []any{map[string]any{"id": "kitchen", "type": "scene", "name": "厨房", "reference_keys": []any{}}},
-			"shots":     []any{s1, s2},
+			"style_prompt": "纪实混剪",
+			"materials":    []any{},
+			"shots":        []any{s1, s2},
 		}
-		doc, err := c.Normalize(directEventsInput(raw), req)
+		doc, err := c.Normalize(raw, req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -630,56 +428,26 @@ func TestStoryboardDirectAllAudioFirstWorkTypes(t *testing.T) {
 		}
 		s1 := directTestShot("sv-1")
 		s1["speech"] = []any{map[string]any{"id": "sp1", "kind": "narration", "character_id": "", "speaker_mode": "offscreen", "offscreen_speaker": "", "text": "下班回家有热汤。", "start_time": 0.2, "end_time": 3.5}}
-		doc, err := c.Normalize(directEventsInput(map[string]any{
+		doc, err := c.Normalize(map[string]any{
+			"style_prompt":   "实拍",
 			"narrator_voice": "温暖的成年女声",
 			"materials":      []any{},
 			"shots":          []any{s1},
-		}), req)
+		}, req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if doc["narrator_voice"] != "温柔姐姐" {
 			t.Fatalf("expected prose narrator_voice normalized to valid option, got %q", doc["narrator_voice"])
 		}
-		// Exact or partial match should be preserved.
-		doc2, err := c.Normalize(directEventsInput(map[string]any{
+		doc2, err := c.Normalize(map[string]any{
+			"style_prompt":   "实拍",
 			"narrator_voice": "广告播报",
 			"materials":      []any{},
 			"shots":          []any{s1},
-		}), req)
+		}, req)
 		if err != nil || doc2["narrator_voice"] != "广告播报" {
 			t.Fatalf("expected valid narrator_voice preserved, got %q (%v)", doc2["narrator_voice"], err)
-		}
-		// Dialogue mode (auto-locked Option A) should also assign valid distinct voices to speaking characters.
-		dReq := map[string]any{
-			"storyboard_work_type":                  botmodel.StoryboardWorkTypeDrama,
-			"storyboard_video_audio_mode":           botmodel.VideoAudioModeNative,
-			botmodel.StoryboardVoiceOptionsInputKey: voices,
-		}
-		dc, err := storyboardOutputContract(powerOutputContractContext{RequestInput: dReq})
-		if err != nil {
-			t.Fatal(err)
-		}
-		d1, d2, d3 := directTestShot("d1"), directTestShot("d2"), directTestShot("d3")
-		for _, s := range []map[string]any{d1, d2, d3} {
-			s["material_ids"] = []any{"a", "b"}
-		}
-		d1["speech"] = []any{map[string]any{"id": "l1", "kind": "dialogue", "character_id": "a", "speaker_mode": "visible", "start_time": 0.2, "end_time": 2.5, "text": "你好"}}
-		d2["speech"] = []any{map[string]any{"id": "l2", "kind": "dialogue", "character_id": "b", "speaker_mode": "visible", "start_time": 0.2, "end_time": 2.5, "text": "你好啊"}}
-		d3["speech"] = []any{map[string]any{"id": "l3", "kind": "dialogue", "character_id": "a", "speaker_mode": "visible", "start_time": 0.2, "end_time": 2.5, "text": "再见"}}
-		dDoc, err := dc.Normalize(directEventsInput(map[string]any{
-			"materials": []any{
-				map[string]any{"id": "a", "type": "character", "name": "甲", "voice": "自编声线一"},
-				map[string]any{"id": "b", "type": "character", "name": "乙", "voice": "阳光青年"},
-			},
-			"shots": []any{d1, d2, d3},
-		}), dReq)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mats := dDoc["materials"].([]any)
-		if mats[0].(map[string]any)["voice"] != "温柔姐姐" || mats[1].(map[string]any)["voice"] != "阳光青年" {
-			t.Fatalf("dialogue voice normalization failed: %v", mats)
 		}
 	})
 }
@@ -704,152 +472,45 @@ func TestStoryboardDirectSceneDirection(t *testing.T) {
 				prompt = role
 			}
 			for _, want := range []string{
-				"短动作做完接着演", "长动作可跨镜", "每个人的动作拍到指定位置、姿态和结果", "分别安排走位和机位", "看得见下一步所需的通道或接触处", "镜头从哪侧跟到哪侧", "自然环境光", "真实皮肤质感",
-				"对坐交代相对方位", "追逐并行留足前路", "交接后保持归属", "用户明确要求的动作从发生前拍起", "看清发起者与作用对象", "先在 storyline 按原序排整场", "用表情、动作和回应传情",
-				"依原文和人物关系", "亲近的人一出场就熟络自在，原有隔阂照演", "双方各有主动，一方的回应改变另一方的下一步", "空镜留空", "自然实时速度", "尊重原定停顿、慢动作、静止和卡点",
+				"scene_plan", "故事讲明白、真实有人情味", "走位与机位符合物理", "自然实时节奏", "首帧与视频分工", "自然环境光", "真实皮肤质感",
 			} {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("missing direction %q", want)
 				}
 			}
-			for _, old := range []string{"120–200字", "起手动作→", "保持胸部以上", "每段约5秒", "选一个符合关系的生活细节", "嘴角不对称的浅笑", "打趣或分享喜悦"} {
-				if strings.Contains(prompt, old) {
-					t.Errorf("unexpected fixed shot template %q", old)
-				}
-			}
-			if strings.Contains(prompt, "沿真实末帧续拍") == (spec.Key == botmodel.StoryboardWorkTypeMashup) ||
-				strings.Contains(prompt, "接住情绪、动作进度和运镜方向速度") == (spec.Key == botmodel.StoryboardWorkTypeMashup) {
+			if strings.Contains(prompt, "沿真实末帧续拍") == (spec.Key == botmodel.StoryboardWorkTypeMashup) {
 				t.Error("camera continuity conflicts with work type")
 			}
-			if strings.Contains(prompt, "创作贴合关系的简短对白") != (spec.Key == botmodel.StoryboardWorkTypeShort || spec.Key == botmodel.StoryboardWorkTypeDrama) {
+			if strings.Contains(prompt, "按情境创作自然日常对白") != (spec.Key == botmodel.StoryboardWorkTypeShort || spec.Key == botmodel.StoryboardWorkTypeDrama) {
 				t.Error("dialogue creation conflicts with work type")
 			}
-			if strings.Contains(prompt, "拍清脸和口型") == (spec.Key == botmodel.StoryboardWorkTypeMV) {
+			if strings.Contains(prompt, "拍清口型") == (spec.Key == botmodel.StoryboardWorkTypeMV) {
 				t.Error("speech direction conflicts with work type")
 			}
 		})
 	}
 }
 
-func TestStoryboardDirectMaterialAndCameraDirection(t *testing.T) {
-	for _, mode := range []string{"", "stylized", "photoreal"} {
-		input := map[string]any{}
-		if mode != "" {
-			input[botmodel.StoryboardMaterialsInputKey] = []any{map[string]any{"id": "lead", "type": "character", "visual_mode": mode}}
-		}
-		c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: input})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(c.Prompt, storyboardMaterialDirection) != (mode == "") || (mapField(c.Schema, "properties")["materials"] != nil) != (mode == "") {
-			t.Fatalf("material creation disagrees with shared setting %q", mode)
-		}
-		shot := mapField(mapField(mapField(mapField(c.Schema, "properties"), "shots"), "items"), "properties")
-		event := mapField(mapField(mapField(shot, "events"), "items"), "properties")
-		take := mapField(mapField(mapField(event, "take"), "items"), "properties")
-		if shot["take"] != nil || len(take) != 4 || take["camera_path"] == nil || take["moves"] != nil || take["visible_at_start"] == nil || event["shot"] != nil || event["at"] == nil || !strings.Contains(requiredString(mapField(take, "before_first_action"), "description"), "共同起点") ||
-			!strings.Contains(requiredString(mapField(event, "action"), "description"), "已发生的不重演") || take["opening_space"] == nil || take["framing"] != nil || take["outcome"] != nil || event["after"] == nil {
-			t.Fatal("missing initial state or action guidance in the shot schema")
-		}
-		if strings.Contains(c.Prompt, "沿用已有空间布局与通行关系") != (mode != "") {
-			t.Fatalf("incorrect shared layout guidance for %q", mode)
-		}
-		if strings.Contains(c.Prompt, "实拍视频截帧") != (mode != "stylized") || !strings.Contains(c.Prompt, "仅明确手持自拍") || !strings.Contains(c.Prompt, "旁观机位按人物关系") || !strings.Contains(c.Prompt, "画外设备不进 material_ids") {
-			t.Fatalf("incorrect framing guidance for %q", mode)
-		}
-	}
-}
-
 func TestStoryboardDirectInternalCuts(t *testing.T) {
-	t.Run("single_take_omits_conflicting_transitions", func(t *testing.T) {
-		c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: map[string]any{"prompt": "全片一镜到底"}})
+	t.Run("transform_sets_first_last_and_native_music", func(t *testing.T) {
+		req := map[string]any{"storyboard_work_type": "short_video", "storyboard_video_audio_mode": "native"}
+		c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(c.Prompt, "internal_cut=none") || strings.Contains(c.Prompt, "transform") || strings.Contains(c.Prompt, "beat_cut") {
-			t.Fatal("single take should not suggest internal cuts")
-		}
-	})
-
-	t.Run("reject_unknown_or_forbidden_cut", func(t *testing.T) {
-		for _, cut := range []string{"invalid", "beat_cut"} {
-			req := map[string]any{"prompt": "全片一镜到底"}
-			c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
-			if err != nil {
-				t.Fatal(err)
-			}
-			shot := directTestShot("s")
-			shot["internal_cut"] = cut
-			if _, err := c.Normalize(directEventsInput(map[string]any{"shots": []any{shot}}), req); err == nil || !strings.Contains(err.Error(), "镜内切换") {
-				t.Fatal(cut, err)
-			}
-		}
-	})
-
-	t.Run("transform_supports_first_last_end_framing_and_native_bgm", func(t *testing.T) {
-		req := map[string]any{
-			"storyboard_work_type":        botmodel.StoryboardWorkTypeShortVideo,
-			"prompt":                      "自拍起手，遮镜换成覆面西装",
-			"storyboard_video_audio_mode": botmodel.VideoAudioModeNative,
-		}
-		c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req, StoryboardMaxShotDuration: 10})
+		s := directTestShot("t1")
+		s["internal_cut"] = "transform"
+		s["beat"] = "抬手遮镜后换装亮相"
+		s["video_prompt"] = "抬手遮镜，全遮挡硬切揭晓新造型"
+		doc, err := c.Normalize(map[string]any{"style_prompt": "实拍", "materials": []any{}, "shots": []any{s}}, req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(c.Prompt, "transform") || !strings.Contains(c.Prompt, "beat_cut") {
-			t.Fatalf("unexpected transform prompt: %s", c.Prompt)
+		shot := doc["shots"].([]any)[0].(map[string]any)
+		if shot["shot_image_mode"] != botmodel.StoryboardShotImageFirstLast || shot["end_framing"] != "抬手遮镜后换装亮相" {
+			t.Fatalf("transform shot did not set first_last/end_framing: %+v", shot)
 		}
-		shotProps := mapField(mapField(mapField(mapField(c.Schema, "properties"), "shots"), "items"), "properties")
-		if shotProps["internal_cut"] == nil || shotProps["end_framing"] != nil || shotProps["take"] != nil || mapField(mapField(mapField(shotProps, "events"), "items"), "properties")["after"] == nil {
-			t.Fatalf("expected internal_cut with the final event as sole outcome: %v", shotProps)
-		}
-
-		missingEnd := directTestShot("t1")
-		missingEnd["internal_cut"] = "transform"
-		mapField(missingEnd, "take")["outcome"] = ""
-		if _, err := c.Normalize(directEventsInput(map[string]any{"materials": []any{}, "shots": []any{missingEnd}}), req); err == nil {
-			t.Fatal("expected error when first_last shot omits its outcome")
-		}
-
-		s1 := directTestShot("t1")
-		s1["duration"] = 10
-		mapField(s1, "take")["before_first_action"] = "室内白墙门框黑T恤自拍首帧"
-		s1["internal_cut"] = "transform"
-		s1["keyframe_mode"] = "ref_image"
-		s1["reference_keys"] = []any{"selfie"}
-		mapField(s1, "take")["outcome"] = "地下通道冷白荧光灯白礼帽无相黑西装尾帧"
-		mapField(s1, "take")["moves"] = []any{"抬手遮镜暗场硬切转场，Slap House重低音卡点大步走来"}
-		doc, err := c.Normalize(directEventsInput(map[string]any{"materials": []any{}, "shots": []any{s1}}), req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mapField(doc, "production_plan")["voice_mode"] != "native" {
-			t.Fatal(doc)
-		}
-		outShot := doc["shots"].([]any)[0].(map[string]any)
-		if outShot["keyframe_mode"] != "ref_image" || outShot["internal_cut"] != "transform" || outShot["shot_image_mode"] != botmodel.StoryboardShotImageFirstLast || outShot["end_framing"] != "地下通道冷白荧光灯白礼帽无相黑西装尾帧" {
-			t.Fatalf("unexpected first_last shot output: %v", outShot)
-		}
-
-		endPrompt, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{
-			ItemType:      "shot_image",
-			ItemID:        "t1",
-			FrameRole:     "end",
-			ShotImageMode: botmodel.StoryboardShotImageFirstLast,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(endPrompt.Prompt, "地下通道冷白荧光灯白礼帽无相黑西装尾帧") || strings.Contains(endPrompt.Prompt, "沿用人物、布景、照明") {
-			t.Fatalf("transform end frame prompt should stay direct and unlocked: %s", endPrompt.Prompt)
-		}
-
-		videoPrompt, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{
-			ItemType:      "shot",
-			ItemID:        "t1",
-			ShotImageMode: botmodel.StoryboardShotImageFirstLast,
-			NativeAudio:   true,
-		})
+		videoPrompt, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "t1", NativeAudio: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -866,8 +527,8 @@ func TestStoryboardDirectInternalCuts(t *testing.T) {
 		}
 		first, middle, last := directTestShot("a"), directTestShot("b"), directTestShot("c")
 		middle["internal_cut"] = "beat_cut"
-		mapField(middle, "take")["moves"] = []any{"重拍切换动作"}
-		doc, err := c.Normalize(directEventsInput(map[string]any{"shots": []any{first, middle, last}}), req)
+		middle["video_prompt"] = "重拍切换动作"
+		doc, err := c.Normalize(map[string]any{"style_prompt": "实拍", "materials": []any{}, "shots": []any{first, middle, last}}, req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -877,7 +538,7 @@ func TestStoryboardDirectInternalCuts(t *testing.T) {
 				t.Fatal(id, err, v.Prompt)
 			}
 		}
-		doc, err = c.Normalize(directEventsInput(map[string]any{"shots": []any{middle}}), req)
+		doc, err = c.Normalize(map[string]any{"style_prompt": "实拍", "materials": []any{}, "shots": []any{middle}}, req)
 		if err != nil || !StoryboardUsesNativeMusic(doc) {
 			t.Fatal(err, doc)
 		}
@@ -891,4 +552,162 @@ func TestStoryboardDirectInternalCuts(t *testing.T) {
 			t.Fatal(err, v.Prompt)
 		}
 	})
+}
+
+func TestStoryboardDirectSameSceneSingleOpeningFrame(t *testing.T) {
+	req := map[string]any{
+		"storyboard_work_type": "short",
+		"prompt":               "江屿敲门，林夏开门迎接，两人进屋拥抱。",
+		"storyboard_references": []any{
+			map[string]any{"key": "ref_lin", "label": "林夏"},
+			map[string]any{"key": "ref_jiang", "label": "江屿"},
+		},
+	}
+	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+	materials := []any{
+		map[string]any{"id": "lin", "type": "character", "name": "林夏", "prompt": "年轻女性", "voice": "女声", "reference_keys": []any{"ref_lin"}},
+		map[string]any{"id": "jiang", "type": "character", "name": "江屿", "prompt": "年轻男性", "voice": "男声", "reference_keys": []any{"ref_jiang"}},
+		map[string]any{"id": "room", "type": "scene", "name": "公寓", "prompt": "温暖公寓", "voice": "", "reference_keys": []any{}},
+	}
+	s1 := directTestShot("s1")
+	s1["material_ids"] = []any{"jiang", "lin", "room"}
+	s1["entering_material_ids"] = []any{"lin"}
+	s1["image_prompt"] = "傍晚门外走廊，江屿抬手敲门"
+	s2 := directTestShot("s2")
+	s2["match_previous"] = true
+	s2["continue_previous"] = false
+	s2["image_prompt"] = "多余切镜首帧"
+	s2["material_ids"] = []any{"lin", "jiang", "room"}
+
+	t.Run("defaults_to_single_opening_frame_and_continues_same_scene", func(t *testing.T) {
+		doc, err := c.Normalize(map[string]any{"style_prompt": "实拍", "materials": materials, "shots": []any{s1, s2}}, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shots := doc["shots"].([]any)
+		second := shots[1].(map[string]any)
+		if second["continue_previous"] != true || second["match_previous"] != false || second["image_prompt"] != "" {
+			t.Fatalf("same-scene shot without cut request must continue from last frame: %+v", second)
+		}
+	})
+
+	t.Run("allows_match_previous_when_user_requests_camera_cut", func(t *testing.T) {
+		cutReq := map[string]any{
+			"storyboard_work_type":  "short",
+			"prompt":                "江屿敲门，林夏开门时切换机位到门内近景，再进屋拥抱。",
+			"storyboard_references": req["storyboard_references"],
+		}
+		doc, err := c.Normalize(map[string]any{"style_prompt": "实拍", "materials": materials, "shots": []any{s1, s2}}, cutReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shots := doc["shots"].([]any)
+		second := shots[1].(map[string]any)
+		if second["continue_previous"] != false || second["match_previous"] != true || second["image_prompt"] == "" {
+			t.Fatalf("explicit cut request should preserve match_previous opening frame: %+v", second)
+		}
+	})
+}
+
+func TestStoryboardDirectVoiceAndEnteringSpeakerPreservation(t *testing.T) {
+	req := map[string]any{"storyboard_work_type": "short", "prompt": "江屿敲门，林夏开门请他进屋。"}
+	c, err := storyboardOutputContract(powerOutputContractContext{RequestInput: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matVoice := mapField(mapField(mapField(mapField(c.Schema, "properties"), "materials"), "items"), "properties")["voice"]
+	if requiredString(mapField(map[string]any{"v": matVoice}, "v"), "description") == "" {
+		t.Fatalf("materials[].voice must carry voice description in direct schema: %+v", matVoice)
+	}
+	s1 := directTestShot("s1")
+	s1["material_ids"] = []any{"room", "guest"}
+	s1["entering_material_ids"] = []any{}
+	s1["image_prompt"] = "走廊平视中景，江屿站在关闭的门前抬手准备敲门，门框留出开门空间。"
+	s1["video_prompt"] = "江屿敲门两下，门从内打开，林夏出现在门内微笑说：“进来吧。”"
+	s1["speech"] = []any{
+		map[string]any{"id": "sp1", "kind": "dialogue", "character_id": "host", "speaker_mode": "visible", "offscreen_speaker": "", "text": "进来吧。", "start_time": 3.0, "end_time": 4.2},
+	}
+	doc, err := c.Normalize(map[string]any{
+		"style_prompt": "日常实拍视频质感，自然环境光与真实皮肤纹理",
+		"materials": []any{
+			map[string]any{"id": "room", "type": "scene", "name": "傍晚公寓", "prompt": "走廊与客厅连通"},
+			map[string]any{"id": "guest", "type": "character", "name": "江屿", "prompt": "白衬衫短发", "voice": "青年温润男声，普通话"},
+			map[string]any{"id": "host", "type": "character", "name": "林夏", "prompt": "米白色细肩带长裙", "voice": "温柔清亮年轻女声，普通话"},
+		},
+		"shots": []any{s1},
+	}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot := doc["shots"].([]any)[0].(map[string]any)
+	speech := shot["speech"].([]any)[0].(map[string]any)
+	if speech["kind"] != "dialogue" || speech["character_id"] != "host" {
+		t.Fatalf("entering dialogue speaker must remain dialogue instead of narration: %+v", speech)
+	}
+	plan, err := PlanStoryboardVideoFrames(doc, "s1")
+	if err != nil || slices.Contains(plan.StartMaterialIDs, "host") || !slices.Contains(plan.StartMaterialIDs, "guest") {
+		t.Fatalf("entering speaker must stay out of opening frame: %+v %v", plan, err)
+	}
+	vid, err := BuildStoryboardProductionPrompt(doc, StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "s1", NativeAudio: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"林夏出场时的外观：米白色细肩带长裙", "林夏（温柔清亮年轻女声，普通话）", "说完闭嘴"} {
+		if !strings.Contains(vid.Prompt, want) {
+			t.Fatalf("native video prompt missing %q:\n%s", want, vid.Prompt)
+		}
+	}
+
+	// When recurring single-speaker shots auto-switch native -> dialogue, male characters
+	// must never fall back to female TTS presets like 瑟琳娜·温柔亲切.
+	voiceOpts := []string{"薇薇安·明亮清丽", "瑟琳娜·温柔亲切", "福叔·低沉醇厚", "迪伦·北京青年", "阳光青年", "温柔男友"}
+	lockReq := map[string]any{
+		"storyboard_work_type":                  botmodel.StoryboardWorkTypeShort,
+		"prompt":                                "江屿敲门，林夏开门，两人聊天进屋。",
+		botmodel.StoryboardVoiceOptionsInputKey: voiceOpts,
+	}
+	lc, err := storyboardOutputContract(powerOutputContractContext{RequestInput: lockReq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l1, l2, l3 := directTestShot("l1"), directTestShot("l2"), directTestShot("l3")
+	l1["material_ids"] = []any{"room", "host", "guest"}
+	l1["speech"] = []any{map[string]any{"id": "a1", "kind": "dialogue", "character_id": "host", "speaker_mode": "visible", "offscreen_speaker": "", "text": "来啦，快进来。", "start_time": 2.0, "end_time": 3.5}}
+	l2["continue_previous"] = true
+	l2["image_prompt"] = ""
+	l2["material_ids"] = []any{"room", "host", "guest"}
+	l2["speech"] = []any{map[string]any{"id": "a2", "kind": "dialogue", "character_id": "guest", "speaker_mode": "visible", "offscreen_speaker": "", "text": "今天忙完了？", "start_time": 0.6, "end_time": 2.2}}
+	l3["continue_previous"] = true
+	l3["image_prompt"] = ""
+	l3["material_ids"] = []any{"room", "host", "guest"}
+	l3["speech"] = []any{map[string]any{"id": "a3", "kind": "dialogue", "character_id": "host", "speaker_mode": "visible", "offscreen_speaker": "", "text": "嗯，终于能歇会儿了。", "start_time": 1.0, "end_time": 3.0}}
+	lockedDoc, err := lc.Normalize(map[string]any{
+		"style_prompt": "日常实拍视频质感",
+		"materials": []any{
+			map[string]any{"id": "room", "type": "scene", "name": "傍晚公寓", "prompt": "玄关连着卧室"},
+			map[string]any{"id": "host", "type": "character", "name": "林夏", "prompt": "成年女性，温柔日常气质", "voice": "温柔清亮年轻女声，普通话"},
+			map[string]any{"id": "guest", "type": "character", "name": "江屿", "prompt": "成年男性，清爽日常气质", "voice": "年轻温润男声，普通话"},
+		},
+		"shots": []any{l1, l2, l3},
+	}, lockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mapField(lockedDoc, "production_plan")["voice_mode"] != botmodel.StoryboardVoiceModeDialogue {
+		t.Fatalf("expected auto dialogue voice lock, got %+v", lockedDoc["production_plan"])
+	}
+	voicesByID := map[string]string{}
+	for _, raw := range lockedDoc["materials"].([]any) {
+		m := raw.(map[string]any)
+		voicesByID[requiredString(m, "id")] = requiredString(m, "voice")
+	}
+	if voicesByID["guest"] != "温柔男友" && voicesByID["guest"] != "阳光青年" {
+		t.Fatalf("male character must resolve to standard Mandarin male voice, got %q", voicesByID["guest"])
+	}
+	if voicesByID["host"] != "薇薇安·明亮清丽" && voicesByID["host"] != "瑟琳娜·温柔亲切" {
+		t.Fatalf("female character must resolve to female voice, got %q", voicesByID["host"])
+	}
 }

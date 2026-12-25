@@ -81,7 +81,7 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 				}
 				_, types, lookup, _ := normalizeStoryboardMaterials(materials)
 				mirror := len(shots) == 0 && requiredString(request, "_storyboard_shot_edit") != ""
-				normalized, err := directStoryboardShot(shot, shots, connection, mirror, len(defs) > 0, contract, storyboardCutPolicy(contract, request), storyboardRequestedVoiceMode(contract, planningOutput, request), types, lookup, lines)
+				normalized, err := normalizeDirectShot(shot, shots, connection, mirror, contract, storyboardCutPolicy(contract, request), storyboardRequestedVoiceMode(contract, planningOutput, request), types, lookup, lines)
 				if err != nil {
 					continue
 				}
@@ -117,7 +117,7 @@ func storyboardPartialPreview(arguments string, request map[string]any) (map[str
 			if count, ok := integerValue(value); ok && count > 0 && count <= botmodel.StoryboardMaxShots {
 				targetCount = count
 			}
-		case "title", "summary", "style_prompt", "visual_mode", "aspect_ratio", "narrator_voice":
+		case "title", "summary", "visual_mode", "style_prompt", "aspect_ratio", "narrator_voice":
 			if text, ok := value.(string); ok {
 				preview[key] = text
 			}

@@ -571,7 +571,7 @@ func TestStoryboardDirectEditAndAppend(t *testing.T) {
 			current := map[string]any{"work_type": spec.Key, "shots": []any{map[string]any{"id": "first", "duration": 5, "scene_index": 1, "end_framing": "旧构图"}}}
 			for i, id := range []string{"first", "new"} {
 				prompt, err := storyboardShotGenerationPrompt(current, id, i, 2, 5, "慢动作转身")
-				if err != nil || strings.Contains(prompt, "action_cues") || !strings.Contains(prompt, "每次新起拍在首个事件写一次 take，续拍沿用接点") || strings.Contains(prompt, "填写 image_prompt") || !strings.Contains(prompt, "慢动作转身") {
+				if err != nil || strings.Contains(prompt, "action_cues") || !strings.Contains(prompt, "保留原定动作顺序、已有素材 ID 和未改动的机位关系") || !strings.Contains(prompt, "慢动作转身") {
 					t.Fatal(err, prompt)
 				}
 				if i == 0 && !strings.Contains(prompt, "接上下镜") || i == 1 && !strings.Contains(prompt, "不重演上一镜") {
@@ -682,5 +682,20 @@ func TestCanvasStoryboardTransformFirstLast(t *testing.T) {
 	meta := mapValue(mapValue(reviewRes["output"])["meta"])
 	if meta["video_review_status"] != "skipped" {
 		t.Fatalf("expected transform hard-cut review skipped, got %v", meta)
+	}
+}
+
+func TestCanvasShortFilmAppendContinuityEntry(t *testing.T) {
+	prev := map[string]any{"exit": "举起"}
+	current := map[string]any{"shots": []any{map[string]any{"id": "a", "continuity_state": prev}}, "materials": []any{map[string]any{"id": "p", "name": "杯子", "type": "prop"}}}
+	state := map[string]any{"entry": "", "exit": "放好"}
+	generated := map[string]any{"materials": []any{map[string]any{"id": "cup", "type": "prop", "name": "杯子"}}, "shots": []any{map[string]any{"id": "b", "duration": 5, "continue_previous": true, "image_prompt": "", "video_prompt": "放好", "material_ids": []any{"cup"}, "continuity_state": state}}}
+	shot, _, err := mergeGeneratedStoryboardShot(current, generated, "b", 1, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := mapValue(shot["continuity_state"])
+	if out["entry"] != "举起" || out["exit"] != "放好" {
+		t.Fatal(out)
 	}
 }

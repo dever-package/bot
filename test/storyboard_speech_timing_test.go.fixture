@@ -1200,4 +1200,24 @@ func TestStoryboardContinuityRenderedSceneColorMatch(t *testing.T) {
 			t.Fatal(before, after)
 		}
 	}
+
+	// Natural lighting change across a moving take (dark doorway -> bright window -> continuation at bright window)
+	// must NOT pull the bright continuation back toward clip 1's dark anchor.
+	darkPath := filepath.Join(dir, "dark.mp4")
+	panPath := filepath.Join(dir, "pan.mp4")
+	brightPath := filepath.Join(dir, "bright.mp4")
+	run("-f", "lavfi", "-i", "color=c=0x505050:s=96x64:r=24:d=1", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:v", "libx264", "-c:a", "aac", darkPath)
+	run("-f", "lavfi", "-i", "color=c=0x505050:s=96x64:r=24:d=0.5", "-f", "lavfi", "-i", "color=c=0x909090:s=96x64:r=24:d=0.5", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:v", "libx264", "-c:a", "aac", panPath)
+	run("-f", "lavfi", "-i", "color=c=0x909090:s=96x64:r=24:d=1", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:v", "libx264", "-c:a", "aac", brightPath)
+	prepared := []ffmpegPreparedClip{
+		{Clip: ffmpegCompositionClip{ID: "c1", TransitionToNext: ffmpegCompositionTransition{MatchColor: true, Type: "none"}}, VisualVideoPath: darkPath, Duration: 1},
+		{Clip: ffmpegCompositionClip{ID: "c2", TransitionToNext: ffmpegCompositionTransition{MatchColor: true, Type: "none"}}, VisualVideoPath: panPath, Duration: 1},
+		{Clip: ffmpegCompositionClip{ID: "c3"}, VisualVideoPath: brightPath, Duration: 1},
+	}
+	if err := prepareFFmpegColorMatches(ctx, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if prepared[2].ColorFilter != "" {
+		t.Fatalf("continuation at matching bright seam must not be pulled back to earlier dark anchor: %s", prepared[2].ColorFilter)
+	}
 }

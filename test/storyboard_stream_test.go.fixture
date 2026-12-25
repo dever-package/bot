@@ -1,9 +1,10 @@
 package energon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"strings"
 	"testing"
 
 	botmodel "github.com/dever-package/bot/model/energon"
@@ -12,8 +13,10 @@ import (
 
 func storyboardReferenceStreamShot(id string) map[string]any {
 	return map[string]any{
-		"id": id, "duration": 4, "take": map[string]any{"visible_at_start": []any{"actor", "car", "umbrella"}, "opening_space": "低机位", "before_first_action": "雪中全景，角色站在车门左侧，右手握住收拢的伞柄，画面不出现文字；引用 \\\"order\\\": 和 target_shot_count 不是字段🙂", "moves": []any{"雪花飘落，角色在车门旁利落撑开雨伞，退后一步站稳。"}, "outcome": "角色撑着伞"},
-		"camera_setup_id": "cam_1", "material_ids": []any{"actor", "car", "umbrella"},
+		"id": id, "beat": "角色撑着伞", "duration": 4,
+		"image_prompt": "雪中全景，角色站在车门左侧，右手握住收拢的伞柄，画面不出现文字；引用 \\\"order\\\": 和 target_shot_count 不是字段🙂",
+		"video_prompt": "雪花飘落，角色在车门旁利落撑开雨伞，退后一步站稳。",
+		"camera_setup_id": "cam_1", "material_ids": []any{"actor", "car", "umbrella"}, "entering_material_ids": []any{},
 		"match_previous": false, "continue_previous": false, "speech": []any{},
 	}
 }
@@ -41,11 +44,10 @@ func TestStoryboardReferencePromptStreamCompletedShotsAndLateMetadata(t *testing
 	first := storyboardReferenceStreamShot("first")
 	second := storyboardReferenceStreamShot("second")
 	second["continue_previous"] = true
-	mapField(second, "take")["before_first_action"] = ""
-	mapField(second, "take")["moves"] = []any{"镜头微推，角色扣住伞柄在车旁静静等候。"}
-	data := directEventsInput(map[string]any{"shots": []any{first, second}})
-	firstJSON, _ := json.Marshal(data["shots"].([]any)[0])
-	secondJSON, _ := json.Marshal(data["shots"].([]any)[1])
+	second["image_prompt"] = ""
+	second["video_prompt"] = "镜头微推，角色扣住伞柄在车旁静静等候。"
+	firstJSON, _ := json.Marshal(first)
+	secondJSON, _ := json.Marshal(second)
 	progress := newPowerOutputStreamProgress(botmodel.Power{Kind: "text", OutputType: botmodel.OutputTypeStoryboard})
 	initial, changed := storyboardReferenceConsumeFragment(progress,
 		`{"title":"正文中提到 \"order\": 和 \"target_shot_count\": 50","shots":[`+string(firstJSON)+`,`+string(secondJSON[:len(secondJSON)/2]))
@@ -65,7 +67,7 @@ func TestStoryboardReferencePromptStreamCompletedShotsAndLateMetadata(t *testing
 		t.Fatal("Flush must emit the completed last shot even when begun count stayed equal")
 	}
 	readyShots := storyboardReferencePreview(t, ready)["shots"].([]any)
-	if readyShots[0].(map[string]any)["video_prompt"] != "起始画面：低机位。"+mapField(first, "take")["before_first_action"].(string)+"\n雪花飘落，角色在车门旁利落撑开雨伞，退后一步站稳。\n角色撑着伞" || readyShots[0].(map[string]any)["beat"] != "角色撑着伞" || readyShots[1].(map[string]any)["continue_previous"] != true {
+	if readyShots[0].(map[string]any)["video_prompt"] != "雪花飘落，角色在车门旁利落撑开雨伞，退后一步站稳。" || readyShots[0].(map[string]any)["beat"] != "角色撑着伞" || readyShots[1].(map[string]any)["continue_previous"] != true {
 		t.Fatalf("preview did not preserve direct shot prompts: %v", readyShots)
 	}
 	storyboardReferenceConsumeFragment(progress, `,"target_shot_count":2,"aspect_ratio":"9:16","materials":[{"id":"actor","type":"character","name":"角色","prompt":"黑衣"}]}`)
@@ -79,19 +81,16 @@ func TestStoryboardReferencePromptStreamCompletedShotsAndLateMetadata(t *testing
 }
 
 func TestStoryboardReferencePromptStreamCapsAtMaxShots(t *testing.T) {
-	var buf bytes.Buffer
-	buf.WriteString(`{"shots":[`)
+	var shots []any
 	for i := 0; i < botmodel.StoryboardMaxShots+3; i++ {
-		if i > 0 {
-			buf.WriteByte(',')
-		}
-		shot := storyboardReferenceStreamShot(fmt.Sprintf("shot-%d", i+1))
-		raw, _ := json.Marshal(directEventsInput(map[string]any{"shots": []any{shot}})["shots"].([]any)[0])
-		buf.Write(raw)
+		shots = append(shots, storyboardReferenceStreamShot(fmt.Sprintf("shot-%d", i+1)))
 	}
-	buf.WriteString(`]}`)
+	buf, err := json.Marshal(map[string]any{"shots": shots})
+	if err != nil {
+		t.Fatal(err)
+	}
 	progress := newPowerOutputStreamProgress(botmodel.Power{Kind: "text", OutputType: botmodel.OutputTypeStoryboard})
-	output, changed := storyboardReferenceConsumeFragment(progress, buf.String())
+	output, changed := storyboardReferenceConsumeFragment(progress, string(buf))
 	if !changed || len(storyboardReferencePreview(t, output)["shots"].([]any)) != botmodel.StoryboardMaxShots || output["meta"].(map[string]any)["generated_count"] != botmodel.StoryboardMaxShots {
 		t.Fatal("preview exceeded the domain shot limit")
 	}
@@ -111,7 +110,7 @@ func TestStoryboardReferencePromptStreamWaitsForCompleteNumericCount(t *testing.
 
 func TestStoryboardReferencePromptStreamRequiresCurrentShotSchema(t *testing.T) {
 	complete := storyboardReferenceStreamShot("complete")
-	encoded, err := json.Marshal(directEventsInput(map[string]any{"shots": []any{complete}}))
+	encoded, err := json.Marshal(map[string]any{"shots": []any{complete}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,14 +118,10 @@ func TestStoryboardReferencePromptStreamRequiresCurrentShotSchema(t *testing.T) 
 	if len(preview["shots"].([]any)) != 1 {
 		t.Fatal("the complete current-schema shot must appear in the preview")
 	}
-	for _, key := range []string{"id", "duration", "events", "camera_setup_id", "match_previous", "continue_previous", "material_ids", "speech"} {
+	for _, key := range []string{"id", "duration", "image_prompt", "video_prompt", "camera_setup_id", "match_previous", "continue_previous", "material_ids"} {
 		t.Run(key, func(t *testing.T) {
-			incomplete := make(map[string]any, len(complete))
-			for name, value := range directEventsInput(map[string]any{"shots": []any{complete}})["shots"].([]any)[0].(map[string]any) {
-				if name != key {
-					incomplete[name] = value
-				}
-			}
+			incomplete := maps.Clone(complete)
+			delete(incomplete, key)
 			encoded, err := json.Marshal(map[string]any{"shots": []any{incomplete}})
 			if err != nil {
 				t.Fatal(err)
@@ -142,28 +137,29 @@ func TestStoryboardReferencePromptStreamRequiresCurrentShotSchema(t *testing.T) 
 func TestStoryboardReferencePromptStreamDirect(t *testing.T) {
 	a, b := directTestShot("a"), directTestShot("b")
 	b["continue_previous"] = true
-	mapField(b, "take")["before_first_action"] = ""
-	bad := directTestShot("bad")
-	delete(mapField(bad, "take"), "before_first_action")
-	data, err := json.Marshal(directEventsInput(map[string]any{"shots": []any{a, a, bad, b}}))
+	b["image_prompt"] = ""
+	bad := maps.Clone(b)
+	delete(bad, "duration")
+	input := map[string]any{"shots": []any{a, a, bad, b}, "style_prompt": "生活实拍"}
+	data, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for n, fragment := range map[int][]byte{2: data, 1: data[:len(data)-3]} {
+	for n, fragment := range map[int][]byte{2: data, 1: data[:strings.LastIndex(string(data), `],"style_prompt"`)-1]} {
 		preview, observed, _ := storyboardPartialPreview(string(fragment), map[string]any{"storyboard_work_type": "short"})
 		shots := preview["shots"].([]any)
 		if observed != 4 || len(shots) != n {
 			t.Fatalf("%d %v", observed, shots)
 		}
 		first := shots[0].(map[string]any)
-		if first["start_framing"] != "中景。窗光落在旅人的肩上" || first["video_prompt"] != "起始画面：中景。窗光落在旅人的肩上\n旅人循声转头，低声问：“谁？”\n旅人转身面向窗外" || first["beat"] != "旅人转身面向窗外" || first["transition_type"] != "none" || first["captions"] == nil {
+		if first["start_framing"] != "中景，窗光落在旅人的肩上" || first["video_prompt"] != "旅人循声转头，低声问：“谁？”" || first["beat"] != "旅人转身面向窗外" || first["transition_type"] != "none" || first["captions"] == nil {
 			t.Fatal(first)
 		}
 	}
 	// MV direct stream preserves lyric_line_indexes and forces empty speech.
 	mvShot := directTestShot("mv-1")
 	mvShot["lyric_line_indexes"] = []any{1, 2}
-	mvData, _ := json.Marshal(directEventsInput(map[string]any{"shots": []any{mvShot}}))
+	mvData, _ := json.Marshal(map[string]any{"shots": []any{mvShot}, "style_prompt": "实拍"})
 	mvPreview, _, _ := storyboardPartialPreview(string(mvData), map[string]any{"storyboard_work_type": botmodel.StoryboardWorkTypeMV})
 	mvShots := mvPreview["shots"].([]any)
 	if len(mvShots) != 1 || len(mvShots[0].(map[string]any)["lyric_line_indexes"].([]any)) != 2 {

@@ -47,7 +47,7 @@ func TestStoryboardContinuityMVPlanningTool(t *testing.T) {
 	if function["strict"] != true || shots["minItems"] != 6.0 || shots["maxItems"] != 6.0 || item["type"] != "object" {
 		t.Fatal("MV request must constrain every shot and use the soundtrack shot count range")
 	}
-	if fields["take"] != nil || fields["image_prompt"] != nil || fields["video_prompt"] != nil || fields["lyric_line_indexes"] == nil || fields["action_cues"] != nil || mapField(fields, "speech")["maxItems"] != 0.0 {
+	if fields["take"] != nil || fields["performance"] != nil || fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["lyric_line_indexes"] == nil || fields["action_cues"] != nil || mapField(fields, "speech")["maxItems"] != 0.0 {
 		t.Fatalf("MV direct wire schema invalid: %v", fields)
 	}
 }
@@ -77,7 +77,7 @@ func TestStoryboardContinuityPromoPlanningTool(t *testing.T) {
 		shot := mapField(mapField(mapField(schema, "properties"), "shots"), "items")
 		fields := mapField(shot, "properties")
 		speech := mapField(mapField(mapField(fields, "speech"), "items"), "properties")
-		if fields["take"] != nil || fields["image_prompt"] != nil || fields["video_prompt"] != nil || fields["action_cues"] != nil || fields["keyframe_mode"] == nil || fields["reference_keys"] == nil {
+		if fields["take"] != nil || fields["performance"] != nil || fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["action_cues"] != nil || fields["keyframe_mode"] == nil || fields["reference_keys"] == nil {
 			t.Fatalf("promo must use unified direct schema (edit=%q): %v", edit, fields)
 		}
 		if speech["character_id"] == nil || speech["speaker_mode"] == nil || speech["start_time"] == nil {
@@ -286,7 +286,7 @@ func TestStoryboardContinuityNormalization(t *testing.T) {
 				mapField(shot, "take")["opening_space"] = "手部特写"
 				mapField(shot, "take")["before_first_action"] = "手指压住书页。"
 			})
-			if matched[1]["continue_previous"] != false || matched[1]["match_previous"] != true || matched[1]["start_framing"] != "手部特写。手指压住书页" || !strings.HasPrefix(matched[1]["video_prompt"].(string), "起始画面：手部特写。手指压住书页\n") {
+			if matched[1]["continue_previous"] != false || matched[1]["match_previous"] != true || matched[1]["start_framing"] != "手部特写。手指压住书页" || strings.Contains(matched[1]["video_prompt"].(string), "手指压住书页") || matched[1]["video_prompt"] == "" {
 				t.Fatalf("camera change lost its new framing: %+v", matched[1])
 			}
 		})
@@ -307,7 +307,7 @@ func TestStoryboardContinuityAllWorkTypesUseDirectContract(t *testing.T) {
 		if strings.Contains(contract.Prompt, "action_cues") || strings.Contains(contract.Prompt, "continuity_state") {
 			t.Fatalf("%s prompt leaked retired planning fields", spec.Key)
 		}
-		if !strings.Contains(contract.Prompt, "take") || strings.Contains(contract.Prompt, "image_prompt") || strings.Contains(contract.Prompt, "video_prompt") {
+		if !strings.Contains(contract.Prompt, "scene_plan") || !strings.Contains(contract.Prompt, "image_prompt") || !strings.Contains(contract.Prompt, "video_prompt") {
 			t.Fatalf("%s prompt missing direct shot instructions", spec.Key)
 		}
 	}
@@ -333,71 +333,25 @@ func TestStoryboardContinuityPreservesLongSpeechAndActualShotTotals(t *testing.T
 }
 
 func TestStoryboardContinuityTracksActionsAcrossCameraCuts(t *testing.T) {
-	const opening = "应急杆拉到底，车门滑开"
-	const rescue = "同伴握紧右手向外拉，主角跨过门槛，双脚落在站台"
-	const seated = "在座椅上撑坐"
-	const threshold = "站在车厢内门槛前，右手尚未握住同伴"
-	const clasped = "站在车厢内门槛前，右手已握住同伴"
-	const platform = "双脚落在站台地面，右手仍握住同伴"
-	fact := func(id, before, after, action string) map[string]any {
-		return map[string]any{"material_id": id, "before": before, "after": after, "action": action}
-	}
-	shot := func(id, framing string, materials []any, facts ...any) map[string]any {
-		if facts == nil {
-			facts = []any{}
-		}
-		return map[string]any{
-			"id": id, "duration": 5, "description": framing, "video_prompt": "自然表演，保留环境原声",
-			"start_framing": framing, "end_framing": framing, "material_ids": materials,
-			"match_previous": false, "continue_previous": false,
-			"continuity_state": map[string]any{"time_jump": "", "facts": facts},
-		}
-	}
-	trainCast := []any{"train", "actor"}
 	output := map[string]any{
-		"aspect_ratio":    "9:16",
-		"production_plan": map[string]any{"voice_mode": "native", "subtitle_mode": "off"},
-		"materials": []any{
-			map[string]any{"id": "train", "type": "scene", "name": "车厢", "prompt": "金属车厢，右侧有滑门"},
-			map[string]any{"id": "actor", "type": "character", "name": "主角", "prompt": "深色外套"},
-		},
 		"shots": []any{
-			shot("wake", "车厢内中景", trainCast, fact("actor", "躺在座椅上", seated, "主角用肘撑起上身"), fact("train", "滑门关闭", "", "")),
-			shot("open", "门边侧机位", trainCast, fact("train", "滑门关闭", "滑门开启", opening), fact("actor", seated, threshold, "主角起身走到门槛前")),
-			shot("reaction", "角色面部特写，车门在画外", []any{"actor"}),
-			shot("reach", "站台侧手部近景", trainCast, fact("actor", threshold, clasped, "主角伸手并握住同伴的手")),
-			shot("rescue", "侧面全景显示门槛和站台", trainCast, fact("actor", clasped, platform, rescue)),
-			shot("settle", "站台中景", trainCast, fact("train", "滑门开启", "滑门关闭", "主角已在站台，滑门合拢")),
+			map[string]any{"id": "s1", "continuity_state": map[string]any{"entry": "", "exit": "进门"}},
+			map[string]any{"id": "s2", "continue_previous": true, "continuity_state": map[string]any{"entry": "进门", "exit": "坐下"}},
+			map[string]any{"id": "s3", "continue_previous": false, "match_previous": false, "continuity_state": map[string]any{"time_jump": "十分钟后"}},
 		},
 	}
 	if err := ResolveStoryboardContinuity(output); err != nil {
 		t.Fatal(err)
 	}
 	shots := output["shots"].([]any)
-	crossing := mapField(shots[4].(map[string]any), "continuity_state")
-	crossingFacts := crossing["facts"].([]any)
-	crossing["facts"] = []any{fact("actor", "右手已握住同伴", platform, rescue)}
-	if err := ResolveStoryboardContinuity(output); err == nil || !strings.Contains(err.Error(), "镜头 4→5 接不上") {
-		t.Fatalf("a partial state must not silently preserve the old position: %v", err)
+	shots[2].(map[string]any)["continue_previous"] = true
+	if err := ResolveStoryboardContinuity(output); err == nil || !strings.Contains(err.Error(), "已安排换场或跳时") {
+		t.Fatalf("time jump with continue_previous must be rejected: %v", err)
 	}
-	crossing["facts"] = []any{crossingFacts[0], fact("actor", clasped, "站在车厢内门槛前", "主角站起来")}
-	if err := ResolveStoryboardContinuity(output); err == nil || !strings.Contains(err.Error(), "重复安排") {
-		t.Fatalf("a second state for the same actor must be rejected: %v", err)
-	}
-	crossing["facts"] = crossingFacts
-	closing := mapField(shots[5].(map[string]any), "continuity_state")
-	closingFact := closing["facts"].([]any)[0].(map[string]any)
-	closingFact["before"] = "半关"
-	if err := ResolveStoryboardContinuity(output); err == nil || !strings.Contains(err.Error(), "镜头 5→6 接不上") {
-		t.Fatalf("unexpected change between adjacent shots: %v", err)
-	}
-	closing["time_jump"] = "十分钟后，站台只剩主角"
-	if err := ResolveStoryboardContinuity(output); err != nil {
-		t.Fatalf("a planned time jump can establish a new starting state: %v", err)
-	}
-	closingFact["action"] = ""
-	if err := ResolveStoryboardContinuity(output); err == nil || !strings.Contains(err.Error(), "本镜实际演出") {
-		t.Fatalf("a jump does not authorize actionless changes inside a shot: %v", err)
+	shots[2].(map[string]any)["continue_previous"] = false
+	shots[2].(map[string]any)["match_previous"] = true
+	if err := ResolveStoryboardContinuity(output); err == nil || !strings.Contains(err.Error(), "已安排换场或跳时") {
+		t.Fatalf("time jump with match_previous must be rejected: %v", err)
 	}
 }
 

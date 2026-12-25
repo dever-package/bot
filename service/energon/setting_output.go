@@ -8,7 +8,9 @@ import (
 )
 
 // Shared by the setting node and storyboards that create their own materials.
-const storyboardMaterialDirection = "依据原文、指定设定和参考图，prompt 只写可复用的稳定特征，省去剧情、表情变化和机位。前置自拍时手机就是机位，对镜自拍或他拍看得到设备时才列入。photoreal 真人以符合年龄和身份的五官、肤色和衣着细节区分，非人角色按自身形态，stylized 沿用画风。场景标明内外边界、出入口与关键陈设的相对位置、区域如何连通与活动空间、光源方向、材质和使用痕迹。道具写材质与尺度。"
+const storyboardMaterialDirection = "style_prompt 写一句统一的静态画风、光线与质感基调，不含动作、运镜或声音。素材只写可复用的稳定外观，参考编号只填 reference_keys；带参考图的角色默认沿用原图衣着与发型，除非用户明确要求换装。前置自拍时手机就是机位，对镜或他拍看到设备时才列入。写实真人按年龄和身份写自然五官、肤色、发丝与衣着，不美颜摆拍；非人角色按自身形态；风格化沿用指定画风。场景写清空间连通、出入口、关键陈设、自然光源与使用痕迹。道具写材质和现实尺度。"
+const storyboardStyleDescription = "一句统一的静态画风、光线与质感基调。写实按实拍视频自然截帧，保留自然环境光、真实皮肤纹理与衣褶碎发；风格化严格遵循指定画风。"
+const storyboardMaterialVoiceDescription = "用户指定的声音优先。原生对白用一句短语记录已确定的角色声音身份：年龄感、已知男声或女声及语言，供每句对白复用，不要求音色 ID；未知项不猜。独立配音只用明确配置，非角色留空。"
 
 func storyboardMaterialSchema() map[string]any {
 	return map[string]any{
@@ -18,7 +20,7 @@ func storyboardMaterialSchema() map[string]any {
 			"type":           map[string]any{"type": "string", "enum": []any{"character", "scene", "prop"}},
 			"name":           map[string]any{"type": "string", "minLength": 1},
 			"prompt":         map[string]any{"type": "string", "minLength": 1, "description": storyboardMaterialPromptDescription},
-			"voice":          map[string]any{"type": "string", "description": "用户指定的声音优先。原生对白用一句短语记录已确定的角色声音身份：年龄感、已知男声或女声及语言，供每句对白复用，不要求音色 ID；未知项不猜。独立配音只用明确配置，非角色留空。"},
+			"voice":          map[string]any{"type": "string", "description": storyboardMaterialVoiceDescription},
 			"reference_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "uniqueItems": true},
 		},
 		"required":             []any{"id", "type", "name", "prompt", "voice", "reference_keys"},
@@ -30,14 +32,14 @@ func settingOutputContract(_ powerOutputContractContext) (powerOutputContract, e
 	return powerOutputContract{
 		Type:        "设定",
 		Description: "提交角色、场景和道具设定，供多个分镜共用。",
-		Prompt:      "根据用户内容提取需要的角色、场景和道具，提交 submit_output。输入中的 " + botmodel.SettingSourceInputKey + " 是用户引用的上游故事或资料原文，素材必须来自其中出场的实体，保留原有名称与身份。只生成素材设定，不生成镜头。每个素材提供唯一且稳定的 id、名称及完整的视觉描述。同一实体只出现一次，类型为 character、scene 或 prop。没有出场的类别可以为空，不为凑数量添加素材。画风、画幅遵循用户需求。" + storyboardMaterialDirection,
+		Prompt:      "从用户内容及 " + botmodel.SettingSourceInputKey + " 原文提取出场的角色、场景和道具，保留名称与身份。每个实体只设定一次，使用稳定 ID，画风与画幅遵循用户要求。只提交设定，不生成镜头。" + storyboardMaterialDirection,
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"type":         map[string]any{"type": "string", "enum": []any{botmodel.OutputTypeSetting}},
 				"version":      map[string]any{"type": "integer", "enum": []any{1}},
 				"title":        map[string]any{"type": "string", "minLength": 1},
-				"style_prompt": map[string]any{"type": "string", "minLength": 1},
+				"style_prompt": map[string]any{"type": "string", "minLength": 1, "description": storyboardStyleDescription},
 				"visual_mode":  map[string]any{"type": "string", "enum": []any{botmodel.StoryboardVisualModePhotoreal, botmodel.StoryboardVisualModeStylized}},
 				"aspect_ratio": map[string]any{"type": "string", "enum": []any{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}},
 				"materials":    map[string]any{"type": "array", "minItems": 1, "items": storyboardMaterialSchema()},

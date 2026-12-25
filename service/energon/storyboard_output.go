@@ -53,6 +53,11 @@ func normalizeStoryboardOutput(
 					return nil, fmt.Errorf("镜头%d引用了共用素材以外的身份：%s", i+1, id)
 				}
 			}
+			for _, id := range storyboardStringItems(shot["entering_material_ids"]) {
+				if known[id] == "" {
+					return nil, fmt.Errorf("镜头%d的入画素材引用了共用素材以外的身份：%s", i+1, id)
+				}
+			}
 			speech, _ := storyboardValueItems(shot["speech"])
 			for _, raw := range speech {
 				line, ok := raw.(map[string]any)
@@ -100,8 +105,8 @@ func normalizeStoryboardOutput(
 		visualMode = botmodel.StoryboardVisualModePhotoreal
 	}
 	stylePrompt := requiredString(input, "style_prompt")
-	if stylePrompt == "" {
-		stylePrompt = botmodel.DefaultStoryboardStylePrompt(visualMode, false)
+	if stylePrompt == "" && len(settingStyle) == 0 {
+		return nil, fmt.Errorf("分镜缺少画风")
 	}
 	aspectRatio := normalizeStoryboardAspectRatio(firstStoryboardText(requiredString(input, "aspect_ratio"), botmodel.StoryboardDefaultAspectRatio(durationContract.WorkType)))
 	if mode := requiredString(settingStyle, "visual_mode"); mode != "" {
@@ -217,7 +222,7 @@ func normalizeStoryboardOutput(
 			}
 		}
 		if hasNarration {
-			result["narrator_voice"] = resolveStoryboardVoiceOption(requiredString(result, "narrator_voice"), durationContract.VoiceOptions, 0)
+			result["narrator_voice"] = resolveStoryboardVoiceOption(requiredString(result, "narrator_voice"), "", durationContract.VoiceOptions, 0)
 		}
 		if voiceMode == botmodel.StoryboardVoiceModeDialogue {
 			fallbackIdx := 0
@@ -226,7 +231,8 @@ func normalizeStoryboardOutput(
 				if requiredString(m, "type") != "character" || !speakingChars[requiredString(m, "id")] {
 					continue
 				}
-				m["voice"] = resolveStoryboardVoiceOption(requiredString(m, "voice"), durationContract.VoiceOptions, fallbackIdx)
+				hint := strings.TrimSpace(requiredString(m, "prompt") + " " + requiredString(m, "name"))
+				m["voice"] = resolveStoryboardVoiceOption(requiredString(m, "voice"), hint, durationContract.VoiceOptions, fallbackIdx)
 				fallbackIdx++
 			}
 		}
@@ -1089,11 +1095,44 @@ func ValidateStoryboardDialogue(document map[string]any) error {
 	return nil
 }
 
-func storyboardPerformanceLine(from, to float64, action string) string {
-	return fmt.Sprintf("%g–%g 秒：%s", math.Round(from*1000)/1000, math.Round(to*1000)/1000, action)
+func ResolveStoryboardContinuity(document map[string]any) error {
+	shots, _ := storyboardValueItems(document["shots"])
+	chapterConnection := requiredString(mapField(document, "chapter_boundary"), "connection")
+	for index, value := range shots {
+		shot, _ := value.(map[string]any)
+		state := mapField(shot, "continuity_state")
+		jump := strings.TrimSpace(requiredString(state, "time_jump"))
+		sharesChapterBoundary := index == 0 && (chapterConnection == "continue" || chapterConnection == "match")
+		if jump != "" && (shot["continue_previous"] == true || shot["match_previous"] == true || sharesChapterBoundary) {
+			return fmt.Errorf("镜头 %d 已安排换场或跳时，不能沿用上一镜的画面", index+1)
+		}
+	}
+	return nil
 }
 
-func resolveStoryboardVoiceOption(current string, options []string, fallbackIndex int) string {
+func storyboardVoiceGender(text string) string {
+	male := 0
+	for _, k := range []string{"男声", "男性", "男生", "男人", "男主", "男友", "老公", "大叔", "少年", "青年男", "爷爷", "父亲", "爸爸", "哥哥", "弟弟", "先生", "福叔", "迪伦", "埃里克", "瑞恩", "艾登", "男中音", "男主播", "阳光青年", "书卷青年", "爽朗青年", "男"} {
+		if strings.Contains(text, k) {
+			male++
+		}
+	}
+	female := 0
+	for _, k := range []string{"女声", "女性", "女生", "女人", "女主", "女友", "老婆", "少女", "女孩", "姐姐", "御姐", "甜妹", "妈妈", "奶奶", "母亲", "小姐", "女士", "女中音", "薇薇安", "瑟琳娜", "小野杏", "素熙", "女"} {
+		if strings.Contains(text, k) {
+			female++
+		}
+	}
+	if male > female {
+		return "male"
+	}
+	if female > male {
+		return "female"
+	}
+	return ""
+}
+
+func resolveStoryboardVoiceOption(current, hint string, options []string, fallbackIndex int) string {
 	if len(options) == 0 {
 		return current
 	}
@@ -1108,5 +1147,82 @@ func resolveStoryboardVoiceOption(current string, options []string, fallbackInde
 			}
 		}
 	}
-	return options[fallbackIndex%len(options)]
+	desc := strings.TrimSpace(trimmed + " " + hint)
+	candidates := options
+	if gender := storyboardVoiceGender(desc); gender != "" {
+		var matched []string
+		for _, option := range options {
+			if storyboardVoiceGender(option) == gender {
+				matched = append(matched, option)
+			}
+		}
+		if len(matched) > 0 {
+			candidates = matched
+		}
+	}
+	accented := []string{"北京", "四川", "美式", "日系", "韩系"}
+	wantsAccent := false
+	for _, k := range accented {
+		if strings.Contains(desc, k) {
+			wantsAccent = true
+			break
+		}
+	}
+	if !wantsAccent {
+		var standard []string
+		for _, option := range candidates {
+			hasAccent := false
+			for _, k := range accented {
+				if strings.Contains(option, k) {
+					hasAccent = true
+					break
+				}
+			}
+			if !hasAccent {
+				standard = append(standard, option)
+			}
+		}
+		if len(standard) > 0 {
+			candidates = standard
+		}
+	}
+	if desc != "" {
+		traits := [][]string{
+			{"温柔", "温润", "温暖", "亲切", "柔和", "治愈"},
+			{"阳光", "清爽", "爽朗", "清亮", "明亮", "清丽", "轻快", "活泼", "元气"},
+			{"低沉", "磁性", "沉稳", "成熟", "醇厚", "厚重", "硬朗", "大叔", "御姐"},
+			{"少年", "少女", "青春", "年轻", "青年"},
+			{"爷爷", "奶奶", "慈祥", "年长"},
+			{"书卷", "知性", "清冷", "干练"},
+		}
+		bestScore := 0
+		var best []string
+		for _, option := range candidates {
+			score := 0
+			for _, group := range traits {
+				descHit, optHit := false, false
+				for _, k := range group {
+					if strings.Contains(desc, k) {
+						descHit = true
+					}
+					if strings.Contains(option, k) {
+						optHit = true
+					}
+				}
+				if descHit && optHit {
+					score++
+				}
+			}
+			if score > bestScore {
+				bestScore = score
+				best = []string{option}
+			} else if score == bestScore && score > 0 {
+				best = append(best, option)
+			}
+		}
+		if len(best) > 0 {
+			candidates = best
+		}
+	}
+	return candidates[fallbackIndex%len(candidates)]
 }

@@ -125,9 +125,6 @@ func (resolver *ffmpegMediaResolver) downloadToWorkspace(file uploadrepo.UploadF
 	if err != nil || parsed == nil {
 		return "", fmt.Errorf("系统上传资源地址无效")
 	}
-	if err := remoteurl.Validate(parsed); err != nil {
-		return "", err
-	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -136,6 +133,13 @@ func (resolver *ffmpegMediaResolver) downloadToWorkspace(file uploadrepo.UploadF
 				return "", resolver.ctx.Err()
 			case <-time.After(time.Second << (attempt - 1)):
 			}
+		}
+		if err := remoteurl.Validate(parsed); err != nil {
+			if strings.Contains(err.Error(), "解析失败") && resolver.ctx.Err() == nil {
+				lastErr = err
+				continue
+			}
+			return "", err
 		}
 		request, reqErr := http.NewRequestWithContext(resolver.ctx, http.MethodGet, parsed.String(), nil)
 		if reqErr != nil {

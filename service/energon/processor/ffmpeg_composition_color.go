@@ -9,10 +9,10 @@ import (
 	"strings"
 )
 
-// Measure displayed 8-bit YUV, independent of the source codec's bit depth.
+// Measure displayed 8-bit YUV right at the seam edge, independent of the source codec's bit depth.
 func sampleFFmpegColor(ctx context.Context, clip ffmpegPreparedClip, tail bool) ([3]float64, error) {
 	var mean [3]float64
-	window := min(0.4, clip.Duration)
+	window := min(0.12, clip.Duration)
 	start := clip.Clip.SourceStart
 	if tail {
 		end := start + clip.Duration
@@ -49,12 +49,10 @@ func sampleFFmpegColor(ctx context.Context, clip ffmpegPreparedClip, tail bool) 
 }
 
 func prepareFFmpegColorMatches(ctx context.Context, clips []ffmpegPreparedClip) error {
-	var anchor, offset [3]float64
-	active := false
+	var offset [3]float64
 	for i := 1; i < len(clips); i++ {
 		prev, next := clips[i-1], &clips[i]
 		if !prev.Clip.TransitionToNext.MatchColor || prev.Clip.TransitionToNext.Type != "none" {
-			active = false
 			offset = [3]float64{}
 			continue
 		}
@@ -66,12 +64,11 @@ func prepareFFmpegColorMatches(ctx context.Context, clips []ffmpegPreparedClip) 
 		if err != nil {
 			return err
 		}
-		if !active {
-			anchor = tail
-			active = true
-		}
-		for j, limit := range []float64{18, 10, 10} { // Keep both the local seam and the original scene baseline in the estimate.
-			target := (anchor[j] + tail[j] + offset[j]) / 2
+		// Match the actual rendered seam edge so natural lighting changes during
+		// a moving take (e.g. dark hallway to bright window) are never pulled back
+		// toward an earlier clip's brightness.
+		for j, limit := range []float64{18, 10, 10} {
+			target := tail[j] + offset[j]
 			offset[j] = math.Round(max(-limit, min(limit, target-head[j])))
 		}
 		if offset != [3]float64{} {

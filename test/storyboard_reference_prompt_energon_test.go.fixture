@@ -527,7 +527,7 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 				t.Fatal("prompt simplification changed the ordinary shot-count bounds")
 			}
 			fields := shotSchema["items"].(map[string]any)["properties"].(map[string]any)
-			if fields["take"] != nil || fields["image_prompt"] != nil || fields["video_prompt"] != nil || fields["action_cues"] != nil || fields["start_framing"] != nil || fields["spatial_layout"] != nil {
+			if fields["take"] != nil || fields["performance"] != nil || fields["image_prompt"] == nil || fields["video_prompt"] == nil || fields["action_cues"] != nil || fields["start_framing"] != nil || fields["spatial_layout"] != nil {
 				t.Fatalf("%s must use unified direct shot schema: %v", workType, fields)
 			}
 			if fields["duration"].(map[string]any)["minimum"] != botmodel.StoryboardDefaultMinShotDuration ||
@@ -536,8 +536,8 @@ func TestStoryboardReferencePromptWorkTypeRules(t *testing.T) {
 			}
 			switch {
 			case workType == botmodel.StoryboardWorkTypeShort || workType == botmodel.StoryboardWorkTypeDrama:
-				if len(fields) != 11 || fields["events"] == nil || fields["internal_cut"] == nil || fields["beat"] != nil || fields["end_framing"] != nil ||
-					fields["keyframe_mode"] == nil || fields["reference_keys"] == nil || !strings.Contains(contract.Prompt, "voice_mode=native") {
+				if fields["events"] != nil || fields["before"] != nil || fields["internal_cut"] == nil || fields["beat"] == nil || fields["end_framing"] != nil ||
+					fields["keyframe_mode"] == nil || fields["reference_keys"] == nil || fields["entering_material_ids"] == nil || !strings.Contains(contract.Prompt, "voice_mode=native") {
 					t.Fatal(fields)
 				}
 			case workType == botmodel.StoryboardWorkTypeMV:

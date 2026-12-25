@@ -44,14 +44,12 @@ func TestStorySettingOutputIdentityAndStyle(t *testing.T) {
 			}
 			raw := map[string]any{
 				"type": botmodel.OutputTypeStoryboard, "version": botmodel.StoryboardVersion, "title": "进门", "summary": "旅人进屋坐下", "target_duration": 5, "target_shot_count": 1,
-				"visual_mode": "photoreal", "style_prompt": "真人", "aspect_ratio": "16:9", "narrator_voice": "",
+				"visual_mode": "photoreal", "style_prompt": "真人实拍", "aspect_ratio": "16:9", "narrator_voice": "",
 				"storyline": map[string]any{"setup": "旅人站在椅旁", "development": "拉开椅子", "payoff": "坐下"}, "production_plan": map[string]any{"voice_mode": "off", "subtitle_mode": "off"},
 				"materials": []any{actor, map[string]any{"id": "cup", "type": "prop", "name": "杯子", "prompt": "白色瓷杯"}},
 			}
-			shot := map[string]any{"id": "shot-1", "duration": 5, "take": map[string]any{"visible_at_start": []any{actor["id"], "cup"}, "opening_space": "中景", "before_first_action": "窗光落在旅人的肩上"}, "camera_setup_id": "A", "match_previous": false, "continue_previous": false, "material_ids": []any{actor["id"], "cup"}, "speech": []any{}}
+			shot := map[string]any{"id": "shot-1", "beat": "旅人拉开椅子坐下", "duration": 5, "image_prompt": "中景，窗光落在旅人的肩上", "video_prompt": "旅人拉开椅子坐下。", "camera_setup_id": "A", "match_previous": false, "continue_previous": false, "material_ids": []any{actor["id"], "cup"}, "entering_material_ids": []any{}, "speech": []any{}}
 			raw["shots"] = []any{shot}
-			shot["events"] = []any{map[string]any{"at": 0, "take": []any{shot["take"]}, "action": "旅人拉开椅子坐下。", "after": "旅人坐定"}}
-			delete(shot, "take")
 			_, err := normalizeStoryboardSettingMaterials(raw["materials"].([]any), shared)
 			if wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), wantError) {
@@ -84,7 +82,7 @@ func TestStorySettingOutputIdentityAndStyle(t *testing.T) {
 				t.Fatal("canonical appearance lost or new prop rejected")
 			}
 			projection, err := BuildStoryboardProductionPrompt(document, StoryboardProductionPromptRequest{ItemType: "shot_image", ItemID: "shot-1"})
-			if err != nil || !strings.Contains(projection.Prompt, "窗光落在旅人的肩上") || strings.Contains(projection.Prompt, "深色外套") || strings.Contains(projection.Prompt, "水彩动画") || document["style_prompt"] != "水彩动画" {
+			if err != nil || !strings.Contains(projection.Prompt, "窗光落在旅人的肩上") || strings.Contains(projection.Prompt, "深色外套") || strings.Count(projection.Prompt, "水彩动画") != 1 || document["style_prompt"] != "水彩动画" {
 				t.Fatalf("shared definition did not reach production: %+v %v", projection, err)
 			}
 		})
@@ -137,22 +135,26 @@ func TestStorySettingCapabilityContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	properties := contract.Schema["properties"].(map[string]any)
+	style := mapField(properties, "style_prompt")
+	if style["type"] != "string" || style["minLength"] != 1 || !strings.Contains(requiredString(style, "description"), "静态画风") || !strings.Contains(contract.Prompt, "style_prompt 写一句统一的静态画风") {
+		t.Fatal("shared settings must describe a nonempty visual style only")
+	}
 	if properties["materials"] == nil || properties["shots"] != nil {
 		t.Fatal("setting must define materials without shots")
 	}
-	for _, want := range []string{"可复用的稳定特征", "符合年龄和身份", "非人角色按自身形态", "出入口与关键陈设的相对位置", "区域如何连通", "光源方向", "使用痕迹", "前置自拍时手机就是机位", "对镜自拍或他拍看得到设备时才列入"} {
+	for _, want := range []string{"可复用的稳定外观", "按年龄和身份", "非人角色按自身形态", "空间连通", "出入口", "自然光源", "使用痕迹", "前置自拍时手机就是机位", "对镜或他拍看到设备时才列入"} {
 		if !strings.Contains(contract.Prompt, want) {
 			t.Errorf("setting missing %q", want)
 		}
 	}
 	doc := func() map[string]any {
 		return map[string]any{
-			"type": "setting", "version": 1, "title": "素材", "visual_mode": "photoreal", "style_prompt": "写实", "aspect_ratio": "16:9",
+			"type": "setting", "version": 1, "title": "素材", "visual_mode": "photoreal", "style_prompt": "写实，柔和天光，真实布料褶皱", "aspect_ratio": "16:9",
 			"materials": []any{map[string]any{"id": "actor", "name": "旅人", "type": "character", "prompt": "深色外套", "voice": "", "reference_keys": []any{}}},
 		}
 	}
 	output, err := contract.Normalize(doc(), nil)
-	if err != nil || output["type"] != botmodel.OutputTypeSetting {
+	if err != nil || output["type"] != botmodel.OutputTypeSetting || output["style_prompt"] != "写实，柔和天光，真实布料褶皱" {
 		t.Fatalf("setting normalization failed: %v", err)
 	}
 	for _, field := range []string{"aspect_ratio", "visual_mode", "title", "style_prompt"} {

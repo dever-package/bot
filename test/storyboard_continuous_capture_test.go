@@ -48,82 +48,62 @@ func TestStoryboardContinuousCaptureFramePlan(t *testing.T) {
 
 func TestStoryboardContinuousCapturePreservesPlanAcrossTransports(t *testing.T) {
 	document := map[string]any{"shots": []any{
-		map[string]any{"id": "opening", "duration": 5, "shot_image_mode": "first_frame", "video_prompt": "0–2 秒：她走近；2–5 秒：两人拥抱", "camera_locked": true,
-			"continuity_state": map[string]any{"entry": "两人隔着门", "exit": "两人抱在一起"}, "handoff": map[string]any{"outgoing": "两人抱在一起"}},
-		map[string]any{"id": "ending", "duration": 5, "shot_image_mode": "first_frame", "continue_previous": true, "video_prompt": "0–2 秒：两人稍稍分开；2–5 秒：她靠回他肩上", "camera_locked": true},
+		map[string]any{"id": "opening", "duration": 5, "shot_image_mode": "first_frame", "video_prompt": "她走近后两人自然拥抱"},
+		map[string]any{"id": "middle", "duration": 5, "shot_image_mode": "first_frame", "continue_previous": true, "video_prompt": "两人松开后牵手走进屋内"},
+		map[string]any{"id": "ending", "duration": 5, "shot_image_mode": "first_frame", "continue_previous": true, "video_prompt": "两人坐在床沿低声聊天"},
 	}}
 	for _, raw := range document["shots"].([]any) {
 		shot := raw.(map[string]any)
-		var semantic string
-		for _, mode := range []string{botmodel.ReferenceModeFrames, botmodel.ReferenceModeReferences, botmodel.ReferenceModeTransition} {
+		for _, mode := range []string{botmodel.ReferenceModeFrames, botmodel.ReferenceModeTransition, botmodel.ReferenceModeReferences} {
 			projection, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: shot["id"].(string), ReferenceMode: mode})
 			if err != nil || projection.Duration != 5 || projection.ReferenceMode != mode {
 				t.Fatalf("transport changed the confirmed shot: %+v / %v", projection, err)
 			}
-			// The first clause describes actual attachment roles; all scene semantics stay intact.
-			_, body, ok := strings.Cut(projection.Prompt, "。")
-			if !ok || !strings.Contains(body, shot["video_prompt"].(string)) || !strings.Contains(body, "单镜连贯不切机位") {
+			if !strings.Contains(projection.Prompt, shot["video_prompt"].(string)) || !strings.Contains(projection.Prompt, "单镜连贯不切镜") {
 				t.Fatalf("missing authored action or continuous take: %s", projection.Prompt)
 			}
-			if mode != botmodel.ReferenceModeReferences && semantic != "" && semantic != body {
-				t.Fatalf("transport rewrote the performance: %s / %s", semantic, body)
-			}
-			if mode != botmodel.ReferenceModeReferences {
-				semantic = body
+			if shot["continue_previous"] == true && !strings.HasPrefix(projection.Prompt, "从上一段真实末帧接演") {
+				t.Fatalf("continuation shot missing real last-frame lead-in: %s", projection.Prompt)
 			}
 		}
 	}
 }
 
-func TestStoryboardContinuousCaptureLockedCameraSurvivesPromptOverride(t *testing.T) {
+func TestStoryboardContinuousCaptureEditablePromptOverridesVideo(t *testing.T) {
 	document := storyboardProductionTestDocument()
 	shot := document["shots"].([]any)[0].(map[string]any)
-	shot["camera_locked"] = true
-	shot["camera_instruction"] = "固定机位，完整拍到两人从坐姿站起"
 	shot["continue_previous"] = false
 	for _, mode := range []string{botmodel.ReferenceModeFrames, botmodel.ReferenceModeReferences} {
-		for _, edited := range []string{"", "她起身后伸手接住对方。"} {
-			projection, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "shot-1", ReferenceMode: mode, EditablePrompt: edited})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, required := range []string{shot["camera_instruction"].(string), "摄影机固定，景别与构图保持稳定", edited} {
-				if !strings.Contains(projection.Prompt, required) {
-					t.Fatalf("%s lost camera or authored action %q: %s", mode, required, projection.Prompt)
-				}
-			}
+		edited := "她起身后伸手接住对方。"
+		projection, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "shot-1", ReferenceMode: mode, EditablePrompt: edited})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(projection.Prompt, "她起身后伸手接住对方") || strings.Contains(projection.Prompt, shot["video_prompt"].(string)) {
+			t.Fatalf("%s override failed: %s", mode, projection.Prompt)
 		}
 	}
 }
 
 func TestStoryboardContinuousCaptureActualFrameOverridesPlannedOpening(t *testing.T) {
 	document := map[string]any{"shots": []any{
-		map[string]any{"id": "a", "handoff": map[string]any{"outgoing_motion": "向右跨过门槛", "camera_through": "沿门框右侧向前跟拍"}},
+		map[string]any{"id": "a", "duration": 5, "video_prompt": "打开门向右跨过门槛"},
 		map[string]any{"id": "b", "continue_previous": true, "shot_image_mode": "first_frame", "duration": 5,
-			"description": "错误预摆开场", "start_framing": "错误旧构图", "end_framing": "不必命中的规划构图",
-			"spatial_layout":   "摄影机在门内，门框远侧是室外；室内落点在镜头近侧",
-			"continuity_state": map[string]any{"entry": "错误旧姿态", "exit": "两人牵手进入室内"},
-			"video_prompt":     "0–2秒：两人松手；2–5秒：牵手进屋", "camera_instruction": "沿原方向跟拍"},
+			"image_prompt": "", "start_framing": "错误旧构图",
+			"video_prompt": "两人松手后牵手进屋，机位沿原方向平缓跟拍"},
 	}}
 	for _, mode := range []string{"frames", "references"} {
 		p, err := energonservice.BuildStoryboardProductionPrompt(document, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "b", ReferenceMode: mode})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, stale := range []string{"错误预摆开场", "错误旧构图", "错误旧姿态", "不必命中的规划构图"} {
-			if strings.Contains(p.Prompt, stale) {
-				t.Fatalf("planned opening overrode actual frame: %s", p.Prompt)
-			}
+		if strings.Contains(p.Prompt, "错误旧构图") {
+			t.Fatalf("planned opening leaked into continued video prompt: %s", p.Prompt)
 		}
-		for _, required := range []string{"上一段视频实际末帧", "向右跨过门槛", "沿门框右侧向前跟拍", "沿原方向跟拍", "两人牵手进入室内", "不生成字幕", "背景音乐"} {
+		for _, required := range []string{"从上一段真实末帧接演", "两人松手后牵手进屋", "单镜连贯不切镜", "无字幕", "时长：5 秒"} {
 			if !strings.Contains(p.Prompt, required) {
-				t.Fatalf("lost continuity/audio rule %q: %s", required, p.Prompt)
+				t.Fatalf("lost continuity rule %q: %s", required, p.Prompt)
 			}
-		}
-		const layout = "摄影机在门内，门框远侧是室外；室内落点在镜头近侧"
-		wantLayout := mode == "references"
-		if strings.Contains(p.Prompt, layout) != wantLayout {
-			t.Fatalf("mode=%s spatial layout presence mismatch: %s", mode, p.Prompt)
 		}
 	}
 }
@@ -136,9 +116,11 @@ func TestStoryboardContinuousCaptureNativeVoiceStaysWithSpeaker(t *testing.T) {
 		},
 		"shots": []any{
 			map[string]any{"id": "one", "duration": 5, "shot_image_mode": "first_frame", "material_ids": []any{"b", "a"},
-				"speech": []any{map[string]any{"kind": "dialogue", "character_id": "a", "speaker_mode": "visible", "start_time": 3.4, "text": "我回来了。"}}},
+				"video_prompt": "归来者推门走进来说：“我回来了。”",
+				"speech":       []any{map[string]any{"kind": "dialogue", "character_id": "a", "speaker_mode": "visible", "start_time": 3.4, "text": "我回来了。"}}},
 			map[string]any{"id": "two", "duration": 5, "shot_image_mode": "first_frame", "continue_previous": true, "material_ids": []any{"a", "b"},
-				"speech": []any{map[string]any{"kind": "dialogue", "character_id": "b", "speaker_mode": "visible", "start_time": 0.7, "text": "这次别走了。"}}},
+				"video_prompt": "迎接者笑着回应：“这次别走了。”",
+				"speech":       []any{map[string]any{"kind": "dialogue", "character_id": "b", "speaker_mode": "visible", "start_time": 0.7, "text": "这次别走了。"}}},
 		},
 	}
 	for _, tc := range []struct{ id, speaker, voice, other, words string }{
@@ -149,8 +131,7 @@ func TestStoryboardContinuousCaptureNativeVoiceStaysWithSpeaker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, dialogue, ok := strings.Cut(p.Prompt, "台词起点")
-		if !ok || !strings.Contains(dialogue, tc.speaker+"（出镜对白") || !strings.Contains(dialogue, tc.voice) || !strings.Contains(dialogue, tc.words) || strings.Contains(dialogue, tc.other) {
+		if !strings.Contains(p.Prompt, tc.speaker+"（"+tc.voice+"）") || !strings.Contains(p.Prompt, tc.words) || strings.Contains(p.Prompt, tc.other) {
 			t.Fatalf("voice was lost or assigned by cast order instead of speaker: %s", p.Prompt)
 		}
 	}
