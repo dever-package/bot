@@ -295,7 +295,8 @@ func canvasAudioFirstClipTransition(document, shot, nextShot, edit map[string]an
 			"match_color": true,
 		}
 	}
-	if textValue(document["work_type"]) != botmodel.StoryboardWorkTypeMashup &&
+	workType := textValue(document["work_type"])
+	if (workType == botmodel.StoryboardWorkTypeMV || workType == botmodel.StoryboardWorkTypeReading) &&
 		canvasStoryboardShotSceneChanged(document, shot, nextShot) {
 		return map[string]any{"type": "crossfade", "duration_ms": 350}
 	}

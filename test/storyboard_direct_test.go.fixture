@@ -610,6 +610,26 @@ func TestStoryboardDirectSameSceneSingleOpeningFrame(t *testing.T) {
 			t.Fatalf("explicit cut request should preserve match_previous opening frame: %+v", second)
 		}
 	})
+
+	t.Run("preserves_continuous_camera_transition_across_scenes", func(t *testing.T) {
+		materialsWithBedroom := append(slices.Clone(materials), map[string]any{
+			"id": "bedroom", "type": "scene", "name": "卧室", "prompt": "暖光柔和的卧室床边", "voice": "", "reference_keys": []any{},
+		})
+		s2Cross := directTestShot("s2")
+		s2Cross["continue_previous"] = true
+		s2Cross["match_previous"] = false
+		s2Cross["image_prompt"] = ""
+		s2Cross["video_prompt"] = "跟拍镜头顺势穿过房门进入卧室床边"
+		s2Cross["material_ids"] = []any{"lin", "jiang", "bedroom"}
+		doc, err := c.Normalize(map[string]any{"style_prompt": "实拍", "materials": materialsWithBedroom, "shots": []any{s1, s2Cross}}, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := doc["shots"].([]any)[1].(map[string]any)
+		if second["continue_previous"] != true || second["match_previous"] != false || second["image_prompt"] != "" {
+			t.Fatalf("cross-scene continuous take must stay continue_previous=true without opening frame: %+v", second)
+		}
+	})
 }
 
 func TestStoryboardDirectVoiceAndEnteringSpeakerPreservation(t *testing.T) {

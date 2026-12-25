@@ -478,7 +478,7 @@ func storyboardMaterialProductionRule(materialType, visualMode string) string {
 	switch materialType {
 	case "character":
 		if visualMode == botmodel.StoryboardVisualModePhotoreal {
-			return "保留参考身份、年龄和造型，非人角色按原形态。真人默认近正面或四分之三侧面半身，肩颈放松，自然平和的中性表情。可见皮肤纹理、自然肤色差异、零散发丝与衣料褶皱，脸侧有环境反光，不美颜摆拍"
+			return "像在符合设定的真实生活环境中随手拍到的一帧实拍视频，真实白平衡与自然环境光，背景可辨不重虚化。保留参考身份、年龄和造型，非人角色按原形态。真人默认近正面或四分之三侧面半身，肩颈放松，自然平和的中性表情或眉眼嘴角细微不对称。保留真实肤色差异、皮肤纹理、眼下细纹、零散发丝与衣料褶皱，脸侧有自然环境反光，不美颜磨皮、不套柔光滤镜、不证件照摆拍"
 		}
 		return "沿用指定画风、身份、造型与形体。简洁背景，正面或四分之三侧面，外观与服饰清晰，自然平和的中性表情"
 	case "scene":
@@ -523,7 +523,7 @@ func storyboardShotImageProductionPrompt(
 		if context.visualMode == botmodel.StoryboardVisualModePhotoreal {
 			for _, id := range storyboardStringItems(shot["material_ids"]) {
 				if context.materials[id]["type"] == "character" && !slices.Contains(entering, id) {
-					prompt = storyboardProductionJoin(prompt, "角色图仅定外观，神情姿态按本帧。视线、受光和接触阴影融入当前场景，像现场连续拍摄中的一帧")
+					prompt = storyboardProductionJoin(prompt, "角色图仅定外观，神情姿态按本帧。视线、受光和接触阴影融入当前场景，像现场连续拍摄中的一帧，真实白平衡与皮肤纹理，不磨皮不套柔光滤镜")
 					break
 				}
 			}
@@ -591,24 +591,36 @@ func storyboardShotVideoProductionPrompt(
 		prompt, speech = directNativeSpeech(context, shot, prompt)
 	}
 	parts = append(parts, prompt)
-	if override == "" && context.visualMode == botmodel.StoryboardVisualModePhotoreal {
-		// The opening image cannot carry the appearance of a later arrival.
+	if override == "" {
+		// The opening image cannot carry the appearance of a later arrival or a newly entered space in a single take.
 		entering := storyboardStringItems(shot["entering_material_ids"])
 		for _, id := range storyboardStringItems(shot["material_ids"]) {
 			m := context.materials[id]
+			kind := requiredString(m, "type")
 			alreadySeen := len(points.previousMaterials) > 0 && slices.Contains(points.previousMaterials, id)
 			newInTake := shot["continue_previous"] == true && len(points.previousMaterials) > 0 && !alreadySeen
 			enteringFresh := slices.Contains(entering, id) && !(shot["match_previous"] == true && alreadySeen)
-			if m["type"] != "character" || (!newInTake && !enteringFresh) {
-				continue
-			}
-			name, appearance := requiredString(m, "name"), requiredString(m, "prompt")
-			// Identity references belong to material generation. The video
-			// only receives the frame, so strip reference-file pointers while
-			// preserving the actual hair/clothing/appearance details.
-			appearance = stripStoryboardReferencePhrases(appearance, storyboardStringItems(m["reference_keys"]))
-			if name != "" && appearance != "" && !strings.Contains(prompt, appearance) {
-				parts = append(parts, name+"出场时的外观："+appearance)
+			switch kind {
+			case "character":
+				if context.visualMode != botmodel.StoryboardVisualModePhotoreal || (!newInTake && !enteringFresh) {
+					continue
+				}
+				name, appearance := requiredString(m, "name"), requiredString(m, "prompt")
+				// Identity references belong to material generation. The video
+				// only receives the frame, so strip reference-file pointers while
+				// preserving the actual hair/clothing/appearance details.
+				appearance = stripStoryboardReferencePhrases(appearance, storyboardStringItems(m["reference_keys"]))
+				if name != "" && appearance != "" && !strings.Contains(prompt, appearance) {
+					parts = append(parts, name+"出场时的外观："+appearance)
+				}
+			case "scene":
+				if !newInTake {
+					continue
+				}
+				name, env := requiredString(m, "name"), stripStoryboardReferencePhrases(requiredString(m, "prompt"), storyboardStringItems(m["reference_keys"]))
+				if name != "" && env != "" && !strings.Contains(prompt, env) {
+					parts = append(parts, "运镜进入新场景“"+name+"”："+env)
+				}
 			}
 		}
 	}

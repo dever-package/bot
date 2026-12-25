@@ -133,6 +133,23 @@ func TestStoryboardDirectArrivalAppearance(t *testing.T) {
 	if err != nil || strings.Contains(vidCut.Prompt, "甲出场时的外观") {
 		t.Fatalf("already-visible character on match_previous must not repeat appearance: %v / %s", err, vidCut.Prompt)
 	}
+	// Continuation shot entering a new scene in a single take injects the new scene's visual setting once.
+	d["materials"] = append(d["materials"].([]any), map[string]any{
+		"id": "scene-2", "type": "scene", "name": "卧室", "prompt": "暖色台灯照亮木质床头与米白窗帘",
+	})
+	d["shots"] = []any{
+		map[string]any{"id": "a", "duration": 5, "image_prompt": "客厅", "video_prompt": "甲走向卧室门口", "material_ids": []any{"scene-1", "character-1"}},
+		map[string]any{"id": "b", "duration": 5, "continue_previous": true, "image_prompt": "", "video_prompt": "镜头跟拍穿过房门走进卧室", "material_ids": []any{"scene-2", "character-1"}},
+		map[string]any{"id": "c", "duration": 5, "continue_previous": true, "image_prompt": "", "video_prompt": "甲在床边坐下", "material_ids": []any{"scene-2", "character-1"}},
+	}
+	vidEnterScene, err := energonservice.BuildStoryboardProductionPrompt(d, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "b", NativeAudio: true})
+	if err != nil || !strings.Contains(vidEnterScene.Prompt, "运镜进入新场景“卧室”：暖色台灯照亮木质床头与米白窗帘") {
+		t.Fatalf("continuous take entering new scene must include scene description: %v / %s", err, vidEnterScene.Prompt)
+	}
+	vidStayScene, err := energonservice.BuildStoryboardProductionPrompt(d, energonservice.StoryboardProductionPromptRequest{ItemType: "shot", ItemID: "c", NativeAudio: true})
+	if err != nil || strings.Contains(vidStayScene.Prompt, "运镜进入新场景") {
+		t.Fatalf("staying in the same scene must not repeat new-scene description: %v / %s", err, vidStayScene.Prompt)
+	}
 }
 
 func TestStoryboardDirectPhotorealReferencesUseLocalVisuals(t *testing.T) {

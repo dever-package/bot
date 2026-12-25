@@ -160,19 +160,19 @@ func storyboardDirectPrompt(c storyboardGenerationContract, request map[string]a
 	cuts := storyboardCutPolicy(c, request)
 	prompt := "你是电影导演。忠实保留原文事实、人物、顺序、台词原词、画风与结局；一句话创意自然补足生活细节与真实情绪。" + profile + `
 先顺清整场故事、人物关系与空间动线，再自然分镜，把真实表演空间留给视频模型：
-1. 真实自然：写实按实拍视频自然截帧，真实环境光、自然皮肤纹理、碎发与衣褶，不棚拍磨皮；人物互动自然松弛，让对方反应引出下一步。
-2. 物理常识与实时节奏：走位、动作与机位符合物理常识，按真人正常步速和语速推进，不慢动作也不硬塞过多动作。画外自拍手机不建素材、不进 material_ids。
-3. 首帧与视频简洁分工：image_prompt 写一段自然流畅的静态开场画面（不含尚未入画者和动作经过），续拍留空；material_ids 列全镜出现或发言的素材，首帧尚不可见的同步填入 entering_material_ids；video_prompt 直接写清本段谁做什么、说什么、情绪变化与简洁运镜，保留现场声，不加字幕水印，不写生硬的禁令词。
+1. 真实自然：写实按普通手机或现场实拍视频自然截帧，真实白平衡与环境光、背景清晰可辨，不套重暖橙柔光滤镜或奶油虚化，保留真实皮肤纹理、眼下细纹、碎发、衣褶与眉眼嘴角微不对称，不棚拍磨皮；人物互动自然松弛，让对方反应引出下一步。
+2. 物理常识与实时节奏：走位、动作与机位符合物理常识，按真人正常步速和语速推进，不慢动作也不硬塞过多动作；一镜到底进门或穿场时，镜头跟在进门者所在一侧（斜后方）正对门扇，首帧就拍到进门者正对关闭的门，门向画面深处打开露出室内后，人物顺着镜头视线往画面深处走入、镜头正面跟过门框让门自然出画，不从门内反拍空门、不侧拍窄门框也不让角色反走向门外镜头；续拍只驱动当前视野内或前方路线上的物体，已留在镜头后方出画的门或物件不再回头操作，也不在后续镜头里补写关门等动作和声音；进入坐谈或亲密情绪段顺势缓推到中景或中近景聚焦神态。画外自拍手机不建素材、不进 material_ids。
+3. 首帧与视频简洁分工：image_prompt 只写动作发生前的真实静态开场（如敲门前门扇关闭，被门墙遮挡或尚未入画的人不提前露面），续拍留空；material_ids 列全镜出现或发言的素材，首帧尚不可见的同步填入 entering_material_ids；video_prompt 直接写清本段谁做什么、说什么、情绪变化与简洁运镜，保留现场声，不加字幕水印，不写生硬的禁令词。
 `
 	switch {
 	case storyboardRequiresIndependentShots(c.WorkType):
-		prompt += "混剪独立快切，continue_previous 和 match_previous 均为 false。"
+		prompt += "混剪独立快切，continue_previous 和 match_previous 均为 false；相邻镜头尽量靠运动方向、视线或前景遮挡自然衔接。"
 	case cuts.forbidden:
-		prompt += "用户明确要求一镜到底或不切镜：同场必须 continue_previous=true 沿真实末帧接演，internal_cut=none，首镜与换场均为 false。"
+		prompt += "用户明确要求一镜到底或不切镜：同场与相邻连通空间必须 continue_previous=true 沿真实末帧接演，借推拉摇移、跟拍穿门或前景遮挡自然穿场，internal_cut=none；仅首镜或物理不可达的跨时空大换场为 false，大换场上下镜用同向运镜动势衔接。"
 	default:
-		prompt += "同场默认沿真实末帧续拍，仅 continue_previous=true（整场只生第 1 镜首帧）。只在换场、跳时或用户明确要求时切镜；同场确需换机位时用 continue_previous=false、match_previous=true，新首帧紧承上一镜站位与动作进度。首镜与换场均为 false。"
+		prompt += "默认尽量一镜到底，沿真实末帧续拍（continue_previous=true，match_previous=false，整段只生第 1 镜首帧）。相邻或连通空间换场优先通过跟拍穿门、推拉穿越或前景遮挡扫过继续 continue_previous=true 运镜穿过去；仅物理不可达的跨时空/跨地点大换场才用 continue_previous=false 新起首帧，并在上一镜尾段与下一镜开场用同向运镜（推入拉出、仰摇下摇或前景遮挡滑出）做动势衔接。仅用户明确要求切机位时同场可用 continue_previous=false、match_previous=true。首镜均为 false。"
 	}
-	prompt += "同机位复用 camera_setup_id，连通区域共用一个主场景。"
+	prompt += "同机位复用 camera_setup_id，连通区域尽量共用一个主场景。"
 	if c.WorkType == botmodel.StoryboardWorkTypeMV {
 		prompt += "不写对白。" + storyboardLyricsRules
 	} else {
@@ -374,7 +374,7 @@ func storyboardDirectContract(c storyboardGenerationContract, request, chapter m
 		}
 	}
 	if !stylized {
-		prompt += "photoreal 按原文与参考图影调写入素材与首帧，如实拍视频截帧，保留自然环境光与真实皮肤质感。"
+		prompt += "photoreal 按实拍视频自然截帧设计素材与首帧：真实白平衡与自然环境光、背景可辨不重虚化、保留真实皮肤质感与眼下细纹及碎发衣褶，选一两处自然微不对称神态，不套偶像剧暖橙柔光滤镜和棚拍磨皮。"
 	}
 	shotSchema := object(shot)
 	fields["shots"] = array(shotSchema)

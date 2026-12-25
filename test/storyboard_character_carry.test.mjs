@@ -747,12 +747,21 @@ test("音频先行作品同场衔接开启色彩匹配与无缝续接，跨场�
     sum + clip.duration - (idx < mvComp.clips.length - 1 && clip.transitionToNext.type !== "none" ? clip.transitionToNext.durationMs / 1000 : 0), 0);
   assert.equal(Math.round(netDuration * 1000), 15000);
 
-  doc.work_type = "mashup";
-  const mashupComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] });
-  assert.deepEqual(plain(mashupComp.clips[1].transitionToNext), {
-    type: "none",
-    durationMs: 0,
+  doc.work_type = "reading";
+  const readingComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] });
+  assert.deepEqual(plain(readingComp.clips[1].transitionToNext), {
+    type: "crossfade",
+    durationMs: 350,
   });
+
+  for (const directType of ["short_video", "promo", "mashup"]) {
+    doc.work_type = directType;
+    const directComp = storyboardVideoComposition({ storyboard: doc, sourceNodeId: "board", nodes: [] });
+    assert.deepEqual(plain(directComp.clips[1].transitionToNext), {
+      type: "none",
+      durationMs: 0,
+    });
+  }
 });
 
 test("无配音短片合成默认保留原片环境音与无缝环境声过渡，MV 仍静音原片", () => {

@@ -218,7 +218,7 @@ function storyboardAudioFirstTransition(
   }
   if (
     !hasExplicitTransition &&
-    storyboard.work_type !== "mashup" &&
+    (storyboard.work_type === "mv" || storyboard.work_type === "reading") &&
     storyboardShotsChangedScene(storyboard, storyboard.shots[index], incoming)
   ) {
     return { type: "crossfade", durationMs: 350 };
