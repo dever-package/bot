@@ -1041,11 +1041,10 @@ func buildFFmpegCompositionFilters(
 			)
 		}
 		filters = append(filters, fmt.Sprintf(
-			"[%d:v:0]%strim=start=%s:duration=%s,setpts=PTS-STARTPTS,%s[v%d]",
+			"[%d:v:0]%s%s,setpts=PTS-STARTPTS,%s[v%d]",
 			clip.VisualVideoInputIndex,
 			videoPadFilter,
-			formatFFmpegSeconds(clip.Clip.SourceStart),
-			formatFFmpegSeconds(clip.Duration),
+			ffmpegVideoTrimFilter(clip.Clip.SourceStart, clip.Duration, clip.VisualProbe.VideoFrameRate),
 			visualFilter,
 			index,
 		))
@@ -2184,6 +2183,20 @@ func validateFFmpegCompositionVolume(label string, value float64) error {
 		return fmt.Errorf("%s音量必须在 0 到 1 之间", label)
 	}
 	return nil
+}
+
+func ffmpegVideoTrimFilter(start, duration, rate float64) string {
+	if rate > 0 && start > 0 {
+		startFrame := math.Round(start * rate)
+		if math.Abs(start*rate-startFrame) < 1e-3 {
+			frameCount := math.Round(duration * rate)
+			if frameCount > 0 && math.Abs(duration*rate-frameCount) < 1e-3 {
+				return fmt.Sprintf("trim=start_frame=%d:end_frame=%d", int(startFrame), int(startFrame+frameCount))
+			}
+			return fmt.Sprintf("trim=start_frame=%d:duration=%s", int(startFrame), strconv.FormatFloat(duration, 'f', 6, 64))
+		}
+	}
+	return fmt.Sprintf("trim=start=%s:duration=%s", formatFFmpegSeconds(start), formatFFmpegSeconds(duration))
 }
 
 func formatFFmpegSeconds(value float64) string {

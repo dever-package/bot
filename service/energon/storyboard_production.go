@@ -628,7 +628,7 @@ func storyboardShotVideoProductionPrompt(
 	case storyboardTransform:
 		parts = append(parts, "仅在完全遮挡时隐藏硬切，揭晓后落到尾帧造型，禁止渐变融化")
 	case storyboardBeatCut:
-		parts = append(parts, "按动作重拍切换机位，保持主体一致")
+		parts = append(parts, "按动作发力或重拍干脆切换机位，保持人物、衣着与现场光色一致")
 	default:
 		if !strings.Contains(prompt, "一镜到底") && !strings.Contains(prompt, "不切镜") && !strings.Contains(path, "一镜到底") && !strings.Contains(path, "不切镜") {
 			parts = append(parts, "单镜连贯不切镜")

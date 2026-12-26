@@ -986,7 +986,7 @@ func TestStoryboardContinuityPlannedFrameAndSeamTrim(t *testing.T) {
 	for _, tc := range []struct {
 		name, sound string
 		trim        float64
-	}{{"silent", "anullsrc=r=48000", .12}, {"onset", "sine=f=1000:r=48000", 0}} {
+	}{{"silent", "anullsrc=r=48000", .12}, {"room_tone", "sine=f=120:r=48000,volume=0.008", .12}, {"onset", "sine=f=1000:r=48000", 0}} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := filepath.Join(dir, tc.name+".mp4")
 			run("-f", "lavfi", "-i", "color=red:s=96x64:r=25:d=1,drawbox=x=0:y=0:w=iw:h=ih:color=blue:t=fill:enable='gte(t,0.12)'", "-f", "lavfi", "-i", tc.sound, "-t", "1", "-c:v", "libx264", "-c:a", "aac", input)

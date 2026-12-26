@@ -523,3 +523,15 @@ func TestFFmpegStoryboardAutoTrimAndAmbientCrossfadeRender(t *testing.T) {
 		t.Fatalf("A/V sync drift detected: video=%.3fs audio=%.3fs", probe.VideoDuration, probe.AudioDuration)
 	}
 }
+
+func TestFFmpegVideoTrimFilterExact24FPSFrames(t *testing.T) {
+	if got := ffmpegVideoTrimFilter(1.0/24.0, 5.0-1.0/24.0, 24); got != "trim=start_frame=1:end_frame=120" {
+		t.Fatalf("24fps 1-frame head trim must use exact frame bounds to prevent 0.042 rounding drop/clone, got %q", got)
+	}
+	if got := ffmpegVideoTrimFilter(0.12, 0.88, 25); got != "trim=start_frame=3:end_frame=25" {
+		t.Fatalf("25fps 3-frame head trim mismatch: %q", got)
+	}
+	if got := ffmpegVideoTrimFilter(0, 5.0, 24); got != "trim=start=0.000:duration=5.000" {
+		t.Fatalf("zero start should keep standard time trim, got %q", got)
+	}
+}

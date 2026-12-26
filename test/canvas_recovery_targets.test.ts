@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   canvasRunTargetsDeleted,
   normalizeCanvasRunRef,
+  shortFilmChildRunIds,
   type CanvasRunRef,
 } from "../front/src/nodes/body-work/space/space-runner.ts";
 import type { SpaceCanvasState } from "../front/src/nodes/body-work/space/types.ts";
@@ -127,5 +128,57 @@ test("run normalization keeps only declared target IDs", () => {
       target_node_ids: ["start", "member", "", null, 1],
     }).target_node_ids,
     ["start", "member"],
+  );
+});
+
+test("shortFilmChildRunIds collects produce_short_film child runs for materialized sources", () => {
+  const shortFilmRun: CanvasRunRef = {
+    run_id: 6360,
+    canvas_id: 256,
+    start_node_id: "node_board_1",
+    execution_scope: "storyboard_short_film",
+    status: "success",
+    node_results: [
+      { node_key: "node_board_1", status: "success", asset_id: 3645 },
+      {
+        node_key: "short-film-produce:node_board_1",
+        function_key: "produce_short_film",
+        status: "success",
+        child_run_id: 6362,
+      },
+    ],
+  };
+  const otherCanvasRun: CanvasRunRef = {
+    ...shortFilmRun,
+    run_id: 6370,
+    canvas_id: 257,
+    node_results: [
+      {
+        node_key: "short-film-produce:node_board_1",
+        function_key: "produce_short_film",
+        status: "success",
+        child_run_id: 6372,
+      },
+    ],
+  };
+  assert.deepEqual(
+    shortFilmChildRunIds([shortFilmRun, otherCanvasRun], {
+      canvasId: 256,
+      sourceNodeIds: new Set(["node_board_1"]),
+    }),
+    [6362],
+  );
+  assert.deepEqual(
+    shortFilmChildRunIds([shortFilmRun], {
+      canvasId: 256,
+      sourceNodeIds: new Set(["node_board_2"]),
+    }),
+    [],
+  );
+  assert.deepEqual(
+    shortFilmChildRunIds([
+      { ...shortFilmRun, execution_scope: "storyboard_frame" },
+    ]),
+    [],
   );
 });

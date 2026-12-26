@@ -163,6 +163,34 @@ export function canvasRunTargetsDeleted(
   );
 }
 
+export function shortFilmChildRunIds(
+  runs: readonly CanvasRunRef[],
+  options: { canvasId?: number; sourceNodeIds?: ReadonlySet<string> } = {},
+) {
+  const ids = new Set<number>();
+  const targetCanvasId = Number(options.canvasId || 0);
+  for (const run of runs) {
+    if (run.execution_scope !== "storyboard_short_film") continue;
+    const runCanvasId = Number(run.canvas_id || 0);
+    if (targetCanvasId > 0 && runCanvasId > 0 && runCanvasId !== targetCanvasId) {
+      continue;
+    }
+    const sourceNodeId = String(run.start_node_id || "").trim();
+    if (
+      options.sourceNodeIds &&
+      (!sourceNodeId || !options.sourceNodeIds.has(sourceNodeId))
+    ) {
+      continue;
+    }
+    for (const result of run.node_results || []) {
+      if (result.function_key !== "produce_short_film") continue;
+      const childRunId = Number(result.child_run_id || 0);
+      if (childRunId > 0) ids.add(childRunId);
+    }
+  }
+  return [...ids];
+}
+
 export function normalizeCanvasRunRef(value: any): CanvasRunRef {
   const output =
     value?.output && typeof value.output === "object" ? value.output : {};

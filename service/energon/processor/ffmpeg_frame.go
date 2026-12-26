@@ -414,6 +414,11 @@ func writeFFmpegVideoReviewSheet(ctx context.Context, ffmpegPath, videoPath, out
 	return nil
 }
 
+// -30 dBFS (~1036 in signed 16-bit PCM): above quiet ambient room tone
+// (-45..-35 dBFS) so duplicate continuation head frames still trim, while
+// remaining well below real dialogue or sharp SFX onsets.
+const ffmpegHeadTrimAudioOnsetPeak = 1036
+
 // Compare consecutive opening frames against the actual first image. Stop at
 // the first change, so a later pause never extends a head trim.
 func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) error {
@@ -458,7 +463,7 @@ func trimFFmpegContinuationHead(ctx context.Context, clip *ffmpegPreparedClip) e
 		}
 		for i := 0; i+1 < len(samples); i += 2 {
 			v := int16(uint16(samples[i]) | uint16(samples[i+1])<<8)
-			if v > 185 || v < -185 {
+			if v > ffmpegHeadTrimAudioOnsetPeak || v < -ffmpegHeadTrimAudioOnsetPeak {
 				return nil
 			}
 		}
@@ -553,7 +558,7 @@ func trimFFmpegFrozenI2VHead(ctx context.Context, clip *ffmpegPreparedClip) erro
 		}
 		for i := 0; i+1 < len(samples); i += 2 {
 			v := int16(uint16(samples[i]) | uint16(samples[i+1])<<8)
-			if v > 185 || v < -185 {
+			if v > ffmpegHeadTrimAudioOnsetPeak || v < -ffmpegHeadTrimAudioOnsetPeak {
 				return nil
 			}
 		}

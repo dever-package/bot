@@ -205,6 +205,7 @@ import { createCanvasHighlightedPaths } from "./space-highlight-path";
 import {
   canvasRunIdentity,
   canvasRunTargetsDeleted,
+  shortFilmChildRunIds,
   normalizeCanvasRunRef,
   normalizeCanvasNodeResultPayload,
   canvasNodeResultErrorMessage,
@@ -1595,6 +1596,7 @@ export function WorkSpacePage({
     }
     if (pending.size === 0) return;
     if (Object.keys(pendingStoryboardMaterializations).length > 0) setPendingStoryboardMaterializations({});
+    const materializedByCanvas = new Map<number, Set<string>>();
     for (const { canvasId, nodeId } of pending.values()) {
       updateCanvasState(canvasId, (canvas) =>
         materializeCanvasStoryboardDerivedGroups({
@@ -1604,13 +1606,36 @@ export function WorkSpacePage({
           sourceNodeId: nodeId,
         }),
       );
+      const sourceIds = materializedByCanvas.get(canvasId) || new Set<string>();
+      sourceIds.add(nodeId);
+      materializedByCanvas.set(canvasId, sourceIds);
+    }
+    if (space) {
+      for (const [canvasId, sourceNodeIds] of materializedByCanvas) {
+        const childRunIds = shortFilmChildRunIds(canvasRunRecordsRef.current, {
+          canvasId,
+          sourceNodeIds,
+        });
+        if (childRunIds.length > 0) {
+          void loadRuntimeExecutions(
+            projectId,
+            space,
+            canvasStatesRef.current,
+            "recovery",
+            { canvasId, runIds: childRunIds },
+          );
+        }
+      }
     }
   }, [
     canvasStates,
     canvasAssetCates,
+    loadRuntimeExecutions,
     pendingStoryboardMaterializations,
     powerCatalogLoaded,
     powers,
+    projectId,
+    space,
     updateCanvasState,
   ]);
 
@@ -2268,9 +2293,7 @@ export function WorkSpacePage({
         return;
       }
       const run = runInput?.canvasRun;
-      const productionRun = run?.execution_scope === "storyboard_short_film"
-        ? run.node_results?.find((result) => result.function_key === "produce_short_film")?.child_run_id
-        : undefined;
+      const productionRuns = run ? shortFilmChildRunIds([run]) : [];
       await loadRuntimeExecutions(
         projectId,
         space,
@@ -2278,7 +2301,7 @@ export function WorkSpacePage({
         "recovery",
         {
           canvasId: runInput?.canvasId || activeCanvasIdRef.current,
-          runIds: [Number(run?.run_id || 0), ...(productionRun ? [productionRun] : [])],
+          runIds: [Number(run?.run_id || 0), ...productionRuns],
         },
       );
     },
@@ -3359,6 +3382,43 @@ export function WorkSpacePage({
       publishWorkspaceCanvasRuntimeExecutions(
         nextProjectId, items, canvases, nextSpace,
       );
+      if (scope === "recovery" && !consumerSignal?.aborted) {
+        const latestCanvases = canvasStatesRef.current;
+        const followUpChildIds = shortFilmChildRunIds(items, {
+          canvasId: options.canvasId,
+        }).filter((childRunId) => {
+          if (detailIds.has(childRunId)) return false;
+          const parent = items.find((run) =>
+            shortFilmChildRunIds([run]).includes(childRunId),
+          );
+          const targetCanvas =
+            latestCanvases[String(parent?.canvas_id || options.canvasId || 0)];
+          const sourceId = String(parent?.start_node_id || "").trim();
+          return Boolean(
+            targetCanvas &&
+              sourceId &&
+              targetCanvas.nodes.some(
+                (node) => node.storyboardItem?.sourceNodeId === sourceId,
+              ),
+          );
+        });
+        if (followUpChildIds.length > 0) {
+          const childItems = normalizeWorkspaceCanvasRuns(
+            await fetchSpaceCanvasExecutionBatches(
+              { ...query, runIds: followUpChildIds, summaryOnly: false },
+              consumerSignal,
+            ),
+          );
+          if (!consumerSignal?.aborted && childItems.length > 0) {
+            publishWorkspaceCanvasRuntimeExecutions(
+              nextProjectId,
+              childItems,
+              canvasStatesRef.current,
+              nextSpace,
+            );
+          }
+        }
+      }
     } catch {
       // 保留已确认摘要；未取得的详情由下一轮继续补取。
     } finally {
